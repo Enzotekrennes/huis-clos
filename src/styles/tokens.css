@@ -1,0 +1,174 @@
+/*
+ * Design tokens for Huis clos: the single source of every visual value
+ * (colors, typography, spacing, radii, shadows, layout sizes, motion).
+ *
+ * Exposes semantic CSS custom properties on :root. Dark is the only theme:
+ * there is no light variant and no prefers-color-scheme switch. Colors come
+ * in two neutral families on purpose:
+ *   - "room" (warm neutrals): everything that lives inside the tab, where
+ *     Alice and Bob read plaintext;
+ *   - "relay" (cold neutrals): the server view, which only ever shows public
+ *     keys and opaque envelopes.
+ * The single accent (lamp amber) belongs to the room and to focus rings; it
+ * never colors relay content. Contrast ratios are listed in docs/design.md.
+ *
+ * Does not declare @font-face rules (a fonts.css next to this file will) and
+ * does not style any element. Breakpoints cannot be custom properties inside
+ * media queries; they are listed below as a comment and must be repeated
+ * literally: 640, 768, 1024, 1280 px.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Room: warm neutrals for the plaintext side (page, thread, panels). */
+  --color-bg: #121110;
+  --color-surface: #1a1917;
+  --color-surface-raised: #24221f; /* cards, peer bubble, fields */
+  --color-surface-sunken: #0d0c0b; /* wells holding mono values in the pedagogy trace */
+  --color-text: #ede8df;
+  --color-text-muted: #aaa398;
+  --color-text-disabled: #6b665e; /* exempt from contrast rules, never the only cue */
+  --color-border: #847c70; /* field and control borders: 3:1 on every room surface */
+  --color-border-subtle: #34312c; /* decorative rules, never the only boundary of a control */
+
+  /* Accent: lamp amber, the only hue the brand uses. */
+  --color-accent: #e8b04a;
+  --color-accent-hover: #f2c46e;
+  --color-on-accent: #1a1408;
+  --color-accent-subtle: #2c2517; /* own message bubble, selected row */
+  --color-focus: var(--color-accent);
+  --color-selection: #4a3c1f;
+
+  /* Relay: cold neutrals for the server view. Nothing here is plaintext. */
+  --color-relay-bg: #0b0e12;
+  --color-relay-surface: #121821; /* one row per stored key or envelope */
+  --color-relay-text: #a3b3c4; /* opaque bytes: base64, hex, ids */
+  --color-relay-text-strong: #d6dee8; /* field names and table headers */
+  --color-relay-border: #66778a; /* panel frame: 3:1 against the room page */
+  --color-relay-border-subtle: #233040;
+
+  /* Semantic: always paired with an icon and a text label. */
+  --color-success: #7acf95;
+  --color-warning: #f59e5f;
+  --color-error: #f28b82;
+  --color-info: #8fbaf3;
+  --color-success-subtle: #14261a;
+  --color-warning-subtle: #2d1d10;
+  --color-error-subtle: #2e1615;
+  --color-info-subtle: #121d2c;
+
+  /* Roles and verdicts built on the semantic hues. */
+  --color-intruder: var(--color-error); /* malicious-relay tab chrome */
+  --color-attacker-readable: var(--color-error); /* key theft: attacker can read */
+  --color-attacker-unreadable: var(--color-text-muted); /* key theft: attacker cannot read */
+  --color-scan-zone: var(--color-warning); /* client-side scanning spot on the Chat Control diagram */
+
+  /* Diagonal hatching: the non-color cue for intruder, readable-by-attacker and scan zone. */
+  --pattern-hatch-error: repeating-linear-gradient(
+    135deg,
+    var(--color-error-subtle) 0 6px,
+    transparent 6px 12px
+  );
+  --pattern-hatch-warning: repeating-linear-gradient(
+    135deg,
+    var(--color-warning-subtle) 0 6px,
+    transparent 6px 12px
+  );
+
+  /* Veil laid over the page under a dialog. */
+  --color-backdrop: rgb(13 12 11 / 0.82);
+
+  /* Typography: two OFL families from the same designers, served locally. */
+  --font-sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto,
+    sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono",
+    Consolas, monospace;
+
+  --font-size-12: 0.75rem;
+  --font-size-14: 0.875rem;
+  --font-size-16: 1rem;
+  --font-size-18: 1.125rem;
+  --font-size-20: 1.25rem;
+  --font-size-24: 1.5rem;
+  --font-size-30: 1.875rem;
+  --font-size-36: 2.25rem;
+  --font-size-48: 3rem;
+
+  --font-size-body: var(--font-size-16); /* app UI and message text */
+  --font-size-label: var(--font-size-14); /* buttons, field labels */
+  --font-size-overline: var(--font-size-12); /* uppercase section labels */
+  --font-size-cipher: var(--font-size-14); /* every mono value: keys, headers, ciphertext */
+  --font-size-cipher-small: var(--font-size-12); /* truncated ids in dense relay rows only */
+  --font-size-fingerprint: var(--font-size-20); /* safety number digits, read aloud */
+  --font-size-article: var(--font-size-18); /* Chat Control long read */
+  --font-size-title: var(--font-size-24);
+  --font-size-display: var(--font-size-36); /* home and article h1, 30 below 640 px */
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 700;
+
+  --line-height-body: 1.5;
+  --line-height-article: 1.65;
+  --line-height-cipher: 1.45; /* wrapped hex and base64 blocks */
+  --line-height-tight: 1.2;
+  --letter-spacing-overline: 0.08em;
+  --letter-spacing-fingerprint: 0.06em;
+  --measure: 68ch; /* article and explanation width */
+
+  /* Spacing: base 4. */
+  --space-1: 0.25rem; /* 4 */
+  --space-2: 0.5rem; /* 8 */
+  --space-3: 0.75rem; /* 12 */
+  --space-4: 1rem; /* 16 */
+  --space-5: 1.5rem; /* 24 */
+  --space-6: 2rem; /* 32 */
+  --space-7: 3rem; /* 48 */
+  --space-8: 4rem; /* 64 */
+
+  --page-gutter: var(--space-4); /* 16 up to 1023 px, 24 from 1024 px (set in layout) */
+  --tap-target: 2.75rem; /* 44 px minimum touch target */
+
+  /* Layout sizes. Breakpoints (literal in media queries): 640, 768, 1024, 1280. */
+  --header-height: 3.5rem; /* 56 */
+  --notice-height: 2rem; /* 32, the one-line "not audited" strip */
+  --thread-max-width: 45rem; /* 720, keeps bubbles readable on wide screens */
+  --bubble-max-width: 85%; /* of the thread width */
+  --relay-side-width: 22.5rem; /* 360, server view docked right from 1024 px */
+  --relay-dock-height: 40dvh; /* server view docked under the thread, 640 to 1023 px */
+  --relay-dock-min-height: 12rem; /* 192, three rows stay visible on short windows */
+
+  /* Radii: soft but not rounded-app; the pill is for tags and the presence dot. */
+  --radius-field: 4px;
+  --radius-card: 8px;
+  --radius-bubble: 12px;
+  --radius-pill: 999px;
+
+  /* Shadows barely read on near-black: hierarchy comes from surfaces and borders. */
+  --shadow-raised: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 2px 8px rgb(0 0 0 / 0.35);
+  --shadow-overlay: 0 0 0 1px var(--color-border-subtle), 0 16px 40px rgb(0 0 0 / 0.55);
+
+  --border-width: 1px;
+  --border-width-strong: 3px; /* left rule of marked messages and active trace step */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  --icon-size: 1.25rem; /* 20, inline SVG icon set, 1.5 px stroke */
+  --icon-size-small: 1rem; /* 16, inside tags */
+
+  /* Motion. */
+  --duration-fast: 120ms; /* hover, press */
+  --duration-base: 200ms; /* disclosure open, panel slide */
+  --duration-envelope: 600ms; /* envelope row entering or leaving the server view */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Reduced motion: state changes stay, movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-envelope: 0ms;
+  }
+}
