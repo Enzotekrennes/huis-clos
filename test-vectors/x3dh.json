@@ -1,0 +1,117 @@
+{
+  "description": "Deterministic X3DH test vectors of the Huis clos protocol library. The X3DH specification publishes none; these are produced by this implementation from fixed seeds.",
+  "warning": "TEST KEYS ONLY. Every private key in this file is public by definition. Never use any of them outside tests.",
+  "generatedBy": "src/protocol/x3dh/x3dh.vectors.test.ts",
+  "encoding": "Every byte string is lowercase hexadecimal.",
+  "parameters": {
+    "curve": "X25519",
+    "hash": "SHA-256",
+    "info": "HuisClos_X3DH_X25519_SHA-256_v1",
+    "identityKeys": "Ed25519 (RFC 8032); converted to X25519 (dhPrivateKey, dhPublicKey) for DH1 and DH2",
+    "prekeySignature": "Ed25519 signature of Encode(SPK_B) by IK_B",
+    "encode": "Encode(PK) = the 32 raw bytes of the public key",
+    "dh1": "DH(IK_A, SPK_B)",
+    "dh2": "DH(EK_A, IK_B)",
+    "dh3": "DH(EK_A, SPK_B)",
+    "dh4": "DH(EK_A, OPK_B), only with a one-time prekey",
+    "keyMaterial": "32 bytes 0xFF || DH1 || DH2 || DH3 [|| DH4]",
+    "sharedSecret": "HKDF-SHA-256(ikm = keyMaterial, salt = 32 zero bytes, info = ASCII bytes of info, length = 32)",
+    "associatedData": "Encode(IK_A) || Encode(IK_B), with the Ed25519 public keys"
+  },
+  "vectors": [
+    {
+      "name": "with-one-time-prekey",
+      "alice": {
+        "identityKey": {
+          "privateKey": "4ab041e2000737561e8246d5ae9691498e911e43b949021a7a9c3a80af4cdd44",
+          "publicKey": "b81870895ea68bfec59427d1da5b0b47db438a7700b76b2be11c4d8885ecba8c",
+          "dhPrivateKey": "0847f3cc06222057efbec03aa177d60c7223425b6876fe6b89deb263afbc3668",
+          "dhPublicKey": "88e4d82bf8506f3f6cca960f57ac2305ac98aa908c2378f4b0ac1a7fe77ff550"
+        },
+        "ephemeralKey": {
+          "privateKey": "3b67d967a4dd3b74a25cd12eb0bdffe4901202fe8df68118034e710ea4ff9d8b",
+          "publicKey": "d94b88609f98ef5f04e6d323c905cfa365699556ba8ad43a2a85e01251d2fd71"
+        }
+      },
+      "bob": {
+        "identityKey": {
+          "privateKey": "76933209d225221d991f89af480dd28bf148ddc400b88b198d23088a4e9badd6",
+          "publicKey": "2f1234a6d552abfa05bb28b254cbb89efcce9881877a3785d21f3f00c9d54b4b",
+          "dhPrivateKey": "80efce34b6c3c3e4bf2b9ae87c6ebdb98d118d16f217cd3faa1a8fd3bdaa4271",
+          "dhPublicKey": "24ab9db1ca96905329e19f7a3ca37b30a8a9c61ac3fa981f837a334eb9333661"
+        },
+        "signedPrekey": {
+          "id": 1,
+          "privateKey": "d811ea8e30179baa77ffb2e99dfdaf4ce741e1fb5e210050963133af2b228a27",
+          "publicKey": "ff0185c1e1ae7860bb88782c3a3432a49a1964b487371a2067b9e6b75cd7a002",
+          "signature": "1feabcd769da6051beec3b962aa411db4aaff5ae59d4d11a11bd00a68823ba03b2c1c6e228a06aeef6007f0a79d5c81c04ec33df68a3be7ea0b7f53a6cf8e20e"
+        },
+        "oneTimePrekey": {
+          "id": 1,
+          "privateKey": "083163c6edbfe72e1156a0b8e9659f496634d2668e96ec510a3b84015ae17112",
+          "publicKey": "e82a154fab2251cca84fd2e702fc6da04810c31cc579b619d79f41b18c42dd49"
+        }
+      },
+      "initialHeader": {
+        "identityKey": "b81870895ea68bfec59427d1da5b0b47db438a7700b76b2be11c4d8885ecba8c",
+        "ephemeralKey": "d94b88609f98ef5f04e6d323c905cfa365699556ba8ad43a2a85e01251d2fd71",
+        "signedPrekeyId": 1,
+        "oneTimePrekeyId": 1
+      },
+      "intermediate": {
+        "dh1": "79b73198493b328005b05e9a2fac70245a6ebf9ef44c8aff9cdd5800e982ec79",
+        "dh2": "b9eb39891b198945534d61a4ba15049ede8c90d54d368b0c2413b642d42e5d7f",
+        "dh3": "38beb09990aa81bf9664e5ca8457fec5927ab74c78b498f860b17050c1051a33",
+        "dh4": "604571180cabaf56a8bc8d7d74eb70f975a375973999a5246ea98d75b7052926",
+        "keyMaterial": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff79b73198493b328005b05e9a2fac70245a6ebf9ef44c8aff9cdd5800e982ec79b9eb39891b198945534d61a4ba15049ede8c90d54d368b0c2413b642d42e5d7f38beb09990aa81bf9664e5ca8457fec5927ab74c78b498f860b17050c1051a33604571180cabaf56a8bc8d7d74eb70f975a375973999a5246ea98d75b7052926"
+      },
+      "sharedSecret": "806ec15856aa3fcf7f52c5e01e27e01affb0168294bf5a80123b2bd3f8ad49a6",
+      "associatedData": "b81870895ea68bfec59427d1da5b0b47db438a7700b76b2be11c4d8885ecba8c2f1234a6d552abfa05bb28b254cbb89efcce9881877a3785d21f3f00c9d54b4b"
+    },
+    {
+      "name": "without-one-time-prekey",
+      "alice": {
+        "identityKey": {
+          "privateKey": "32a978383222f23cf24715c1d39c00b17c0b39db726db893b9fceb2e38c27c61",
+          "publicKey": "4216bab13b946a107c57cf9539c71326645a1937a082b277afa7d40c5e07d305",
+          "dhPrivateKey": "b0a8a9878534fbf360d75d4f25b7c4e35602325acf55902189b2a70d76df6979",
+          "dhPublicKey": "14fa595bb00eecf6f9cb5efdfad2c57dc0a12c9df1e1e79eb56274f364fe165b"
+        },
+        "ephemeralKey": {
+          "privateKey": "602b5ab19fbd748f6449c0bfd1be4d1ef1ba87be57c9bbac2503614b1b00b1cd",
+          "publicKey": "8ff92c4a747c85cfbe5a4e52acc22e8bb0df1fd3d752bbf76512a087ff5c9253"
+        }
+      },
+      "bob": {
+        "identityKey": {
+          "privateKey": "a5285a32e989f8f837af68e5013ef77abaac645b18c33beb7a806e86fef83fda",
+          "publicKey": "7b1d488c71c2387988f052391b5e4be629dda31f8782011919a37c85e4908a22",
+          "dhPrivateKey": "b05430b8d909ae7a54190505e28b56eb3e5a61a193fb66f7f8ce90619221ee61",
+          "dhPublicKey": "35386fd08395a0b014190c5ec81c1cf678a799f4a53849646bb5474b9f4df727"
+        },
+        "signedPrekey": {
+          "id": 1,
+          "privateKey": "9effebd0e2f881523230314334ee2584371aa01e827d8e438fb34eaea988f8c7",
+          "publicKey": "d384b0bc39592edf4a0622f6852b0037d74483e9346928cdf7936d0d25dac01c",
+          "signature": "449e936b7820598413703ec589fb55716e5f5285320c878884054280580b3f74a44f6adeea49e5a7d4efb511d8f7186150b02106ebdd3e14b0e0c1ad2d089b06"
+        },
+        "oneTimePrekey": null
+      },
+      "initialHeader": {
+        "identityKey": "4216bab13b946a107c57cf9539c71326645a1937a082b277afa7d40c5e07d305",
+        "ephemeralKey": "8ff92c4a747c85cfbe5a4e52acc22e8bb0df1fd3d752bbf76512a087ff5c9253",
+        "signedPrekeyId": 1,
+        "oneTimePrekeyId": null
+      },
+      "intermediate": {
+        "dh1": "dff3aa69cc19239df07314f28d94d3a161a2526ed7401c6799c9be5b1f722a2d",
+        "dh2": "0cb245c048c54f4a335ea4bc504feaa0b922148c8b18b22eb21777d03fc0180c",
+        "dh3": "566e456f1a6957c19f965b5ae56024fe49188d6c56098303515884b8e102cb1b",
+        "dh4": null,
+        "keyMaterial": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdff3aa69cc19239df07314f28d94d3a161a2526ed7401c6799c9be5b1f722a2d0cb245c048c54f4a335ea4bc504feaa0b922148c8b18b22eb21777d03fc0180c566e456f1a6957c19f965b5ae56024fe49188d6c56098303515884b8e102cb1b"
+      },
+      "sharedSecret": "dff1a412e8ef78b6e5f26ae4c14927398ad3af12daf44c78b31004684f547182",
+      "associatedData": "4216bab13b946a107c57cf9539c71326645a1937a082b277afa7d40c5e07d3057b1d488c71c2387988f052391b5e4be629dda31f8782011919a37c85e4908a22"
+    }
+  ]
+}
