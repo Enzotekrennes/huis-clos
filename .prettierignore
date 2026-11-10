@@ -1,0 +1,11 @@
+dist
+coverage
+playwright-report
+test-results
+.wrangler
+package-lock.json
+worker-configuration.d.ts
+docs
+brief.md
+# Not formatted yet: formatting it is left to the task that owns the styles.
+src/styles/tokens.css

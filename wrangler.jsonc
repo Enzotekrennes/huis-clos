@@ -1,0 +1,23 @@
+// Cloudflare Worker configuration: one Worker serves the built single-page app
+// as static assets and runs the relay (HTTP routes and the `RoomRelay` Durable
+// Object). Read by the Vite plugin (dev, build, preview), by the Workers test
+// runner and by `wrangler types`.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "huis-clos",
+  "main": "./worker/index.ts",
+  // Not later than the release date of the pinned local runtime (workerd).
+  "compatibility_date": "2026-11-03",
+  "upload_source_maps": true,
+  "assets": {
+    // No `directory`: the Vite plugin points the assets at its own client build.
+    // Unknown paths get `index.html`, so client-side routes survive a reload.
+    "not_found_handling": "single-page-application",
+    // Everything else is served as a static asset without invoking the Worker.
+    "run_worker_first": ["/api/*", "/ws/*"],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOM_RELAY", "class_name": "RoomRelay" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomRelay"] }],
+}
