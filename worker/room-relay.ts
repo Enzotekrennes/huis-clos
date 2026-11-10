@@ -1,14 +1,980 @@
 /**
- * `RoomRelay` Durable Object: one instance per room, bound as `ROOM_RELAY`.
+ * `RoomRelay` Durable Object: the relay of one room, bound as `ROOM_RELAY`.
  *
- * Declared so the binding and its SQLite migration in `wrangler.jsonc` resolve.
- * It holds no state and handles no request yet: routing a request to it fails
- * until the relay protocol is implemented here.
+ * Accepts the room's WebSocket connections (Hibernation API), binds each
+ * pseudo to the first Ed25519 identity key that registers it, serves public
+ * key bundles, and stores opaque envelopes until their recipient acknowledges
+ * them. State lives in the object's SQLite database and in each connection's
+ * attachment, so it survives hibernation; an alarm purges the whole room
+ * after 24 hours without activity.
+ *
+ * The relay holds no private key and never decodes an envelope payload. It
+ * logs event names and error codes only: no payload, key, pseudo, room
+ * identifier or network address.
  */
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
+
+import { decodeBase64Url, encodeBase64Url } from '../src/shared/base64url.ts';
+import {
+  type AuthFrame,
+  type ClientFrame,
+  clientFrameSchema,
+  type EnvelopeSendFrame,
+  type OneTimePrekey,
+  type RegisterFrame,
+  type RelayErrorCode,
+  type RelayFrame,
+} from '../src/shared/frames.ts';
+import {
+  CHALLENGE_NONCE_BYTES,
+  CLOSE_CODE_ROOM_EXPIRED,
+  CLOSE_CODE_SESSION_REPLACED,
+  MAX_CONNECTIONS_PER_ROOM,
+  MAX_FRAME_BYTES,
+  MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT,
+  MAX_PARTICIPANTS_PER_ROOM,
+  MAX_PENDING_ENVELOPES_PER_ROOM,
+  ROOM_ID_PATTERN,
+  ROOM_INACTIVITY_TTL_MS,
+} from '../src/shared/limits.ts';
+import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
+import { consumeRateLimit } from './rate-limit.ts';
 
 /**
- * Relay of one room. Has no behaviour of its own yet beyond what the
- * `DurableObject` base class provides.
+ * Minimum delay between two writes of the room's last activity, in
+ * milliseconds. Activity is recorded at most once a minute so a busy room
+ * does not spend one storage write per frame; the purge is late by at most
+ * this delay, negligible against 24 hours.
  */
-export class RoomRelay extends DurableObject<Env> {}
+const ACTIVITY_WRITE_INTERVAL_MS = 60_000;
+
+/** Schema of the room database. Every statement is idempotent. */
+const SCHEMA_SQL = `
+  -- One row per pseudo registered in the room. Public values only, as
+  -- unpadded base64url text.
+  CREATE TABLE IF NOT EXISTS participants (
+    pseudo TEXT PRIMARY KEY,
+    -- Ed25519 public key the pseudo is bound to; never replaced.
+    identity_key TEXT NOT NULL,
+    signed_prekey_id INTEGER NOT NULL,
+    -- X25519 public key and its Ed25519 signature by identity_key.
+    signed_prekey TEXT NOT NULL,
+    signed_prekey_signature TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'intruder')),
+    -- Unix milliseconds.
+    registered_at INTEGER NOT NULL
+  );
+
+  -- Unused one-time prekeys. A row is deleted when its key is served.
+  CREATE TABLE IF NOT EXISTS one_time_prekeys (
+    pseudo TEXT NOT NULL,
+    key_id INTEGER NOT NULL,
+    -- X25519 public key.
+    public_key TEXT NOT NULL,
+    PRIMARY KEY (pseudo, key_id)
+  );
+
+  -- Envelopes waiting for their recipient's acknowledgement. A row is
+  -- deleted when the recipient acknowledges it.
+  CREATE TABLE IF NOT EXISTS envelopes (
+    -- Arrival order, used to deliver a queue in sequence.
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Relay-assigned UUID, public identifier of the envelope.
+    id TEXT NOT NULL UNIQUE,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    -- Sender-chosen identifier: a resend does not create a second row.
+    client_id TEXT NOT NULL,
+    -- Message header and ciphertext, opaque to the relay.
+    payload TEXT NOT NULL,
+    -- Unix milliseconds, relay clock.
+    received_at INTEGER NOT NULL,
+    UNIQUE (sender, client_id)
+  );
+  CREATE INDEX IF NOT EXISTS envelopes_by_recipient ON envelopes (recipient, seq);
+
+  -- Single row describing the room.
+  CREATE TABLE IF NOT EXISTS room_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    created_at INTEGER NOT NULL,
+    -- Unix milliseconds; the room is purged 24 hours after this instant.
+    last_activity_at INTEGER NOT NULL,
+    -- Pseudo whose bundle is swapped in the interception demo; unused yet.
+    impersonation_target TEXT
+  );
+`;
+
+/**
+ * State of one connection, stored in its WebSocket attachment (well under the
+ * 16 KiB attachment limit) so it survives hibernation.
+ */
+const connectionStateSchema = z.object({
+  /** Random identifier, to tell this socket apart from the others. */
+  connectionId: z.string(),
+  /** Room the socket was opened on, bound into the signed challenge. */
+  roomId: z.string(),
+  /** Challenge nonce sent to this connection, base64url. */
+  nonce: z.string(),
+  /** Authenticated pseudo, `null` until `register` or `auth` succeeds. */
+  pseudo: z.string().nullable(),
+  /** Rate-limit window start, Unix milliseconds. */
+  windowStartedAt: z.number(),
+  /** Frames received in the rate-limit window. */
+  frameCount: z.number(),
+});
+
+/** State of one connection. */
+type ConnectionState = z.infer<typeof connectionStateSchema>;
+
+/** Columns of `participants` read by the relay. */
+interface ParticipantRow extends Record<string, SqlStorageValue> {
+  pseudo: string;
+  identity_key: string;
+  signed_prekey_id: number;
+  signed_prekey: string;
+  signed_prekey_signature: string;
+}
+
+/** Columns of `envelopes` needed to deliver an envelope. */
+interface EnvelopeRow extends Record<string, SqlStorageValue> {
+  id: string;
+  sender: string;
+  recipient: string;
+  payload: string;
+  received_at: number;
+}
+
+/**
+ * Writes one structured log line. Callers pass event names, error codes and
+ * error class names only, never frame content or identifiers of people.
+ *
+ * @param level - Severity of the event.
+ * @param event - Stable snake_case name of the event.
+ * @param details - Extra non-sensitive fields.
+ */
+function logEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  details: Record<string, string> = {},
+): void {
+  console[level](JSON.stringify({ level, event, ...details }));
+}
+
+/**
+ * Verifies an Ed25519 signature given as base64url text.
+ *
+ * @param signature - Signature, base64url.
+ * @param message - Signed bytes.
+ * @param publicKey - Ed25519 public key, base64url.
+ * @returns `true` only when the signature is valid under strict RFC 8032
+ *   rules; `false` for a bad signature or an undecodable key or signature.
+ */
+function verifySignature(signature: string, message: Uint8Array, publicKey: string): boolean {
+  const signatureBytes = decodeBase64Url(signature);
+  const publicKeyBytes = decodeBase64Url(publicKey);
+  if (signatureBytes === null || publicKeyBytes === null) {
+    return false;
+  }
+  try {
+    return ed25519.verify(signatureBytes, message, publicKeyBytes, { zip215: false });
+  } catch {
+    // The library throws on bytes that are not a valid point or scalar: for
+    // the relay this is the same outcome as a signature that does not verify.
+    return false;
+  }
+}
+
+/**
+ * Sends one frame on a socket.
+ *
+ * @param ws - Destination socket.
+ * @param frame - Frame to serialise as JSON.
+ * @returns `false` when the socket is already closed. Nothing is lost then:
+ *   the close handler updates presence and envelopes stay queued until
+ *   acknowledged.
+ */
+function sendFrame(ws: WebSocket, frame: RelayFrame): boolean {
+  try {
+    ws.send(JSON.stringify(frame));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends an `error` frame and logs its code.
+ *
+ * @param ws - Destination socket.
+ * @param code - Stable error code.
+ * @param message - Developer-facing explanation, in English, without any
+ *   frame content.
+ * @param clientId - Client identifier of the `envelope.send` being refused.
+ */
+function sendError(ws: WebSocket, code: RelayErrorCode, message: string, clientId?: string): void {
+  logEvent('warn', 'frame_rejected', { code });
+  sendFrame(ws, {
+    type: 'error',
+    code,
+    message,
+    ...(clientId === undefined ? {} : { clientId }),
+  });
+}
+
+/**
+ * Reads the state of a connection from its attachment.
+ *
+ * @param ws - Socket accepted by this object.
+ * @returns The state, or `null` when the attachment is missing or malformed,
+ *   which only happens if the socket was not accepted by `fetch`.
+ */
+function readConnection(ws: WebSocket): ConnectionState | null {
+  const parsed = connectionStateSchema.safeParse(ws.deserializeAttachment());
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Parses and validates an incoming message as a client frame.
+ *
+ * @param message - Raw WebSocket message.
+ * @returns The validated frame, or the error code and explanation to send
+ *   back: `FRAME_TOO_LARGE` over `MAX_FRAME_BYTES`, `INVALID_FRAME` for a
+ *   binary message, invalid JSON or a frame matching no schema.
+ */
+function parseClientFrame(
+  message: string | ArrayBuffer,
+): { ok: true; frame: ClientFrame } | { ok: false; code: RelayErrorCode; message: string } {
+  if (typeof message !== 'string') {
+    return { ok: false, code: 'INVALID_FRAME', message: 'Frames must be JSON text.' };
+  }
+  // A string never encodes to fewer UTF-8 bytes than it has UTF-16 units, so
+  // an oversized string is refused without encoding it first.
+  if (
+    message.length > MAX_FRAME_BYTES ||
+    new TextEncoder().encode(message).byteLength > MAX_FRAME_BYTES
+  ) {
+    return {
+      ok: false,
+      code: 'FRAME_TOO_LARGE',
+      message: `Frames are limited to ${String(MAX_FRAME_BYTES)} bytes.`,
+    };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(message);
+  } catch {
+    return { ok: false, code: 'INVALID_FRAME', message: 'The frame is not valid JSON.' };
+  }
+  const parsed = clientFrameSchema.safeParse(json);
+  if (!parsed.success) {
+    return { ok: false, code: 'INVALID_FRAME', message: 'The frame matches no known schema.' };
+  }
+  return { ok: true, frame: parsed.data };
+}
+
+/**
+ * Relay of one room: registration, key bundles, envelope queue, presence and
+ * purge. One instance exists per room identifier.
+ */
+export class RoomRelay extends DurableObject<Env> {
+  /** Whether the tables exist; `false` again after a purge deleted them. */
+  private schemaReady = false;
+
+  /** Last time the room activity was written, Unix milliseconds; in memory only. */
+  private activityWrittenAt = 0;
+
+  /**
+   * Creates the tables if they are missing. Runs again each time the object
+   * wakes from hibernation, hence the idempotent schema.
+   *
+   * @param ctx - State of the Durable Object.
+   * @param env - Worker bindings.
+   */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.ensureSchema();
+  }
+
+  /**
+   * Accepts a WebSocket connection on the room and sends its challenge.
+   *
+   * The Worker has already checked the `Origin` header; the upgrade and the
+   * room identifier are checked again because the object must not rely on
+   * its caller.
+   *
+   * @param request - Upgrade request on `/ws/<roomId>`.
+   * @returns 101 with the client socket; 426 when the request is not an
+   *   upgrade, 400 for a malformed room identifier, 429 when the room already
+   *   has `MAX_CONNECTIONS_PER_ROOM` open connections.
+   * @remarks Records room activity and re-arms the purge alarm.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected a WebSocket upgrade', { status: 426 });
+    }
+    const roomId = new URL(request.url).pathname.split('/').pop() ?? '';
+    if (!ROOM_ID_PATTERN.test(roomId)) {
+      return new Response('Invalid room identifier', { status: 400 });
+    }
+    if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS_PER_ROOM) {
+      return new Response('Too many connections on this room', { status: 429 });
+    }
+    this.ensureSchema();
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server);
+
+    const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(CHALLENGE_NONCE_BYTES)));
+    const connection: ConnectionState = {
+      connectionId: crypto.randomUUID(),
+      roomId,
+      nonce,
+      pseudo: null,
+      windowStartedAt: 0,
+      frameCount: 0,
+    };
+    server.serializeAttachment(connection);
+    sendFrame(server, { type: 'challenge', nonce });
+    await this.recordActivity(Date.now());
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Handles one incoming frame: rate limit, validation, then dispatch.
+   *
+   * Every refusal is answered with an `error` frame; the connection is never
+   * closed for an invalid frame.
+   *
+   * @param ws - Socket the frame arrived on.
+   * @param message - Raw message; only JSON text is accepted.
+   * @remarks May write to the database, send frames to other connections,
+   *   and re-arm the purge alarm.
+   */
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const connection = readConnection(ws);
+    if (!this.schemaReady || connection === null) {
+      // The room was purged while this frame was in flight, or the socket has
+      // no state: either way it is being closed and cannot be served.
+      sendError(ws, 'ROOM_EXPIRED', 'The room no longer exists; open a new connection.');
+      return;
+    }
+
+    const now = Date.now();
+    const rateLimit = consumeRateLimit(connection, now);
+    Object.assign(connection, rateLimit.state);
+    ws.serializeAttachment(connection);
+    if (!rateLimit.allowed) {
+      sendError(ws, 'RATE_LIMITED', 'Too many frames; wait for the current window to end.');
+      return;
+    }
+
+    const parsed = parseClientFrame(message);
+    if (!parsed.ok) {
+      sendError(ws, parsed.code, parsed.message);
+      return;
+    }
+
+    try {
+      await this.recordActivity(now);
+      this.dispatch(ws, connection, parsed.frame, now);
+    } catch (error) {
+      logEvent('error', 'frame_failed', {
+        frameType: parsed.frame.type,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      });
+      sendError(ws, 'INTERNAL_ERROR', 'The relay failed to handle the frame; send it again.');
+    }
+  }
+
+  /**
+   * Broadcasts the departure of a participant when its socket closes.
+   *
+   * @param ws - Socket that closed. The runtime completes the closing
+   *   handshake itself (compatibility date after 2026-04-07).
+   */
+  override webSocketClose(ws: WebSocket): void {
+    this.handleDeparture(ws);
+  }
+
+  /**
+   * Treats a socket error as a departure.
+   *
+   * @param ws - Socket that failed.
+   */
+  override webSocketError(ws: WebSocket): void {
+    logEvent('warn', 'socket_error');
+    this.handleDeparture(ws);
+  }
+
+  /**
+   * Purges the room once it has been inactive for `ROOM_INACTIVITY_TTL_MS`.
+   *
+   * If the alarm fires early (activity was recorded since it was set), it is
+   * re-armed for the right instant instead.
+   *
+   * @remarks On purge: tells every open connection `ROOM_EXPIRED`, closes it
+   *   with `CLOSE_CODE_ROOM_EXPIRED`, then deletes the whole database, which
+   *   also clears the alarm.
+   */
+  override async alarm(): Promise<void> {
+    this.ensureSchema();
+    const now = Date.now();
+    const meta = this.ctx.storage.sql
+      .exec<{ last_activity_at: number }>('SELECT last_activity_at FROM room_meta WHERE id = 1')
+      .toArray()[0];
+    if (meta !== undefined && now - meta.last_activity_at < ROOM_INACTIVITY_TTL_MS) {
+      await this.ctx.storage.setAlarm(meta.last_activity_at + ROOM_INACTIVITY_TTL_MS);
+      return;
+    }
+
+    for (const ws of this.ctx.getWebSockets()) {
+      sendFrame(ws, {
+        type: 'error',
+        code: 'ROOM_EXPIRED',
+        message: 'The room was purged after 24 hours without activity.',
+      });
+      ws.close(CLOSE_CODE_ROOM_EXPIRED, 'Room expired');
+    }
+    await this.ctx.storage.deleteAll();
+    this.schemaReady = false;
+    this.activityWrittenAt = 0;
+    logEvent('info', 'room_purged');
+  }
+
+  /** Creates the tables unless this instance already did since the last purge. */
+  private ensureSchema(): void {
+    if (this.schemaReady) {
+      return;
+    }
+    this.ctx.storage.sql.exec(SCHEMA_SQL);
+    this.schemaReady = true;
+  }
+
+  /**
+   * Records that the room is in use and pushes the purge alarm back.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Writes `room_meta` and the alarm, at most once per
+   *   `ACTIVITY_WRITE_INTERVAL_MS` for a given instance.
+   */
+  private async recordActivity(now: number): Promise<void> {
+    if (now - this.activityWrittenAt < ACTIVITY_WRITE_INTERVAL_MS) {
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO room_meta (id, created_at, last_activity_at) VALUES (1, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET last_activity_at = excluded.last_activity_at`,
+      now,
+      now,
+    );
+    await this.ctx.storage.setAlarm(now + ROOM_INACTIVITY_TTL_MS);
+    this.activityWrittenAt = now;
+  }
+
+  /**
+   * Routes a validated frame to its handler and enforces authentication.
+   *
+   * @param ws - Socket the frame arrived on.
+   * @param connection - State of that socket.
+   * @param frame - Validated frame.
+   * @param now - Current time, Unix milliseconds.
+   */
+  private dispatch(
+    ws: WebSocket,
+    connection: ConnectionState,
+    frame: ClientFrame,
+    now: number,
+  ): void {
+    switch (frame.type) {
+      case 'hello':
+        sendFrame(ws, {
+          type: 'hello.ack',
+          pseudo: frame.pseudo,
+          registered: this.findParticipant(frame.pseudo) !== undefined,
+        });
+        return;
+      case 'register':
+        this.handleRegister(ws, connection, frame, now);
+        return;
+      case 'auth':
+        this.handleAuth(ws, connection, frame);
+        return;
+      default:
+        break;
+    }
+
+    const pseudo = connection.pseudo;
+    if (pseudo === null) {
+      sendError(ws, 'NOT_AUTHENTICATED', 'Send "register" or "auth" before any other frame.');
+      return;
+    }
+    switch (frame.type) {
+      case 'prekeys.add':
+        this.handlePrekeysAdd(ws, pseudo, frame.oneTimePrekeys);
+        return;
+      case 'bundle.request':
+        this.handleBundleRequest(ws, frame.pseudo);
+        return;
+      case 'envelope.send':
+        this.handleEnvelopeSend(ws, pseudo, frame, now);
+        return;
+      case 'envelope.ack':
+        // Deleting nothing is fine: a repeated or foreign acknowledgement is
+        // a no-op, and only the recipient can delete an envelope.
+        this.ctx.storage.sql.exec(
+          'DELETE FROM envelopes WHERE id = ? AND recipient = ?',
+          frame.id,
+          pseudo,
+        );
+        return;
+    }
+  }
+
+  /**
+   * Registers a pseudo with its public bundle and authenticates the socket.
+   *
+   * Verifies, with the identity key of the frame, the signature of the
+   * challenge and the signature of the signed prekey. The pseudo is then
+   * bound to that key. Registering again with the same key replaces the
+   * signed prekey and the one-time prekeys.
+   *
+   * @param ws - Socket to authenticate.
+   * @param connection - State of that socket.
+   * @param frame - Validated `register` frame.
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Answers `registered`, or an error: `ALREADY_AUTHENTICATED`,
+   *   `INVALID_CHALLENGE_SIGNATURE`, `INVALID_PREKEY_SIGNATURE`,
+   *   `PSEUDO_TAKEN` (bound to another key; nothing is replaced), `ROOM_FULL`.
+   *   Writes `participants` and `one_time_prekeys`.
+   */
+  private handleRegister(
+    ws: WebSocket,
+    connection: ConnectionState,
+    frame: RegisterFrame,
+    now: number,
+  ): void {
+    if (connection.pseudo !== null) {
+      sendError(ws, 'ALREADY_AUTHENTICATED', 'This connection is already authenticated.');
+      return;
+    }
+    if (
+      !this.verifyChallenge(connection, frame.pseudo, frame.challengeSignature, frame.identityKey)
+    ) {
+      sendError(ws, 'INVALID_CHALLENGE_SIGNATURE', 'The challenge signature does not verify.');
+      return;
+    }
+    const signedPrekey = decodeBase64Url(frame.signedPrekey.publicKey);
+    if (
+      signedPrekey === null ||
+      !verifySignature(
+        frame.signedPrekey.signature,
+        encodeSignedPrekeyMessage(signedPrekey),
+        frame.identityKey,
+      )
+    ) {
+      sendError(ws, 'INVALID_PREKEY_SIGNATURE', 'The signed prekey signature does not verify.');
+      return;
+    }
+
+    const existing = this.findParticipant(frame.pseudo);
+    if (existing !== undefined && existing.identity_key !== frame.identityKey) {
+      sendError(ws, 'PSEUDO_TAKEN', 'This pseudo is bound to another identity key.');
+      return;
+    }
+    if (existing === undefined && this.count('participants') >= MAX_PARTICIPANTS_PER_ROOM) {
+      sendError(ws, 'ROOM_FULL', 'The room has reached its maximum number of participants.');
+      return;
+    }
+
+    const { sql } = this.ctx.storage;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(
+        `INSERT INTO participants
+           (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
+            registered_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (pseudo) DO UPDATE SET
+           signed_prekey_id = excluded.signed_prekey_id,
+           signed_prekey = excluded.signed_prekey,
+           signed_prekey_signature = excluded.signed_prekey_signature`,
+        frame.pseudo,
+        frame.identityKey,
+        frame.signedPrekey.id,
+        frame.signedPrekey.publicKey,
+        frame.signedPrekey.signature,
+        now,
+      );
+      sql.exec('DELETE FROM one_time_prekeys WHERE pseudo = ?', frame.pseudo);
+      this.insertOneTimePrekeys(frame.pseudo, frame.oneTimePrekeys);
+    });
+
+    this.authenticate(ws, connection, frame.pseudo, 'registered');
+  }
+
+  /**
+   * Authenticates a reconnection against the registered identity key.
+   *
+   * @param ws - Socket to authenticate.
+   * @param connection - State of that socket.
+   * @param frame - Validated `auth` frame.
+   * @remarks Answers `authenticated`, or an error: `ALREADY_AUTHENTICATED`,
+   *   `UNKNOWN_PARTICIPANT`, `INVALID_CHALLENGE_SIGNATURE`.
+   */
+  private handleAuth(ws: WebSocket, connection: ConnectionState, frame: AuthFrame): void {
+    if (connection.pseudo !== null) {
+      sendError(ws, 'ALREADY_AUTHENTICATED', 'This connection is already authenticated.');
+      return;
+    }
+    const participant = this.findParticipant(frame.pseudo);
+    if (participant === undefined) {
+      sendError(ws, 'UNKNOWN_PARTICIPANT', 'This pseudo is not registered in the room.');
+      return;
+    }
+    if (
+      !this.verifyChallenge(
+        connection,
+        frame.pseudo,
+        frame.challengeSignature,
+        participant.identity_key,
+      )
+    ) {
+      sendError(ws, 'INVALID_CHALLENGE_SIGNATURE', 'The challenge signature does not verify.');
+      return;
+    }
+    this.authenticate(ws, connection, frame.pseudo, 'authenticated');
+  }
+
+  /**
+   * Verifies the signature of this connection's challenge.
+   *
+   * @param connection - State holding the room and the nonce that were sent.
+   * @param pseudo - Pseudo claimed by the frame.
+   * @param signature - Challenge signature, base64url.
+   * @param identityKey - Ed25519 public key to verify with, base64url.
+   * @returns `true` when the signature covers this room, pseudo and nonce.
+   */
+  private verifyChallenge(
+    connection: ConnectionState,
+    pseudo: string,
+    signature: string,
+    identityKey: string,
+  ): boolean {
+    const nonce = decodeBase64Url(connection.nonce);
+    if (nonce === null) {
+      return false;
+    }
+    const message = encodeChallengeMessage(connection.roomId, pseudo, nonce);
+    return verifySignature(signature, message, identityKey);
+  }
+
+  /**
+   * Marks a socket as authenticated and brings its participant up to date.
+   *
+   * @param ws - Socket that proved its identity.
+   * @param connection - State of that socket; its `pseudo` is set.
+   * @param pseudo - Authenticated pseudo.
+   * @param confirmation - Type of the confirmation frame to send.
+   * @remarks Closes any older connection of the same pseudo with
+   *   `SESSION_REPLACED`, sends the confirmation, delivers the pending
+   *   envelopes in arrival order, then broadcasts presence.
+   */
+  private authenticate(
+    ws: WebSocket,
+    connection: ConnectionState,
+    pseudo: string,
+    confirmation: 'registered' | 'authenticated',
+  ): void {
+    for (const other of this.ctx.getWebSockets()) {
+      const state = readConnection(other);
+      if (state?.pseudo !== pseudo) {
+        continue;
+      }
+      // Cleared first so the replaced socket no longer counts as this pseudo
+      // while it closes.
+      other.serializeAttachment({ ...state, pseudo: null } satisfies ConnectionState);
+      sendFrame(other, {
+        type: 'error',
+        code: 'SESSION_REPLACED',
+        message: 'This pseudo authenticated on a newer connection.',
+      });
+      other.close(CLOSE_CODE_SESSION_REPLACED, 'Session replaced');
+    }
+
+    connection.pseudo = pseudo;
+    ws.serializeAttachment(connection);
+    sendFrame(ws, {
+      type: confirmation,
+      pseudo,
+      oneTimePrekeyCount: this.count('one_time_prekeys', pseudo),
+    });
+
+    const pending = this.ctx.storage.sql
+      .exec<EnvelopeRow>(
+        `SELECT id, sender, recipient, payload, received_at FROM envelopes
+         WHERE recipient = ? ORDER BY seq`,
+        pseudo,
+      )
+      .toArray();
+    for (const envelope of pending) {
+      this.deliver(envelope);
+    }
+    this.broadcastPresence();
+  }
+
+  /**
+   * Adds one-time prekeys to the sender's stock.
+   *
+   * @param ws - Sender's socket.
+   * @param pseudo - Authenticated sender.
+   * @param oneTimePrekeys - Keys to add; an identifier already in stock is
+   *   ignored.
+   * @remarks Answers `prekeys.added`, or `PREKEY_LIMIT` (nothing is stored)
+   *   when the stock would exceed `MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT`.
+   */
+  private handlePrekeysAdd(ws: WebSocket, pseudo: string, oneTimePrekeys: OneTimePrekey[]): void {
+    const stored = this.count('one_time_prekeys', pseudo);
+    if (stored + oneTimePrekeys.length > MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT) {
+      sendError(ws, 'PREKEY_LIMIT', 'Too many one-time prekeys in stock for this pseudo.');
+      return;
+    }
+    this.ctx.storage.transactionSync(() => {
+      this.insertOneTimePrekeys(pseudo, oneTimePrekeys);
+    });
+    sendFrame(ws, {
+      type: 'prekeys.added',
+      oneTimePrekeyCount: this.count('one_time_prekeys', pseudo),
+    });
+  }
+
+  /**
+   * Serves the public bundle of a participant and consumes one one-time
+   * prekey, oldest first.
+   *
+   * @param ws - Requester's socket.
+   * @param target - Pseudo whose bundle is requested.
+   * @remarks Answers `bundle.response`: `bundle: null` for an unknown pseudo,
+   *   `oneTimePrekey: null` when the stock is empty. Deletes the served key.
+   */
+  private handleBundleRequest(ws: WebSocket, target: string): void {
+    const participant = this.findParticipant(target);
+    if (participant === undefined) {
+      sendFrame(ws, { type: 'bundle.response', pseudo: target, bundle: null });
+      return;
+    }
+    const served = this.ctx.storage.sql
+      .exec<{ key_id: number; public_key: string }>(
+        `DELETE FROM one_time_prekeys
+         WHERE rowid = (SELECT rowid FROM one_time_prekeys WHERE pseudo = ? ORDER BY rowid LIMIT 1)
+         RETURNING key_id, public_key`,
+        target,
+      )
+      .toArray()[0];
+    sendFrame(ws, {
+      type: 'bundle.response',
+      pseudo: target,
+      bundle: {
+        identityKey: participant.identity_key,
+        signedPrekey: {
+          id: participant.signed_prekey_id,
+          publicKey: participant.signed_prekey,
+          signature: participant.signed_prekey_signature,
+        },
+        oneTimePrekey:
+          served === undefined ? null : { id: served.key_id, publicKey: served.public_key },
+      },
+    });
+  }
+
+  /**
+   * Stores an envelope and delivers it if its recipient is connected.
+   *
+   * @param ws - Sender's socket.
+   * @param sender - Authenticated sender.
+   * @param frame - Validated `envelope.send` frame.
+   * @param now - Current time, Unix milliseconds; becomes `receivedAt`.
+   * @remarks Answers `envelope.accepted`. A `clientId` this sender already
+   *   has in the queue is answered with the existing identifier and
+   *   `duplicate: true`, without storing or delivering again. Errors:
+   *   `UNKNOWN_PARTICIPANT`, `QUEUE_FULL`. Writes `envelopes`.
+   */
+  private handleEnvelopeSend(
+    ws: WebSocket,
+    sender: string,
+    frame: EnvelopeSendFrame,
+    now: number,
+  ): void {
+    const { sql } = this.ctx.storage;
+    if (this.findParticipant(frame.recipient) === undefined) {
+      sendError(
+        ws,
+        'UNKNOWN_PARTICIPANT',
+        'The recipient is not registered in the room.',
+        frame.clientId,
+      );
+      return;
+    }
+    const duplicate = sql
+      .exec<{
+        id: string;
+      }>('SELECT id FROM envelopes WHERE sender = ? AND client_id = ?', sender, frame.clientId)
+      .toArray()[0];
+    if (duplicate !== undefined) {
+      sendFrame(ws, {
+        type: 'envelope.accepted',
+        id: duplicate.id,
+        clientId: frame.clientId,
+        duplicate: true,
+      });
+      return;
+    }
+    if (this.count('envelopes') >= MAX_PENDING_ENVELOPES_PER_ROOM) {
+      sendError(ws, 'QUEUE_FULL', 'Too many envelopes are waiting in this room.', frame.clientId);
+      return;
+    }
+
+    const envelope: EnvelopeRow = {
+      id: crypto.randomUUID(),
+      sender,
+      recipient: frame.recipient,
+      payload: frame.payload,
+      received_at: now,
+    };
+    sql.exec(
+      `INSERT INTO envelopes (id, sender, recipient, client_id, payload, received_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      envelope.id,
+      envelope.sender,
+      envelope.recipient,
+      frame.clientId,
+      envelope.payload,
+      envelope.received_at,
+    );
+    sendFrame(ws, {
+      type: 'envelope.accepted',
+      id: envelope.id,
+      clientId: frame.clientId,
+      duplicate: false,
+    });
+    this.deliver(envelope);
+  }
+
+  /**
+   * Sends an envelope to every open connection of its recipient. The row
+   * stays in the queue until the recipient acknowledges it.
+   *
+   * @param envelope - Stored envelope.
+   */
+  private deliver(envelope: EnvelopeRow): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (readConnection(ws)?.pseudo !== envelope.recipient) {
+        continue;
+      }
+      sendFrame(ws, {
+        type: 'envelope.deliver',
+        id: envelope.id,
+        sender: envelope.sender,
+        payload: envelope.payload,
+        receivedAt: envelope.received_at,
+      });
+    }
+  }
+
+  /**
+   * Broadcasts presence after an authenticated socket closed or failed.
+   *
+   * @param ws - Socket that is gone.
+   */
+  private handleDeparture(ws: WebSocket): void {
+    const connection = readConnection(ws);
+    // Nothing to announce for a socket that never authenticated, was
+    // replaced, or belongs to a room that was just purged.
+    if (!this.schemaReady || typeof connection?.pseudo !== 'string') {
+      return;
+    }
+    this.broadcastPresence(connection.connectionId);
+  }
+
+  /**
+   * Sends the list of participants, with their online state, to every
+   * authenticated connection.
+   *
+   * @param departedConnectionId - Connection to leave out: a closing socket
+   *   may still be listed by the runtime.
+   */
+  private broadcastPresence(departedConnectionId?: string): void {
+    const audience: WebSocket[] = [];
+    const online = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = readConnection(ws);
+      if (typeof state?.pseudo !== 'string' || state.connectionId === departedConnectionId) {
+        continue;
+      }
+      audience.push(ws);
+      online.add(state.pseudo);
+    }
+    const participants = this.ctx.storage.sql
+      .exec<{ pseudo: string }>('SELECT pseudo FROM participants ORDER BY registered_at, pseudo')
+      .toArray()
+      .map(({ pseudo }) => ({ pseudo, online: online.has(pseudo) }));
+    for (const ws of audience) {
+      sendFrame(ws, { type: 'presence', participants });
+    }
+  }
+
+  /**
+   * Looks up a registered participant.
+   *
+   * @param pseudo - Pseudo to look up.
+   * @returns The participant's public bundle row, or `undefined`.
+   */
+  private findParticipant(pseudo: string): ParticipantRow | undefined {
+    return this.ctx.storage.sql
+      .exec<ParticipantRow>(
+        `SELECT pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature
+         FROM participants WHERE pseudo = ?`,
+        pseudo,
+      )
+      .toArray()[0];
+  }
+
+  /**
+   * Counts the rows of a table, optionally for one pseudo.
+   *
+   * @param table - Table to count; a fixed name, never user input.
+   * @param pseudo - When given, counts only the rows of this pseudo.
+   * @returns The number of rows.
+   */
+  private count(table: 'participants' | 'envelopes' | 'one_time_prekeys', pseudo?: string): number {
+    const { sql } = this.ctx.storage;
+    const cursor =
+      pseudo === undefined
+        ? sql.exec<{ total: number }>(`SELECT COUNT(*) AS total FROM ${table}`)
+        : sql.exec<{ total: number }>(
+            `SELECT COUNT(*) AS total FROM ${table} WHERE pseudo = ?`,
+            pseudo,
+          );
+    return cursor.one().total;
+  }
+
+  /**
+   * Inserts one-time prekeys, ignoring identifiers already in stock.
+   *
+   * @param pseudo - Owner of the keys.
+   * @param oneTimePrekeys - Keys to insert.
+   */
+  private insertOneTimePrekeys(pseudo: string, oneTimePrekeys: OneTimePrekey[]): void {
+    for (const prekey of oneTimePrekeys) {
+      this.ctx.storage.sql.exec(
+        'INSERT OR IGNORE INTO one_time_prekeys (pseudo, key_id, public_key) VALUES (?, ?, ?)',
+        pseudo,
+        prekey.id,
+        prekey.publicKey,
+      );
+    }
+  }
+}

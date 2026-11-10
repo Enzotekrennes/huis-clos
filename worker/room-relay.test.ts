@@ -1,0 +1,1194 @@
+/**
+ * Tests of the `RoomRelay` Durable Object, run inside the local Workers
+ * runtime through the Worker's own `fetch` handler and real WebSockets.
+ *
+ * Each test uses a fresh random room, so rooms never interfere. Keys and
+ * signatures are produced here with the Ed25519 library directly: the tests
+ * play the client and hold the private keys the relay never sees.
+ */
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { env, exports } from 'cloudflare:workers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { decodeBase64Url, encodeBase64Url } from '../src/shared/base64url.ts';
+import {
+  type ClientFrame,
+  type RegisterFrame,
+  type RelayFrame,
+  relayFrameSchema,
+} from '../src/shared/frames.ts';
+import {
+  CHALLENGE_NONCE_BYTES,
+  CLOSE_CODE_ROOM_EXPIRED,
+  CLOSE_CODE_SESSION_REPLACED,
+  MAX_CONNECTIONS_PER_ROOM,
+  MAX_FRAME_BYTES,
+  MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT,
+  MAX_PENDING_ENVELOPES_PER_ROOM,
+  RATE_LIMIT_MAX_FRAMES,
+  ROOM_ID_BYTES,
+  ROOM_INACTIVITY_TTL_MS,
+} from '../src/shared/limits.ts';
+import { encodeChallengeMessage } from '../src/shared/relay-auth.ts';
+import type { RoomRelay } from './room-relay.ts';
+
+/** Origin of the deployment in these tests. */
+const ORIGIN = 'https://huis-clos.test';
+
+/** Delay after which a test stops waiting for a frame, in milliseconds. */
+const FRAME_TIMEOUT_MS = 2_000;
+
+/** Relay frame of a given type. */
+type RelayFrameOf<T extends RelayFrame['type']> = Extract<RelayFrame, { type: T }>;
+
+/** An Ed25519 identity held by a test client. */
+interface Identity {
+  secretKey: Uint8Array;
+  /** Public key, base64url, as sent to the relay. */
+  publicKey: string;
+}
+
+/**
+ * Narrows a relay frame to one type.
+ *
+ * @param frame - Frame to test.
+ * @param type - Expected type.
+ * @returns Whether the frame has that type.
+ */
+function isFrameOfType<T extends RelayFrame['type']>(
+  frame: RelayFrame,
+  type: T,
+): frame is RelayFrameOf<T> {
+  return frame.type === type;
+}
+
+/**
+ * Client side of one WebSocket to the relay. Validates every received frame
+ * against the shared schema and hands frames out in arrival order.
+ */
+class RelayConnection {
+  private readonly received: RelayFrame[] = [];
+  private readonly waiters: ((frame: RelayFrame) => void)[] = [];
+  private closeRequested = false;
+
+  /** Resolves with the close code when the relay closes the socket. */
+  readonly closed: Promise<number>;
+
+  /**
+   * Starts listening on an upgraded socket.
+   *
+   * @param ws - Client socket returned by the upgrade response.
+   */
+  constructor(private readonly ws: WebSocket) {
+    this.closed = new Promise((resolve) => {
+      ws.addEventListener('close', (event) => {
+        resolve(event.code);
+      });
+    });
+    ws.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') {
+        throw new Error('The relay sent a binary frame');
+      }
+      const frame = relayFrameSchema.parse(JSON.parse(event.data));
+      const waiter = this.waiters.shift();
+      if (waiter === undefined) {
+        this.received.push(frame);
+      } else {
+        waiter(frame);
+      }
+    });
+    ws.accept();
+  }
+
+  /**
+   * Sends a client frame.
+   *
+   * @param frame - Frame to serialise.
+   */
+  send(frame: ClientFrame): void {
+    this.ws.send(JSON.stringify(frame));
+  }
+
+  /**
+   * Sends raw data, to exercise invalid input.
+   *
+   * @param data - Text or binary message.
+   */
+  sendRaw(data: string | ArrayBuffer): void {
+    this.ws.send(data);
+  }
+
+  /**
+   * Waits for the next frame.
+   *
+   * @returns The next frame in arrival order.
+   * @throws {Error} When no frame arrives within `FRAME_TIMEOUT_MS`.
+   */
+  next(): Promise<RelayFrame> {
+    const buffered = this.received.shift();
+    if (buffered !== undefined) {
+      return Promise.resolve(buffered);
+    }
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        reject(new Error('No frame received from the relay'));
+      }, FRAME_TIMEOUT_MS);
+      this.waiters.push((frame) => {
+        clearTimeout(timeout);
+        resolve(frame);
+      });
+    });
+  }
+
+  /**
+   * Waits for the next frame and requires it to have a given type.
+   *
+   * @param type - Type the very next frame must have.
+   * @returns The frame.
+   * @throws {Error} When the next frame has another type.
+   */
+  async expect<T extends RelayFrame['type']>(type: T): Promise<RelayFrameOf<T>> {
+    const frame = await this.next();
+    if (!isFrameOfType(frame, type)) {
+      throw new Error(`Expected "${type}", received ${JSON.stringify(frame)}`);
+    }
+    return frame;
+  }
+
+  /**
+   * Waits for the next frame of a given type, skipping any other frame.
+   *
+   * @param type - Type to wait for.
+   * @returns The first frame of that type.
+   */
+  async waitFor<T extends RelayFrame['type']>(type: T): Promise<RelayFrameOf<T>> {
+    for (;;) {
+      const frame = await this.next();
+      if (isFrameOfType(frame, type)) {
+        return frame;
+      }
+    }
+  }
+
+  /**
+   * Waits for the next `error` frame and returns its code.
+   *
+   * @returns The error code of the very next frame.
+   */
+  async expectError(): Promise<string> {
+    return (await this.expect('error')).code;
+  }
+
+  /** Closes the socket from the client side; does nothing the second time. */
+  close(): void {
+    if (this.closeRequested) {
+      return;
+    }
+    this.closeRequested = true;
+    this.ws.close(1000, 'Test done');
+  }
+}
+
+/** Connections opened by the current test, closed after it. */
+const openConnections: RelayConnection[] = [];
+
+afterEach(() => {
+  for (const connection of openConnections.splice(0)) {
+    connection.close();
+  }
+  vi.restoreAllMocks();
+});
+
+/**
+ * Generates a room identifier.
+ *
+ * @returns 16 random bytes in base64url.
+ */
+function createRoomId(): string {
+  return encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+}
+
+/**
+ * Generates an Ed25519 identity.
+ *
+ * @returns The key pair, with the public key in base64url.
+ */
+function createIdentity(): Identity {
+  const { secretKey, publicKey } = ed25519.keygen();
+  return { secretKey, publicKey: encodeBase64Url(publicKey) };
+}
+
+/**
+ * Generates an X25519 public key, as a prekey.
+ *
+ * @returns The raw public key.
+ */
+function createPrekey(): Uint8Array {
+  return x25519.keygen().publicKey;
+}
+
+/**
+ * Signs the relay challenge like a client does.
+ *
+ * @param identity - Signing identity.
+ * @param roomId - Room the connection is on.
+ * @param pseudo - Pseudo being claimed.
+ * @param nonce - Nonce of the `challenge` frame, base64url.
+ * @returns The signature, base64url.
+ */
+function signChallenge(identity: Identity, roomId: string, pseudo: string, nonce: string): string {
+  const nonceBytes = decodeBase64Url(nonce);
+  if (nonceBytes === null) {
+    throw new Error('The challenge nonce is not base64url');
+  }
+  const message = encodeChallengeMessage(roomId, pseudo, nonceBytes);
+  return encodeBase64Url(ed25519.sign(message, identity.secretKey));
+}
+
+/**
+ * Builds a valid `register` frame.
+ *
+ * @param identity - Identity to bind the pseudo to.
+ * @param roomId - Room the connection is on.
+ * @param pseudo - Pseudo to register.
+ * @param nonce - Nonce of the `challenge` frame, base64url.
+ * @param oneTimePrekeyCount - Number of one-time prekeys to publish.
+ * @returns The frame, with identifiers 1..n for the one-time prekeys.
+ */
+function buildRegisterFrame(
+  identity: Identity,
+  roomId: string,
+  pseudo: string,
+  nonce: string,
+  oneTimePrekeyCount = 2,
+): RegisterFrame {
+  const signedPrekey = createPrekey();
+  return {
+    type: 'register',
+    pseudo,
+    identityKey: identity.publicKey,
+    signedPrekey: {
+      id: 1,
+      publicKey: encodeBase64Url(signedPrekey),
+      signature: encodeBase64Url(ed25519.sign(signedPrekey, identity.secretKey)),
+    },
+    oneTimePrekeys: Array.from({ length: oneTimePrekeyCount }, (_, index) => ({
+      id: index + 1,
+      publicKey: encodeBase64Url(createPrekey()),
+    })),
+    challengeSignature: signChallenge(identity, roomId, pseudo, nonce),
+  };
+}
+
+/**
+ * Sends a WebSocket upgrade for a room through the Worker.
+ *
+ * @param roomId - Room to connect to.
+ * @returns The Worker's response.
+ */
+function upgrade(roomId: string): Promise<Response> {
+  return exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
+    headers: { Upgrade: 'websocket', Origin: ORIGIN },
+  });
+}
+
+/**
+ * Opens a connection and reads its challenge.
+ *
+ * @param roomId - Room to connect to.
+ * @returns The connection and the challenge nonce, base64url.
+ */
+async function connect(roomId: string): Promise<{ connection: RelayConnection; nonce: string }> {
+  const response = await upgrade(roomId);
+  if (response.webSocket === null) {
+    throw new Error(`Upgrade refused with status ${String(response.status)}`);
+  }
+  const connection = new RelayConnection(response.webSocket);
+  openConnections.push(connection);
+  const { nonce } = await connection.expect('challenge');
+  return { connection, nonce };
+}
+
+/**
+ * Opens a connection and registers a pseudo on it.
+ *
+ * @param roomId - Room to join.
+ * @param pseudo - Pseudo to register.
+ * @param oneTimePrekeyCount - Number of one-time prekeys to publish.
+ * @returns The authenticated connection (its `registered` and first
+ *   `presence` frames already consumed), the identity and the frame sent.
+ */
+async function register(
+  roomId: string,
+  pseudo: string,
+  oneTimePrekeyCount = 2,
+): Promise<{ connection: RelayConnection; identity: Identity; frame: RegisterFrame }> {
+  const { connection, nonce } = await connect(roomId);
+  const identity = createIdentity();
+  const frame = buildRegisterFrame(identity, roomId, pseudo, nonce, oneTimePrekeyCount);
+  connection.send(frame);
+  await connection.expect('registered');
+  await connection.expect('presence');
+  return { connection, identity, frame };
+}
+
+/**
+ * Opens a connection and authenticates an already registered pseudo.
+ *
+ * @param roomId - Room to join.
+ * @param pseudo - Registered pseudo.
+ * @param identity - Identity the pseudo is bound to.
+ * @returns The connection, with nothing consumed after the challenge.
+ */
+async function reconnect(
+  roomId: string,
+  pseudo: string,
+  identity: Identity,
+): Promise<RelayConnection> {
+  const { connection, nonce } = await connect(roomId);
+  connection.send({
+    type: 'auth',
+    pseudo,
+    challengeSignature: signChallenge(identity, roomId, pseudo, nonce),
+  });
+  return connection;
+}
+
+/**
+ * Runs a SQL query inside the relay of a room and returns its rows.
+ *
+ * @param roomId - Room whose database is read or written.
+ * @param query - SQL statement.
+ * @param bindings - Values of the `?` placeholders.
+ * @returns The resulting rows.
+ */
+function queryRoom(
+  roomId: string,
+  query: string,
+  ...bindings: (string | number)[]
+): Promise<Record<string, SqlStorageValue>[]> {
+  return runInDurableObject(env.ROOM_RELAY.getByName(roomId), (_relay: RoomRelay, state) =>
+    state.storage.sql.exec(query, ...bindings).toArray(),
+  );
+}
+
+/**
+ * Counts the rows of a table of a room.
+ *
+ * @param roomId - Room to inspect.
+ * @param table - Table name.
+ * @returns The number of rows.
+ */
+async function countRows(roomId: string, table: string): Promise<number> {
+  const rows = await queryRoom(roomId, `SELECT COUNT(*) AS total FROM ${table}`);
+  return Number(rows[0]?.total);
+}
+
+/**
+ * Builds an `envelope.send` frame.
+ *
+ * @param recipient - Recipient pseudo.
+ * @param clientId - Client identifier of the envelope.
+ * @param payload - Opaque payload, base64url.
+ * @returns The frame.
+ */
+function envelopeTo(recipient: string, clientId: string, payload = 'b3BhcXVl'): ClientFrame {
+  return { type: 'envelope.send', recipient, payload, clientId };
+}
+
+describe('registration', () => {
+  it('sends a 32-byte challenge when the connection opens', async () => {
+    const { nonce } = await connect(createRoomId());
+
+    expect(decodeBase64Url(nonce)).toHaveLength(CHALLENGE_NONCE_BYTES);
+  });
+
+  it('registers a pseudo with a valid signed bundle and stores public keys only', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const identity = createIdentity();
+    const frame = buildRegisterFrame(identity, roomId, 'alice', nonce);
+
+    connection.send(frame);
+
+    expect(await connection.expect('registered')).toMatchObject({
+      pseudo: 'alice',
+      oneTimePrekeyCount: 2,
+    });
+    expect((await connection.expect('presence')).participants).toEqual([
+      { pseudo: 'alice', online: true },
+    ]);
+    expect(await queryRoom(roomId, 'SELECT * FROM participants')).toEqual([
+      {
+        pseudo: 'alice',
+        identity_key: identity.publicKey,
+        signed_prekey_id: 1,
+        signed_prekey: frame.signedPrekey.publicKey,
+        signed_prekey_signature: frame.signedPrekey.signature,
+        role: 'member',
+        registered_at: expect.any(Number) as number,
+      },
+    ]);
+    expect(await countRows(roomId, 'one_time_prekeys')).toBe(2);
+  });
+
+  it('refuses a challenge signature made with another key', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const frame = buildRegisterFrame(createIdentity(), roomId, 'alice', nonce);
+
+    connection.send({
+      ...frame,
+      challengeSignature: signChallenge(createIdentity(), roomId, 'alice', nonce),
+    });
+
+    expect(await connection.expectError()).toBe('INVALID_CHALLENGE_SIGNATURE');
+    expect(await countRows(roomId, 'participants')).toBe(0);
+  });
+
+  it('refuses a challenge signature over another nonce, pseudo, room or raw nonce', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const identity = createIdentity();
+    const frame = buildRegisterFrame(identity, roomId, 'alice', nonce);
+    const otherNonce = encodeBase64Url(new Uint8Array(CHALLENGE_NONCE_BYTES).fill(1));
+    const rawNonceSignature = encodeBase64Url(
+      ed25519.sign(decodeBase64Url(nonce) ?? new Uint8Array(), identity.secretKey),
+    );
+    const wrongSignatures = [
+      signChallenge(identity, roomId, 'alice', otherNonce),
+      signChallenge(identity, roomId, 'bob', nonce),
+      signChallenge(identity, createRoomId(), 'alice', nonce),
+      rawNonceSignature,
+    ];
+
+    for (const challengeSignature of wrongSignatures) {
+      connection.send({ ...frame, challengeSignature });
+
+      expect(await connection.expectError()).toBe('INVALID_CHALLENGE_SIGNATURE');
+    }
+    expect(await countRows(roomId, 'participants')).toBe(0);
+
+    // The connection stays open: the valid frame is still accepted.
+    connection.send(frame);
+
+    expect((await connection.expect('registered')).pseudo).toBe('alice');
+  });
+
+  it('refuses a signed prekey that the identity key did not sign', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const frame = buildRegisterFrame(createIdentity(), roomId, 'alice', nonce);
+    const forged = encodeBase64Url(
+      ed25519.sign(
+        decodeBase64Url(frame.signedPrekey.publicKey) ?? new Uint8Array(),
+        createIdentity().secretKey,
+      ),
+    );
+
+    connection.send({ ...frame, signedPrekey: { ...frame.signedPrekey, signature: forged } });
+
+    expect(await connection.expectError()).toBe('INVALID_PREKEY_SIGNATURE');
+    expect(await countRows(roomId, 'participants')).toBe(0);
+  });
+
+  it('refuses a signed prekey swapped after signing', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const frame = buildRegisterFrame(createIdentity(), roomId, 'alice', nonce);
+
+    connection.send({
+      ...frame,
+      signedPrekey: { ...frame.signedPrekey, publicKey: encodeBase64Url(createPrekey()) },
+    });
+
+    expect(await connection.expectError()).toBe('INVALID_PREKEY_SIGNATURE');
+  });
+
+  it('refuses a pseudo already bound to another key and replaces nothing', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const { connection: impostor, nonce } = await connect(roomId);
+
+    impostor.send(buildRegisterFrame(createIdentity(), roomId, 'alice', nonce));
+
+    expect(await impostor.expectError()).toBe('PSEUDO_TAKEN');
+    expect(await queryRoom(roomId, 'SELECT identity_key, signed_prekey FROM participants')).toEqual(
+      [
+        {
+          identity_key: alice.identity.publicKey,
+          signed_prekey: alice.frame.signedPrekey.publicKey,
+        },
+      ],
+    );
+    expect(await countRows(roomId, 'one_time_prekeys')).toBe(2);
+
+    // Alice's own connection is untouched.
+    alice.connection.send({ type: 'hello', pseudo: 'alice' });
+
+    expect(await alice.connection.expect('hello.ack')).toMatchObject({ registered: true });
+  });
+
+  it('refuses a fourth participant', async () => {
+    const roomId = createRoomId();
+    await register(roomId, 'alice');
+    await register(roomId, 'bob');
+    await register(roomId, 'intruder');
+    const { connection, nonce } = await connect(roomId);
+
+    connection.send(buildRegisterFrame(createIdentity(), roomId, 'dave', nonce));
+
+    expect(await connection.expectError()).toBe('ROOM_FULL');
+    expect(await countRows(roomId, 'participants')).toBe(3);
+  });
+
+  it('refuses a second registration on an authenticated connection', async () => {
+    const roomId = createRoomId();
+    const { connection, nonce } = await connect(roomId);
+    const identity = createIdentity();
+    connection.send(buildRegisterFrame(identity, roomId, 'alice', nonce));
+    await connection.expect('registered');
+    await connection.expect('presence');
+
+    connection.send(buildRegisterFrame(identity, roomId, 'alice', nonce));
+
+    expect(await connection.expectError()).toBe('ALREADY_AUTHENTICATED');
+  });
+
+  it('tells through "hello" whether a pseudo is registered', async () => {
+    const roomId = createRoomId();
+    await register(roomId, 'alice');
+    const { connection } = await connect(roomId);
+
+    connection.send({ type: 'hello', pseudo: 'alice' });
+    connection.send({ type: 'hello', pseudo: 'bob' });
+
+    expect(await connection.expect('hello.ack')).toMatchObject({
+      pseudo: 'alice',
+      registered: true,
+    });
+    expect(await connection.expect('hello.ack')).toMatchObject({
+      pseudo: 'bob',
+      registered: false,
+    });
+  });
+});
+
+describe('reconnection', () => {
+  it('authenticates the registered key and refuses any other', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    alice.connection.close();
+
+    const returning = await reconnect(roomId, 'alice', alice.identity);
+
+    expect(await returning.expect('authenticated')).toMatchObject({
+      pseudo: 'alice',
+      oneTimePrekeyCount: 2,
+    });
+
+    const impostor = await reconnect(roomId, 'alice', createIdentity());
+
+    expect(await impostor.expectError()).toBe('INVALID_CHALLENGE_SIGNATURE');
+
+    // Still unauthenticated: the impostor cannot act as alice.
+    impostor.send({ type: 'bundle.request', pseudo: 'alice' });
+
+    expect(await impostor.expectError()).toBe('NOT_AUTHENTICATED');
+  });
+
+  it('refuses a signature captured on another connection', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const { connection } = await connect(roomId);
+
+    connection.send({
+      type: 'auth',
+      pseudo: 'alice',
+      challengeSignature: alice.frame.challengeSignature,
+    });
+
+    expect(await connection.expectError()).toBe('INVALID_CHALLENGE_SIGNATURE');
+  });
+
+  it('refuses a pseudo that is not registered', async () => {
+    const roomId = createRoomId();
+
+    const connection = await reconnect(roomId, 'ghost', createIdentity());
+
+    expect(await connection.expectError()).toBe('UNKNOWN_PARTICIPANT');
+  });
+
+  it('closes the older connection of a pseudo that authenticates again', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+
+    const newer = await reconnect(roomId, 'alice', alice.identity);
+    await newer.expect('authenticated');
+
+    expect(await alice.connection.expectError()).toBe('SESSION_REPLACED');
+    expect(await alice.connection.closed).toBe(CLOSE_CODE_SESSION_REPLACED);
+    expect((await newer.expect('presence')).participants).toEqual([
+      { pseudo: 'alice', online: true },
+    ]);
+  });
+
+  it('keeps a connection authenticated across an eviction of the object', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+
+    await evictDurableObject(env.ROOM_RELAY.getByName(roomId));
+    alice.connection.send({ type: 'bundle.request', pseudo: 'alice' });
+
+    expect((await alice.connection.expect('bundle.response')).bundle?.identityKey).toBe(
+      alice.identity.publicKey,
+    );
+  });
+});
+
+describe('presence', () => {
+  it('announces arrivals and departures to the connected participants', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+
+    expect((await alice.connection.expect('presence')).participants).toEqual([
+      { pseudo: 'alice', online: true },
+      { pseudo: 'bob', online: true },
+    ]);
+
+    bob.connection.close();
+
+    expect((await alice.connection.expect('presence')).participants).toEqual([
+      { pseudo: 'alice', online: true },
+      { pseudo: 'bob', online: false },
+    ]);
+  });
+
+  it('does not send presence to a connection that is not authenticated', async () => {
+    const roomId = createRoomId();
+    const { connection: observer } = await connect(roomId);
+    await register(roomId, 'alice');
+
+    observer.send({ type: 'hello', pseudo: 'nobody' });
+
+    // The very next frame is the answer: no presence was sent in between.
+    expect((await observer.next()).type).toBe('hello.ack');
+  });
+});
+
+describe('prekey bundles', () => {
+  it('serves the bundle, consumes one one-time prekey, then serves it without', async () => {
+    const roomId = createRoomId();
+    const bob = await register(roomId, 'bob', 1);
+    const alice = await register(roomId, 'alice');
+
+    alice.connection.send({ type: 'bundle.request', pseudo: 'bob' });
+
+    expect(await alice.connection.expect('bundle.response')).toEqual({
+      type: 'bundle.response',
+      pseudo: 'bob',
+      bundle: {
+        identityKey: bob.identity.publicKey,
+        signedPrekey: bob.frame.signedPrekey,
+        oneTimePrekey: bob.frame.oneTimePrekeys[0],
+      },
+    });
+    expect(
+      await queryRoom(
+        roomId,
+        "SELECT COUNT(*) AS total FROM one_time_prekeys WHERE pseudo = 'bob'",
+      ),
+    ).toEqual([{ total: 0 }]);
+
+    alice.connection.send({ type: 'bundle.request', pseudo: 'bob' });
+
+    expect(await alice.connection.expect('bundle.response')).toEqual({
+      type: 'bundle.response',
+      pseudo: 'bob',
+      bundle: {
+        identityKey: bob.identity.publicKey,
+        signedPrekey: bob.frame.signedPrekey,
+        oneTimePrekey: null,
+      },
+    });
+  });
+
+  it('serves one-time prekeys oldest first, each one once', async () => {
+    const roomId = createRoomId();
+    const bob = await register(roomId, 'bob', 2);
+    const alice = await register(roomId, 'alice');
+
+    alice.connection.send({ type: 'bundle.request', pseudo: 'bob' });
+    alice.connection.send({ type: 'bundle.request', pseudo: 'bob' });
+    const first = await alice.connection.expect('bundle.response');
+    const second = await alice.connection.expect('bundle.response');
+
+    expect([first.bundle?.oneTimePrekey, second.bundle?.oneTimePrekey]).toEqual(
+      bob.frame.oneTimePrekeys,
+    );
+  });
+
+  it('signals an unknown pseudo with a null bundle', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+
+    alice.connection.send({ type: 'bundle.request', pseudo: 'carol' });
+
+    expect(await alice.connection.expect('bundle.response')).toEqual({
+      type: 'bundle.response',
+      pseudo: 'carol',
+      bundle: null,
+    });
+  });
+
+  it('replenishes one-time prekeys up to the per-participant cap', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', 2);
+    const batch = (firstId: number, length: number) =>
+      Array.from({ length }, (_, index) => ({
+        id: firstId + index,
+        publicKey: encodeBase64Url(createPrekey()),
+      }));
+
+    alice.connection.send({ type: 'prekeys.add', oneTimePrekeys: batch(10, 3) });
+
+    expect(await alice.connection.expect('prekeys.added')).toMatchObject({ oneTimePrekeyCount: 5 });
+
+    alice.connection.send({
+      type: 'prekeys.add',
+      oneTimePrekeys: batch(100, MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT - 4),
+    });
+
+    expect(await alice.connection.expectError()).toBe('PREKEY_LIMIT');
+    expect(await countRows(roomId, 'one_time_prekeys')).toBe(5);
+  });
+});
+
+describe('envelopes', () => {
+  it('delivers an envelope at once to a connected recipient', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    const before = Date.now();
+
+    alice.connection.send(envelopeTo('bob', 'msg-1', 'aGVhZGVyK2NpcGhlcnRleHQ'));
+
+    const accepted = await alice.connection.waitFor('envelope.accepted');
+    expect(accepted).toMatchObject({ clientId: 'msg-1', duplicate: false });
+    const delivered = await bob.connection.expect('envelope.deliver');
+    expect(delivered).toMatchObject({
+      id: accepted.id,
+      sender: 'alice',
+      payload: 'aGVhZGVyK2NpcGhlcnRleHQ',
+    });
+    expect(delivered.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(delivered.receivedAt).toBeLessThanOrEqual(Date.now());
+    // Kept until the recipient acknowledges it.
+    expect(await countRows(roomId, 'envelopes')).toBe(1);
+  });
+
+  it('queues envelopes for an offline recipient and delivers them in order on reconnection', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    await alice.connection.expect('presence');
+    bob.connection.close();
+    await alice.connection.expect('presence');
+
+    alice.connection.send(envelopeTo('bob', 'msg-1', 'Zmlyc3Q'));
+    alice.connection.send(envelopeTo('bob', 'msg-2', 'c2Vjb25k'));
+    const first = await alice.connection.expect('envelope.accepted');
+    const second = await alice.connection.expect('envelope.accepted');
+
+    expect(await countRows(roomId, 'envelopes')).toBe(2);
+
+    const returning = await reconnect(roomId, 'bob', bob.identity);
+    await returning.expect('authenticated');
+
+    expect(await returning.expect('envelope.deliver')).toMatchObject({
+      id: first.id,
+      sender: 'alice',
+      payload: 'Zmlyc3Q',
+    });
+    expect(await returning.expect('envelope.deliver')).toMatchObject({
+      id: second.id,
+      payload: 'c2Vjb25k',
+    });
+    expect((await returning.expect('presence')).participants).toContainEqual({
+      pseudo: 'bob',
+      online: true,
+    });
+  });
+
+  it('deletes an envelope when its recipient acknowledges it, and only then', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    const { id } = await bob.connection.expect('envelope.deliver');
+
+    // The sender cannot delete it.
+    alice.connection.send({ type: 'envelope.ack', id });
+    alice.connection.send({ type: 'hello', pseudo: 'alice' });
+    await alice.connection.waitFor('hello.ack');
+
+    expect(await countRows(roomId, 'envelopes')).toBe(1);
+
+    bob.connection.send({ type: 'envelope.ack', id });
+    bob.connection.send({ type: 'hello', pseudo: 'bob' });
+
+    expect((await bob.connection.next()).type).toBe('hello.ack');
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+  });
+
+  it('accepts a repeated or unknown acknowledgement without any effect', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    const { id } = await bob.connection.expect('envelope.deliver');
+
+    bob.connection.send({ type: 'envelope.ack', id });
+    bob.connection.send({ type: 'envelope.ack', id });
+    bob.connection.send({ type: 'envelope.ack', id: crypto.randomUUID() });
+    bob.connection.send({ type: 'hello', pseudo: 'bob' });
+
+    // No error frame was sent before the answer to "hello".
+    expect((await bob.connection.next()).type).toBe('hello.ack');
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+  });
+
+  it('does not deliver an acknowledged envelope again on a later reconnection', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    alice.connection.send(envelopeTo('bob', 'msg-2'));
+    const first = await bob.connection.expect('envelope.deliver');
+    const second = await bob.connection.expect('envelope.deliver');
+    bob.connection.send({ type: 'envelope.ack', id: first.id });
+
+    const returning = await reconnect(roomId, 'bob', bob.identity);
+    await returning.expect('authenticated');
+
+    // Only the unacknowledged envelope is delivered again.
+    expect((await returning.expect('envelope.deliver')).id).toBe(second.id);
+    expect((await returning.next()).type).toBe('presence');
+  });
+
+  it('stores and delivers a resent client identifier only once', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    const first = await alice.connection.waitFor('envelope.accepted');
+    const second = await alice.connection.expect('envelope.accepted');
+
+    expect(first.duplicate).toBe(false);
+    expect(second).toEqual({ ...first, duplicate: true });
+    expect(await countRows(roomId, 'envelopes')).toBe(1);
+
+    await bob.connection.expect('envelope.deliver');
+    bob.connection.send({ type: 'hello', pseudo: 'bob' });
+
+    // No second delivery before the answer to "hello".
+    expect((await bob.connection.next()).type).toBe('hello.ack');
+  });
+
+  it('keeps the client identifiers of two senders apart', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    bob.connection.send(envelopeTo('alice', 'msg-1'));
+    await alice.connection.waitFor('envelope.accepted');
+    await bob.connection.waitFor('envelope.accepted');
+
+    expect(await countRows(roomId, 'envelopes')).toBe(2);
+  });
+
+  it('refuses an envelope for a pseudo that is not registered', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+
+    alice.connection.send(envelopeTo('ghost', 'msg-1'));
+
+    expect(await alice.connection.expect('error')).toMatchObject({
+      code: 'UNKNOWN_PARTICIPANT',
+      clientId: 'msg-1',
+    });
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+  });
+
+  it('refuses a new envelope when the room queue is full', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await register(roomId, 'bob');
+    await runInDurableObject(env.ROOM_RELAY.getByName(roomId), (_relay: RoomRelay, state) => {
+      for (let index = 0; index < MAX_PENDING_ENVELOPES_PER_ROOM; index += 1) {
+        state.storage.sql.exec(
+          `INSERT INTO envelopes (id, sender, recipient, client_id, payload, received_at)
+           VALUES (?, 'bob', 'alice', ?, 'AAAA', 0)`,
+          crypto.randomUUID(),
+          `seed-${String(index)}`,
+        );
+      }
+    });
+
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+
+    expect(await alice.connection.waitFor('error')).toMatchObject({
+      code: 'QUEUE_FULL',
+      clientId: 'msg-1',
+    });
+    expect(await countRows(roomId, 'envelopes')).toBe(MAX_PENDING_ENVELOPES_PER_ROOM);
+  });
+});
+
+describe('invalid frames', () => {
+  it('refuses malformed input with INVALID_FRAME and keeps the connection open', async () => {
+    const roomId = createRoomId();
+    const { connection } = await connect(roomId);
+    const invalidMessages: (string | ArrayBuffer)[] = [
+      '{not json',
+      JSON.stringify({ type: 'server.dump' }),
+      JSON.stringify({ type: 'hello' }),
+      JSON.stringify({ type: 'hello', pseudo: 'alice', extra: true }),
+      JSON.stringify(['hello']),
+      new Uint8Array([1, 2, 3]).buffer,
+    ];
+
+    for (const message of invalidMessages) {
+      connection.sendRaw(message);
+
+      expect(await connection.expectError()).toBe('INVALID_FRAME');
+    }
+
+    connection.send({ type: 'hello', pseudo: 'alice' });
+
+    expect((await connection.next()).type).toBe('hello.ack');
+  });
+
+  it('refuses a frame over the size limit, in characters or in UTF-8 bytes', async () => {
+    const { connection } = await connect(createRoomId());
+
+    connection.sendRaw('x'.repeat(MAX_FRAME_BYTES + 1));
+
+    expect(await connection.expectError()).toBe('FRAME_TOO_LARGE');
+
+    // Fewer characters than the limit, more bytes once encoded.
+    connection.sendRaw(JSON.stringify({ type: 'hello', pseudo: 'é'.repeat(MAX_FRAME_BYTES / 2) }));
+
+    expect(await connection.expectError()).toBe('FRAME_TOO_LARGE');
+  });
+
+  it('accepts a frame of exactly the size limit', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const overhead = JSON.stringify(envelopeTo('alice', 'msg-1', '')).length;
+    const frame = envelopeTo('alice', 'msg-1', 'A'.repeat(MAX_FRAME_BYTES - overhead));
+
+    expect(JSON.stringify(frame)).toHaveLength(MAX_FRAME_BYTES);
+
+    alice.connection.send(frame);
+
+    expect((await alice.connection.next()).type).toBe('envelope.accepted');
+  });
+
+  it('refuses every frame but hello, register and auth before authentication', async () => {
+    const roomId = createRoomId();
+    await register(roomId, 'alice');
+    const { connection } = await connect(roomId);
+    const frames: ClientFrame[] = [
+      {
+        type: 'prekeys.add',
+        oneTimePrekeys: [{ id: 9, publicKey: encodeBase64Url(createPrekey()) }],
+      },
+      { type: 'bundle.request', pseudo: 'alice' },
+      envelopeTo('alice', 'msg-1'),
+      { type: 'envelope.ack', id: crypto.randomUUID() },
+    ];
+
+    for (const frame of frames) {
+      connection.send(frame);
+
+      expect(await connection.expectError()).toBe('NOT_AUTHENTICATED');
+    }
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+    expect(await countRows(roomId, 'one_time_prekeys')).toBe(2);
+  });
+});
+
+describe('limits', () => {
+  it('refuses frames beyond the rate limit of a connection', async () => {
+    const { connection } = await connect(createRoomId());
+
+    for (let index = 0; index < RATE_LIMIT_MAX_FRAMES + 2; index += 1) {
+      connection.send({ type: 'hello', pseudo: 'alice' });
+    }
+
+    for (let index = 0; index < RATE_LIMIT_MAX_FRAMES; index += 1) {
+      expect((await connection.next()).type).toBe('hello.ack');
+    }
+    expect(await connection.expectError()).toBe('RATE_LIMITED');
+    expect(await connection.expectError()).toBe('RATE_LIMITED');
+  });
+
+  it('counts the rate limit per connection', async () => {
+    const roomId = createRoomId();
+    const { connection: flooding } = await connect(roomId);
+    const { connection: other } = await connect(roomId);
+
+    for (let index = 0; index < RATE_LIMIT_MAX_FRAMES + 1; index += 1) {
+      flooding.send({ type: 'hello', pseudo: 'alice' });
+    }
+    await flooding.waitFor('error');
+    other.send({ type: 'hello', pseudo: 'alice' });
+
+    expect((await other.next()).type).toBe('hello.ack');
+  });
+
+  it('refuses a connection beyond the per-room maximum with 429', async () => {
+    const roomId = createRoomId();
+    for (let index = 0; index < MAX_CONNECTIONS_PER_ROOM; index += 1) {
+      await connect(roomId);
+    }
+
+    const response = await upgrade(roomId);
+
+    expect(response.status).toBe(429);
+    expect(response.webSocket).toBeNull();
+  });
+});
+
+describe('purge', () => {
+  it('arms the purge alarm 24 hours after the connection', async () => {
+    const roomId = createRoomId();
+    const before = Date.now();
+
+    await connect(roomId);
+
+    const alarm = await runInDurableObject(
+      env.ROOM_RELAY.getByName(roomId),
+      (_relay: RoomRelay, state) => state.storage.getAlarm(),
+    );
+    expect(Number(alarm)).toBeGreaterThanOrEqual(before + ROOM_INACTIVITY_TTL_MS);
+    expect(Number(alarm)).toBeLessThanOrEqual(Date.now() + ROOM_INACTIVITY_TTL_MS);
+  });
+
+  it('pushes the alarm back when a frame arrives', async () => {
+    const roomId = createRoomId();
+    const stub = env.ROOM_RELAY.getByName(roomId);
+    const alice = await register(roomId, 'alice');
+    // A woken object has no memory of its last write: the next frame records
+    // activity again.
+    await evictDurableObject(stub);
+    const soon = Date.now() + 60_000;
+    await runInDurableObject(stub, (_relay: RoomRelay, state) => state.storage.setAlarm(soon));
+
+    const before = Date.now();
+    alice.connection.send({ type: 'hello', pseudo: 'alice' });
+    await alice.connection.expect('hello.ack');
+
+    const alarm = await runInDurableObject(stub, (_relay: RoomRelay, state) =>
+      state.storage.getAlarm(),
+    );
+    expect(Number(alarm)).toBeGreaterThanOrEqual(before + ROOM_INACTIVITY_TTL_MS);
+    expect(await queryRoom(roomId, 'SELECT last_activity_at FROM room_meta')).toEqual([
+      { last_activity_at: expect.any(Number) as number },
+    ]);
+  });
+
+  it('purges the whole room when the alarm fires after 24 hours of inactivity', async () => {
+    const roomId = createRoomId();
+    const stub = env.ROOM_RELAY.getByName(roomId);
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    bob.connection.close();
+    alice.connection.send(envelopeTo('bob', 'msg-1'));
+    await alice.connection.waitFor('envelope.accepted');
+    await queryRoom(
+      roomId,
+      'UPDATE room_meta SET last_activity_at = last_activity_at - ?',
+      ROOM_INACTIVITY_TTL_MS,
+    );
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await alice.connection.waitFor('error')).toMatchObject({ code: 'ROOM_EXPIRED' });
+    expect(await alice.connection.closed).toBe(CLOSE_CODE_ROOM_EXPIRED);
+    const remaining = await runInDurableObject(stub, async (_relay: RoomRelay, state) => ({
+      tables: state.storage.sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'",
+        )
+        .toArray(),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(remaining).toEqual({ tables: [], alarm: null });
+
+    // The room identifier can be used again, from scratch.
+    const newcomer = await register(roomId, 'alice');
+    newcomer.connection.send({ type: 'bundle.request', pseudo: 'bob' });
+
+    expect((await newcomer.connection.expect('bundle.response')).bundle).toBeNull();
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+  });
+
+  it('re-arms the alarm instead of purging when the room was active recently', async () => {
+    const roomId = createRoomId();
+    const stub = env.ROOM_RELAY.getByName(roomId);
+    await register(roomId, 'alice');
+    const [meta] = await queryRoom(roomId, 'SELECT last_activity_at FROM room_meta');
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await countRows(roomId, 'participants')).toBe(1);
+    const alarm = await runInDurableObject(stub, (_relay: RoomRelay, state) =>
+      state.storage.getAlarm(),
+    );
+    expect(alarm).toBe(Number(meta?.last_activity_at) + ROOM_INACTIVITY_TTL_MS);
+  });
+});
+
+describe('logs', () => {
+  it('never writes a payload, a key or a pseudo to the logs', async () => {
+    const lines: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...parts: unknown[]) => {
+        lines.push(parts.map(String).join(' '));
+      });
+    }
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice-secret-pseudo');
+    const payload = 'cGF5bG9hZC10aGF0LW11c3Qtbm90LWxlYWs';
+
+    alice.connection.send(envelopeTo('alice-secret-pseudo', 'msg-1', payload));
+    await alice.connection.waitFor('envelope.deliver');
+    alice.connection.send(envelopeTo('ghost-pseudo', 'msg-2', payload));
+    await alice.connection.waitFor('error');
+    alice.connection.sendRaw(`{"type":"hello","pseudo":"${payload}`);
+    await alice.connection.waitFor('error');
+
+    const output = lines.join('\n');
+    // The rejections above were logged, so the spies do observe the relay.
+    expect(output).toContain('UNKNOWN_PARTICIPANT');
+    expect(output).toContain('INVALID_FRAME');
+    for (const secret of [
+      payload,
+      roomId,
+      'alice-secret-pseudo',
+      'ghost-pseudo',
+      alice.identity.publicKey,
+      alice.frame.signedPrekey.publicKey,
+      alice.frame.challengeSignature,
+    ]) {
+      expect(output).not.toContain(secret);
+    }
+  });
+});
