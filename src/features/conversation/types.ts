@@ -10,7 +10,7 @@ import type { DoubleRatchetErrorCode } from '../../protocol/double-ratchet/index
 import type { Ed25519PublicKey, RandomSource } from '../../protocol/primitives/index.ts';
 import type { X3dhErrorCode } from '../../protocol/x3dh/index.ts';
 import type { RelayErrorCode } from '../../shared/frames.ts';
-import type { TabIdentity, TabIdentityStorage } from '../keystore/index.ts';
+import type { IdentityLockManager, TabIdentity, TabIdentityStorage } from '../keystore/index.ts';
 import type {
   RelayClientErrorCode,
   RelayClock,
@@ -43,13 +43,25 @@ export interface ConversationEngineOptions {
   readonly relayUrl?: string;
   /** Socket factory of the relay client; defaults to the browser WebSocket. */
   readonly createSocket?: RelaySocketFactory;
+  /**
+   * Lock manager that keeps two tabs of one browser from running the same
+   * identity at once (they share IndexedDB). One lock manager stands for one
+   * tab. Left out, it is `navigator.locks` when the browser has one; `null`
+   * turns the lock off. Without a lock manager nothing is locked: a second
+   * tab that picks the same pseudo loads the same keys and the relay closes
+   * the first tab's connection (`session-replaced`).
+   */
+  readonly locks?: IdentityLockManager | null;
 }
 
 /**
  * Why the engine stopped for good. A new engine is needed afterwards.
  *
- * - `pseudo-taken`: the pseudo belongs to another identity key in this room.
- *   Keys created by this attempt were erased.
+ * - `pseudo-taken`: the pseudo is not available to this tab. Either the
+ *   relay binds it to another identity key in this room, in which case keys
+ *   created by this attempt were erased; or another tab of this browser is
+ *   running this very identity, in which case nothing was read, written or
+ *   erased and the relay was not contacted.
  * - `room-full`: the room already has its maximum number of participants.
  * - `room-expired`: the relay purged the room after its inactivity delay.
  * - `session-replaced`: the same identity connected from another tab or a reload.
@@ -174,9 +186,12 @@ export interface ConversationMessage {
   /** Plaintext; `null` for a rejected envelope, which never yields any. */
   readonly text: string | null;
   /**
-   * Position of the message in the conversation, in Unix milliseconds: the
-   * sender's sending time for a sent or received message, the local time of
-   * arrival for a rejected envelope.
+   * Position of the message in the conversation, in Unix milliseconds;
+   * always a valid date. For a sent message, the time it was stamped with.
+   * For a received message, the sending time its sender declared, brought
+   * back to `MAX_CLOCK_LEAD_MS` after the local time of reception when it
+   * was further ahead; an old declared time is kept as it is. For a rejected
+   * envelope, the local time of arrival.
    */
   readonly timestamp: number;
   /** Reason of a rejection; `null` unless `status` is `rejected`. */
@@ -243,7 +258,17 @@ export interface ConversationEngineState {
   readonly localIdentityKey: Ed25519PublicKey | null;
   /** Participants of the room, local identity included; empty until the relay announces them. */
   readonly participants: readonly RoomParticipant[];
-  /** Conversations by correspondent pseudo. */
+  /**
+   * Conversations by correspondent pseudo.
+   *
+   * The record has no prototype, because a pseudo may be the name of a
+   * property every plain object inherits (`toString`, `constructor`,
+   * `__proto__`…). Hence `conversations[pseudo]` is `undefined` for any
+   * pseudo without a conversation, whatever its name, and a correspondent
+   * named `__proto__` is an entry like any other. For the same reason the
+   * record has no method of its own: use `Object.keys`, `Object.entries`,
+   * `Object.hasOwn` or `in`, not `conversations.hasOwnProperty(…)`.
+   */
   readonly conversations: Readonly<Record<string, ConversationState>>;
   /** Capricious network mode. */
   readonly capriciousNetwork: CapriciousNetworkState;

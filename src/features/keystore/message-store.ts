@@ -3,9 +3,10 @@
  * and the atomic write of a message together with the session state that
  * produced it.
  *
- * Exposes saving with deduplication, ordered listing, delivery updates and
- * `saveSessionWithMessage`. Plaintext stays in IndexedDB and is never sent or
- * logged. Nothing is encrypted or decrypted here.
+ * Exposes saving with deduplication, ordered listing, delivery updates,
+ * `saveSessionWithMessage` and the bound on message timestamps. Plaintext
+ * stays in IndexedDB and is never sent or logged. Nothing is encrypted or
+ * decrypted here.
  */
 import { z } from 'zod';
 
@@ -31,6 +32,21 @@ import type { TabIdentity } from './tab-identity.ts';
  * client-chosen envelope identifiers, which also fits a relay UUID (36).
  */
 export const MESSAGE_ID_MAX_LENGTH = 64;
+
+/**
+ * Latest timestamp a message may carry, in Unix milliseconds: the largest
+ * time value of an ECMAScript `Date`, 100 000 000 days after the epoch
+ * (ECMA-262, "Time Values and Time Range"), in the year 275760. Beyond it
+ * `new Date(timestamp)` is an invalid date, and formatting it throws.
+ *
+ * The store refuses to write a later timestamp. A record written before this
+ * bound existed may hold one: it is read back with its timestamp brought
+ * down to the bound instead of being reported corrupt, so that one such
+ * message can neither make its conversation unreadable nor reach the
+ * interface as an invalid date. The stored value is corrected the next time
+ * the record is rewritten.
+ */
+export const MAX_MESSAGE_TIMESTAMP_MS = 8_640_000_000_000_000;
 
 /** Whether the local identity wrote the message or received it. */
 export type MessageDirection = 'sent' | 'received';
@@ -60,7 +76,10 @@ export interface StoredMessage {
   readonly direction: MessageDirection;
   /** Plaintext of the message. Never leaves the browser. */
   readonly text: string;
-  /** When the message was sent or received, in Unix milliseconds; orders the history. */
+  /**
+   * When the message was sent or received, in Unix milliseconds, from 0 to
+   * `MAX_MESSAGE_TIMESTAMP_MS`; orders the history.
+   */
   readonly timestamp: number;
   /** Delivery state. */
   readonly delivery: MessageDeliveryState;
@@ -85,13 +104,24 @@ const messageInputSchema = z.object({
   id: z.string().min(1).max(MESSAGE_ID_MAX_LENGTH),
   direction: z.enum(['sent', 'received']),
   text: z.string(),
-  timestamp: z.int().min(0),
+  timestamp: z.int().min(0).max(MAX_MESSAGE_TIMESTAMP_MS),
   delivery: z.enum(['pending', 'sent', 'failed', 'received']),
   publicTrace: z.unknown(),
 });
 
-/** Record of the `messages` store; `sequence` is the generated insertion rank. */
-const messageRecordSchema = messageInputSchema.extend({ sequence: z.int() });
+/**
+ * Record of the `messages` store; `sequence` is the generated insertion rank.
+ * Unlike a new message, a stored record is not refused for a timestamp past
+ * `MAX_MESSAGE_TIMESTAMP_MS`: the timestamp is brought down to the bound (see
+ * the constant for why).
+ */
+const messageRecordSchema = messageInputSchema.extend({
+  sequence: z.int(),
+  timestamp: z
+    .int()
+    .min(0)
+    .transform((timestamp) => Math.min(timestamp, MAX_MESSAGE_TIMESTAMP_MS)),
+});
 
 type MessageInput = z.infer<typeof messageInputSchema>;
 type MessageRecord = z.infer<typeof messageRecordSchema>;
@@ -165,8 +195,9 @@ async function isDuplicate(store: IDBObjectStore, input: MessageInput): Promise<
  * @returns True when the message was stored; false when a message with the
  *   same identifier and direction already exists (nothing is changed).
  * @throws {KeystoreError} `INVALID_INPUT` when a field has the wrong type or
- *   format, or the public trace cannot be structured-cloned;
- *   `QUOTA_EXCEEDED` when the browser has no space left.
+ *   format, the timestamp is past `MAX_MESSAGE_TIMESTAMP_MS`, or the public
+ *   trace cannot be structured-cloned; `QUOTA_EXCEEDED` when the browser has
+ *   no space left.
  * @remarks Writes plaintext to IndexedDB.
  */
 export async function saveMessage(
@@ -206,8 +237,9 @@ export async function saveMessage(
  * @returns True when both were stored; false when the message is a duplicate,
  *   in which case nothing is written, the session included, and no key is
  *   deleted.
- * @throws {KeystoreError} `INVALID_INPUT` when a field is malformed, the two
- *   correspondents differ or the public trace cannot be structured-cloned;
+ * @throws {KeystoreError} `INVALID_INPUT` when a field is malformed, the
+ *   timestamp is past `MAX_MESSAGE_TIMESTAMP_MS`, the two correspondents
+ *   differ or the public trace cannot be structured-cloned;
  *   `CORRUPT_RECORD` when the session being replaced is malformed;
  *   `QUOTA_EXCEEDED` when the browser has no space left. Nothing is written
  *   in any of these cases.
@@ -256,7 +288,9 @@ export async function saveSessionWithMessage(
  * @param peer - Pseudo of the correspondent.
  * @returns Every message exchanged with this correspondent, ordered by
  *   timestamp; messages with the same timestamp keep the order in which they
- *   were stored. Empty when there is none.
+ *   were stored. Empty when there is none. A timestamp stored past
+ *   `MAX_MESSAGE_TIMESTAMP_MS` is returned as that bound, so every timestamp
+ *   returned is a valid date.
  * @throws {KeystoreError} `CORRUPT_RECORD` when a stored message is
  *   malformed; `INVALID_INPUT` when the pseudo is malformed.
  */
@@ -301,7 +335,8 @@ export async function listMessages(
  *   message exists.
  * @throws {KeystoreError} `CORRUPT_RECORD` when the stored message is
  *   malformed; `INVALID_INPUT` when the new state is not a delivery state.
- * @remarks Updates the message record in IndexedDB.
+ * @remarks Updates the message record in IndexedDB. A timestamp stored past
+ *   `MAX_MESSAGE_TIMESTAMP_MS` is written back as that bound.
  */
 export async function updateMessageDelivery(
   database: KeystoreDatabase,

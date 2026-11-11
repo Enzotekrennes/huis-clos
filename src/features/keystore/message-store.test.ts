@@ -1,12 +1,13 @@
 /**
  * Tests of the `messages` store: round trip, ordering, deduplication,
- * delivery updates, corrupt records, and the atomic write of a session state
- * with its message.
+ * delivery updates, corrupt records, the bound on timestamps, and the atomic
+ * write of a session state with its message.
  */
 import { describe, expect, it } from 'vitest';
 
 import { MESSAGES_STORE } from './database.ts';
 import {
+  MAX_MESSAGE_TIMESTAMP_MS,
   listMessages,
   saveMessage,
   saveSessionWithMessage,
@@ -175,6 +176,124 @@ describe('messages', () => {
     await expect(
       updateMessageDelivery(database, ALICE, 'received', 'envelope-1', 'received'),
     ).rejects.toMatchObject({ code: 'CORRUPT_RECORD' });
+  });
+});
+
+/**
+ * A timestamp past the last valid date, as a message stored before the bound
+ * existed could carry: `new Date(8.7e15)` is an invalid date.
+ */
+const PAST_THE_LAST_DATE = 8_700_000_000_000_000;
+
+/**
+ * Reads every raw record of the `messages` store.
+ *
+ * @param database - Open key store database.
+ * @returns The records as stored.
+ */
+function rawMessages(database: IDBDatabase): Promise<{ timestamp: unknown }[]> {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction(MESSAGES_STORE).objectStore(MESSAGES_STORE).getAll();
+    request.onsuccess = () => {
+      resolve(request.result as { timestamp: unknown }[]);
+    };
+    request.onerror = () => {
+      reject(request.error ?? new Error('Raw read failed.'));
+    };
+  });
+}
+
+describe('message timestamps', () => {
+  it('accepts the last valid date and refuses anything later', async () => {
+    const { database } = await openFreshDatabase();
+
+    expect(
+      await saveMessage(
+        database,
+        ALICE,
+        sampleMessage({ id: 'last-date', timestamp: MAX_MESSAGE_TIMESTAMP_MS }),
+      ),
+    ).toBe(true);
+    for (const timestamp of [
+      MAX_MESSAGE_TIMESTAMP_MS + 1,
+      PAST_THE_LAST_DATE,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
+      await expect(
+        saveMessage(database, ALICE, sampleMessage({ id: 'too-late', timestamp })),
+      ).rejects.toMatchObject({ name: 'KeystoreError', code: 'INVALID_INPUT' });
+    }
+
+    const stored = await listMessages(database, ALICE, 'Bob');
+    expect(stored.map((message) => message.id)).toEqual(['last-date']);
+    expect(new Date(stored[0]?.timestamp ?? Number.NaN).toISOString()).toBe(
+      '+275760-09-13T00:00:00.000Z',
+    );
+  });
+
+  it('writes neither the session nor a message dated past the last valid date', async () => {
+    const { database } = await openFreshDatabase();
+
+    await expect(
+      saveSessionWithMessage(
+        database,
+        ALICE,
+        sampleSession('Bob', 2),
+        sampleMessage({ timestamp: PAST_THE_LAST_DATE }),
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+    expect(await loadSession(database, ALICE, 'Bob')).toBeNull();
+    expect(await listMessages(database, ALICE, 'Bob')).toEqual([]);
+  });
+
+  it('returns a record stored before the bound existed, its timestamp brought back to the bound', async () => {
+    const { database } = await openFreshDatabase();
+    await saveMessage(database, ALICE, sampleMessage({ id: 'envelope-1', timestamp: 2_000 }));
+    await putRaw(database, MESSAGES_STORE, {
+      namespace: `${ROOM_ID}/Alice`,
+      peer: 'Bob',
+      id: 'envelope-2',
+      direction: 'received',
+      text: 'from nowhere',
+      timestamp: PAST_THE_LAST_DATE,
+      delivery: 'received',
+      publicTrace: null,
+    });
+    await saveMessage(database, ALICE, sampleMessage({ id: 'envelope-3', timestamp: 3_000 }));
+
+    const stored = await listMessages(database, ALICE, 'Bob');
+
+    // The conversation loads, the old record sorts last and every date is valid.
+    expect(stored.map((message) => [message.id, message.timestamp])).toEqual([
+      ['envelope-1', 2_000],
+      ['envelope-3', 3_000],
+      ['envelope-2', MAX_MESSAGE_TIMESTAMP_MS],
+    ]);
+    expect(() => stored.map((message) => new Date(message.timestamp).toISOString())).not.toThrow();
+  });
+
+  it('brings such a record back within the bound when it rewrites it', async () => {
+    const { database } = await openFreshDatabase();
+    await putRaw(database, MESSAGES_STORE, {
+      namespace: `${ROOM_ID}/Alice`,
+      peer: 'Bob',
+      id: 'client-1',
+      direction: 'sent',
+      text: 'stamped by a broken clock',
+      timestamp: PAST_THE_LAST_DATE,
+      delivery: 'pending',
+      publicTrace: null,
+    });
+
+    expect(await updateMessageDelivery(database, ALICE, 'sent', 'client-1', 'sent')).toBe(true);
+
+    expect((await rawMessages(database)).map((record) => record.timestamp)).toEqual([
+      MAX_MESSAGE_TIMESTAMP_MS,
+    ]);
+    expect(await listMessages(database, ALICE, 'Bob')).toMatchObject([
+      { id: 'client-1', delivery: 'sent', timestamp: MAX_MESSAGE_TIMESTAMP_MS },
+    ]);
   });
 });
 

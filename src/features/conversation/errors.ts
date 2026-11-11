@@ -17,6 +17,9 @@
  * - `INVALID_PEER`: the correspondent's pseudo is malformed or is the local one.
  * - `EMPTY_MESSAGE`: the text to send is empty.
  * - `MESSAGE_TOO_LONG`: the text exceeds `MAX_MESSAGE_TEXT_BYTES`.
+ * - `INVALID_SENDING_TIME`: the time to stamp an outgoing message with is not
+ *   a valid date, because the clock of the device does not give one; nothing
+ *   was encrypted, stored or sent.
  * - `RELAY_OFFLINE`: opening a session needs the correspondent's key bundle
  *   and the relay is not reachable right now.
  * - `UNKNOWN_PEER`: the correspondent is not registered in the room.
@@ -41,6 +44,7 @@ export type ConversationErrorCode =
   | 'INVALID_PEER'
   | 'EMPTY_MESSAGE'
   | 'MESSAGE_TOO_LONG'
+  | 'INVALID_SENDING_TIME'
   | 'RELAY_OFFLINE'
   | 'UNKNOWN_PEER'
   | 'BUNDLE_REQUEST_FAILED'

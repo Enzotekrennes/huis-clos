@@ -53,6 +53,21 @@ export const MAX_PAYLOAD_LENGTH = Math.ceil(
     3,
 );
 
+/**
+ * Largest lead over the local clock a timestamp of a conversation may have,
+ * in milliseconds.
+ *
+ * A message carries the time its sender declares. A correspondent whose
+ * clock runs ahead, or who lies, must not push the conversation into the
+ * future: the time kept for a received message is at most this far after the
+ * local time of reception, and a message written here is never stamped
+ * further ahead of the local clock than this. Five minutes absorbs the drift
+ * of a device that does not synchronize its clock, the tolerance usual in
+ * protocols that compare clocks (Kerberos, RFC 4120), while a timestamp that
+ * is plainly wrong moves the conversation by five minutes at most.
+ */
+export const MAX_CLOCK_LEAD_MS = 5 * 60 * 1000;
+
 /** Identifier of the signed prekey of an identity; it is never rotated in this demo. */
 export const SIGNED_PREKEY_ID = 1;
 

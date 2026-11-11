@@ -2,9 +2,9 @@
  * Integration tests of the conversation engine: real engines (Alice, Bob and
  * occasional others) with the real protocol, the real key store on an
  * in-memory IndexedDB, and the real relay client talking to a simulated
- * relay. Time is a manual clock; nothing touches the network.
+ * relay. Time is a manual clock; nothing touches the network. No tab has a
+ * lock manager here: the identity lock has its own test file.
  */
-import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { base64UrlToBytes, bytesToBase64Url, bytesToHex } from '../../protocol/primitives/index.ts';
@@ -14,201 +14,33 @@ import {
   loadIdentityKeys,
   openKeystoreDatabase,
   readTabIdentity,
-  type TabIdentity,
-  type TabIdentityStorage,
 } from '../keystore/index.ts';
-import { ManualClock } from '../relay-client/testing/fake-relay.ts';
 import {
   MAX_MESSAGE_TEXT_BYTES,
   ONE_TIME_PREKEY_BATCH_SIZE,
   ONE_TIME_PREKEY_REPLENISH_THRESHOLD,
 } from './constants.ts';
-import { ConversationEngine, createConversationEngine } from './engine.ts';
+import { createConversationEngine } from './engine.ts';
 import { decodePayload } from './payload.ts';
 import { localOpeningWins } from './sessions.ts';
-import { SimulatedRelay } from './testing/simulated-relay.ts';
+import {
+  conversation,
+  createRoom,
+  dumpStore,
+  lines,
+  mapStorage,
+  messageWithText,
+  online,
+  openAliceAndBob,
+  payloadOf,
+  reconnect,
+  settle,
+  stopBuiltEngines,
+} from './testing/harness.ts';
 import { listSecretValues } from './trace.ts';
-import type { ConversationEvent, ConversationMessage, ConversationState } from './types.ts';
+import type { ConversationMessage } from './types.ts';
 
-/** Room of every test. */
-const ROOM_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
-
-/** One tab under test: its engine and everything that outlives a reload. */
-interface Tab {
-  readonly identity: TabIdentity;
-  readonly engine: ConversationEngine;
-  /** IndexedDB of the tab's browser; reuse it to simulate a reload. */
-  readonly indexedDb: IDBFactory;
-  /** `sessionStorage` of the tab. */
-  readonly tabStorage: Map<string, string>;
-  /** Events emitted by the engine so far. */
-  readonly events: ConversationEvent[];
-}
-
-/** Shared fixtures of one test. */
-interface Room {
-  readonly clock: ManualClock;
-  readonly relay: SimulatedRelay;
-  /**
-   * Opens a tab and starts its engine.
-   *
-   * @param pseudo - Pseudo of the tab.
-   * @param reuse - Tab whose browser storage is reused, to simulate a reload.
-   * @returns The started tab.
-   */
-  open(pseudo: string, reuse?: Pick<Tab, 'indexedDb' | 'tabStorage'>): Promise<Tab>;
-}
-
-/** Engines started by the current test, stopped after it. */
-const startedEngines: ConversationEngine[] = [];
-
-afterEach(async () => {
-  for (const engine of startedEngines.splice(0)) {
-    await engine.stop();
-  }
-});
-
-/**
- * Adapts a map to the part of Web Storage the key store uses.
- *
- * @param entries - Backing map.
- * @returns The storage.
- */
-function mapStorage(entries: Map<string, string>): TabIdentityStorage {
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => {
-      entries.set(key, value);
-    },
-    removeItem: (key) => {
-      entries.delete(key);
-    },
-  };
-}
-
-/**
- * Creates the relay and the clock of a test.
- *
- * @param maxParticipants - Capacity of the simulated room.
- * @returns The fixtures and a function that opens tabs on them.
- */
-function createRoom(maxParticipants?: number): Room {
-  const clock = new ManualClock();
-  const relay = new SimulatedRelay(() => clock.now(), maxParticipants);
-  return {
-    clock,
-    relay,
-    open: async (pseudo, reuse) => {
-      const identity = { roomId: ROOM_ID, pseudo };
-      const indexedDb = reuse?.indexedDb ?? new IDBFactory();
-      const tabStorage = reuse?.tabStorage ?? new Map<string, string>();
-      const engine = createConversationEngine({
-        identity,
-        indexedDb,
-        tabStorage: mapStorage(tabStorage),
-        clock,
-        relayUrl: `wss://relay.test/ws/${ROOM_ID}`,
-        createSocket: relay.createSocket,
-      });
-      const events: ConversationEvent[] = [];
-      engine.onEvent((event) => events.push(event));
-      startedEngines.push(engine);
-      await engine.start();
-      return { identity, engine, indexedDb, tabStorage, events };
-    },
-  };
-}
-
-/**
- * Lets frames, key store transactions and queued operations run until
- * nothing moves any more. Frames travel in microtasks, IndexedDB in
- * macrotasks, so several rounds are needed for a full exchange.
- *
- * @param tabs - Tabs whose operation queues are awaited.
- */
-async function settle(...tabs: Tab[]): Promise<void> {
-  for (let round = 0; round < 8; round += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    for (const tab of tabs) {
-      await tab.engine.whenIdle();
-    }
-  }
-}
-
-/**
- * Waits for a tab to be online.
- *
- * @param tab - Tab to watch.
- */
-async function online(tab: Tab): Promise<void> {
-  await vi.waitFor(() => {
-    expect(tab.engine.getState().connection.status).toBe('online');
-  });
-}
-
-/**
- * Returns the conversation of a tab with a correspondent.
- *
- * @param tab - Tab to read.
- * @param peer - Pseudo of the correspondent.
- * @returns The conversation state.
- * @throws {Error} When the tab has no such conversation.
- */
-function conversation(tab: Tab, peer: string): ConversationState {
-  const state = tab.engine.getState().conversations[peer];
-  if (state === undefined) {
-    throw new Error(`${tab.identity.pseudo} has no conversation with ${peer}`);
-  }
-  return state;
-}
-
-/**
- * Summarizes a conversation as the interface would list it.
- *
- * @param tab - Tab to read.
- * @param peer - Pseudo of the correspondent.
- * @returns One line per entry: `> text` sent, `< text` received, or
- *   `! REASON` for a rejected envelope.
- */
-function lines(tab: Tab, peer: string): string[] {
-  return conversation(tab, peer).messages.map((message) => {
-    if (message.status === 'rejected') {
-      return `! ${String(message.rejection)}`;
-    }
-    return `${message.direction === 'sent' ? '>' : '<'} ${String(message.text)}`;
-  });
-}
-
-/**
- * Finds a message by text.
- *
- * @param tab - Tab to read.
- * @param peer - Pseudo of the correspondent.
- * @param text - Text of the message.
- * @returns The message.
- * @throws {Error} When no message has this text.
- */
-function messageWithText(tab: Tab, peer: string, text: string): ConversationMessage {
-  const message = conversation(tab, peer).messages.find((candidate) => candidate.text === text);
-  if (message === undefined) {
-    throw new Error(`${tab.identity.pseudo} has no message "${text}" with ${peer}`);
-  }
-  return message;
-}
-
-/**
- * Returns the wire payload of a message.
- *
- * @param message - Sent or received message.
- * @returns The payload.
- * @throws {Error} When the message has none.
- */
-function payloadOf(message: ConversationMessage): string {
-  if (message.trace.payload === null) {
-    throw new Error(`Message ${message.id} has no payload`);
-  }
-  return message.trace.payload;
-}
+afterEach(stopBuiltEngines);
 
 /**
  * Extracts the message key a message was encrypted or decrypted with.
@@ -225,59 +57,6 @@ function messageKeyOf(message: ConversationMessage): string {
     throw new Error(`Message ${message.id} does not expose its message key`);
   }
   return hex;
-}
-
-/**
- * Opens Alice and Bob in a room and waits for both to be online.
- *
- * @param room - Fixtures of the test.
- * @returns Both tabs.
- */
-async function openAliceAndBob(room: Room): Promise<{ alice: Tab; bob: Tab }> {
-  const alice = await room.open('Alice');
-  const bob = await room.open('Bob');
-  await online(alice);
-  await online(bob);
-  await settle(alice, bob);
-  return { alice, bob };
-}
-
-/**
- * Makes a tab reconnect after its connection dropped.
- *
- * @param room - Fixtures of the test.
- * @param tab - Tab to bring back.
- */
-async function reconnect(room: Room, tab: Tab): Promise<void> {
-  await vi.waitFor(() => {
-    expect(tab.engine.getState().connection.status).toBe('reconnecting');
-  });
-  room.clock.advance(60_000);
-  await online(tab);
-}
-
-/**
- * Reads every raw record of a store, as a copy of the database would show it.
- *
- * @param indexedDb - IndexedDB of a tab.
- * @param storeName - Store to dump.
- * @returns The records.
- */
-async function dumpStore(indexedDb: IDBFactory, storeName: string): Promise<unknown[]> {
-  const database = await openKeystoreDatabase({ factory: indexedDb });
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = database.transaction(storeName).objectStore(storeName).getAll();
-      request.onsuccess = () => {
-        resolve(request.result);
-      };
-      request.onerror = () => {
-        reject(request.error ?? new Error('Dump failed'));
-      };
-    });
-  } finally {
-    database.close();
-  }
 }
 
 describe('starting', () => {
@@ -359,7 +138,7 @@ describe('starting', () => {
     const room = createRoom();
     const { alice } = await openAliceAndBob(room);
 
-    const sameAlice = await room.open('Alice', alice);
+    const sameAlice = await room.open('Alice', { reload: alice });
     await online(sameAlice);
 
     await vi.waitFor(() => {
@@ -374,7 +153,7 @@ describe('starting', () => {
   it('refuses a second start and any use before the first', async () => {
     const room = createRoom();
     const alice = await room.open('Alice');
-    const idle = createConversationEngine({ identity: alice.identity });
+    const idle = createConversationEngine({ identity: alice.identity, locks: null });
 
     await expect(alice.engine.start()).rejects.toMatchObject({ code: 'ALREADY_STARTED' });
     await expect(idle.sendMessage('Bob', 'hello')).rejects.toMatchObject({ code: 'NOT_STARTED' });
@@ -417,7 +196,7 @@ describe('conversation', () => {
     }
     expect(wire).not.toContain('premier message');
 
-    const bobAgain = await room.open('Bob', bob);
+    const bobAgain = await room.open('Bob', { reload: bob });
     await online(bobAgain);
     await settle(alice, bobAgain);
 
@@ -689,7 +468,7 @@ describe('conversation', () => {
     await settle(alice, bob);
     await bob.engine.stop();
     room.relay.ignoreAcknowledgements(false);
-    const bobAgain = await room.open('Bob', bob);
+    const bobAgain = await room.open('Bob', { reload: bob });
     await online(bobAgain);
     await settle(alice, bobAgain);
 
@@ -732,7 +511,7 @@ describe('conversation', () => {
     expect(room.relay.storedEnvelopeCount()).toBe(2);
     expect(room.relay.queuedEnvelopes('Bob')).toHaveLength(1);
 
-    const bobAgain = await room.open('Bob', bob);
+    const bobAgain = await room.open('Bob', { reload: bob });
     await online(bobAgain);
     await settle(alice, bobAgain);
     expect(lines(bobAgain, 'Alice')).toEqual(['< bonjour', '< coupure']);
@@ -844,7 +623,7 @@ describe('reload', () => {
     const sessionBefore = alice.engine.getSerializedSessionState('Bob');
 
     await alice.engine.stop();
-    const aliceAgain = await room.open('Alice', alice);
+    const aliceAgain = await room.open('Alice', { reload: alice });
 
     // Restored from the key store alone, before the relay says anything.
     expect(lines(aliceAgain, 'Bob')).toEqual(['> un', '< deux']);
@@ -871,7 +650,7 @@ describe('reload', () => {
     await settle(aliceAgain, bob);
 
     await bob.engine.stop();
-    const bobAgain = await room.open('Bob', bob);
+    const bobAgain = await room.open('Bob', { reload: bob });
     await online(bobAgain);
     await bobAgain.engine.sendMessage('Alice', 'quatre');
     await settle(aliceAgain, bobAgain);
@@ -901,7 +680,7 @@ describe('reload', () => {
     await alice.engine.stop();
 
     room.relay.setReachable(true);
-    const aliceAgain = await room.open('Alice', alice);
+    const aliceAgain = await room.open('Alice', { reload: alice });
     expect(conversation(aliceAgain, 'Bob').messages.map((message) => message.status)).toEqual([
       'sent',
       'pending',
@@ -974,7 +753,7 @@ describe('special cases', () => {
 
     // The failure survives a reload of the losing side.
     await loser.engine.stop();
-    const loserAgain = await room.open(loserName, loser);
+    const loserAgain = await room.open(loserName, { reload: loser });
     expect(messageWithText(loserAgain, winnerName, `de ${loserName}`)).toMatchObject({
       status: 'failed',
       failure: { kind: 'unknown' },
@@ -1031,7 +810,7 @@ describe('special cases', () => {
     // Verifying the old key no longer works; the alert survives a reload.
     expect(await alice.engine.markVerified('Bob', firstKey)).toBe('identity-key-mismatch');
     await alice.engine.stop();
-    const aliceAgain = await room.open('Alice', alice);
+    const aliceAgain = await room.open('Alice', { reload: alice });
     expect(conversation(aliceAgain, 'Bob')).toMatchObject({
       verification: 'unverified',
       identityKeyChanged: true,

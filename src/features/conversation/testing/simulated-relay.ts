@@ -6,8 +6,9 @@
  * authentication, acknowledgement, presence, session replacement).
  *
  * It also offers what a test needs and a real relay does not: inspection of
- * the queue, forced disconnections, lost answers, ignored acknowledgements
- * and injected envelopes. Test-only: nothing here may be imported by
+ * the queue, forced disconnections, lost answers, ignored acknowledgements,
+ * injected envelopes, and the hooks a correspondent driven by hand uses in
+ * place of a connection. Test-only: nothing here may be imported by
  * application code, and nothing is exported from the feature's public API.
  */
 import {
@@ -20,6 +21,7 @@ import {
   clientFrameSchema,
   type ClientFrame,
   type OneTimePrekey,
+  type PrekeyBundle,
   type RelayErrorCode,
   type RelayFrame,
   type SignedPrekey,
@@ -31,7 +33,11 @@ import {
   MAX_PARTICIPANTS_PER_ROOM,
 } from '../../../shared/limits.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../../../shared/relay-auth.ts';
-import type { RelaySocket, RelaySocketHandlers } from '../../relay-client/index.ts';
+import type {
+  RelayRegistration,
+  RelaySocket,
+  RelaySocketHandlers,
+} from '../../relay-client/index.ts';
 
 /** Close code a browser reports when a connection ends without a close frame. */
 const CLOSE_CODE_ABNORMAL = 1006;
@@ -92,6 +98,7 @@ export class SimulatedRelay {
   private ignoringAcknowledgements = false;
   private losingNextAcceptance = false;
   private storedCount = 0;
+  private openedSockets = 0;
 
   /** Every frame received from a client, oldest first. */
   readonly receivedFrames: ClientFrame[] = [];
@@ -118,6 +125,7 @@ export class SimulatedRelay {
    */
   readonly createSocket = (url: string, handlers: RelaySocketHandlers): RelaySocket => {
     const roomId = url.slice(url.lastIndexOf('/') + 1);
+    this.openedSockets += 1;
     const connection: Connection = {
       handlers,
       nonce: crypto.getRandomValues(new Uint8Array(CHALLENGE_NONCE_BYTES)),
@@ -168,6 +176,15 @@ export class SimulatedRelay {
    */
   storedEnvelopeCount(): number {
     return this.storedCount;
+  }
+
+  /**
+   * Counts the sockets clients asked for, whether they opened or not.
+   *
+   * @returns The number of calls to `createSocket` so far.
+   */
+  socketCount(): number {
+    return this.openedSockets;
   }
 
   /**
@@ -263,6 +280,55 @@ export class SimulatedRelay {
   }
 
   /**
+   * Registers a participant that never connects: a correspondent driven by
+   * hand, which reads and writes the queue through the hooks below.
+   *
+   * @param pseudo - Pseudo to register; replaces a previous registration.
+   * @param registration - Public keys to publish, in wire form. Signatures
+   *   are not checked: the hook stands for a registration that succeeded.
+   */
+  registerOffline(pseudo: string, registration: RelayRegistration): void {
+    this.participants.set(pseudo, {
+      identityKey: registration.identityKey,
+      signedPrekey: registration.signedPrekey,
+      oneTimePrekeys: [...registration.oneTimePrekeys],
+    });
+    this.broadcastPresence();
+  }
+
+  /**
+   * Serves the key bundle of a participant exactly as `bundle.request`
+   * does, deleting the one-time prekey it hands out.
+   *
+   * @param pseudo - Pseudo whose bundle is wanted.
+   * @returns The bundle, or `null` when the pseudo is not registered.
+   */
+  serveBundle(pseudo: string): PrekeyBundle | null {
+    const target = this.participants.get(pseudo);
+    if (target === undefined) {
+      return null;
+    }
+    return {
+      identityKey: target.identityKey,
+      signedPrekey: target.signedPrekey,
+      oneTimePrekey: target.oneTimePrekeys.shift() ?? null,
+    };
+  }
+
+  /**
+   * Hands over the envelopes waiting for a recipient and deletes them, as a
+   * delivery followed by an acknowledgement would.
+   *
+   * @param recipient - Pseudo of the recipient.
+   * @returns The envelopes, oldest first; they are no longer queued.
+   */
+  collect(recipient: string): readonly QueuedEnvelope[] {
+    const collected = this.queuedEnvelopes(recipient);
+    this.envelopes = this.envelopes.filter((envelope) => envelope.recipient !== recipient);
+    return collected;
+  }
+
+  /**
    * Forgets a participant, as a purged room would, so the pseudo can be
    * registered again under another identity key.
    *
@@ -325,22 +391,13 @@ export class SimulatedRelay {
         });
         return;
       }
-      case 'bundle.request': {
-        const target = this.participants.get(frame.pseudo);
+      case 'bundle.request':
         this.send(connection, {
           type: 'bundle.response',
           pseudo: frame.pseudo,
-          bundle:
-            target === undefined
-              ? null
-              : {
-                  identityKey: target.identityKey,
-                  signedPrekey: target.signedPrekey,
-                  oneTimePrekey: target.oneTimePrekeys.shift() ?? null,
-                },
+          bundle: this.serveBundle(frame.pseudo),
         });
         return;
-      }
       case 'envelope.send':
         this.handleEnvelopeSend(connection, pseudo, frame);
         return;

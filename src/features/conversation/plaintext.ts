@@ -6,19 +6,33 @@
  * | Offset | Size | Field                                                   |
  * |--------|------|---------------------------------------------------------|
  * | 0      | 1    | format version (`PLAINTEXT_VERSION`)                    |
- * | 1      | 8    | sending time, Unix milliseconds, unsigned big-endian    |
+ * | 1      | 8    | sending time, Unix milliseconds, unsigned big-endian,   |
+ * |        |      | at most `MAX_MESSAGE_TIMESTAMP_MS`                      |
  * | 9      | n    | text, UTF-8, 1 to `MAX_MESSAGE_TEXT_BYTES` bytes        |
  *
  * These bytes only ever exist in the two tabs: the relay sees their
  * encryption. Decoding is strict because the bytes come from the
  * correspondent.
+ *
+ * The sending time is what the sender declares, nothing more. This file only
+ * guarantees that it is a valid date, in both directions: the field is 64
+ * bits wide, far more than a date holds, and a time past the last valid date
+ * would make every screen that formats it throw. Whether the declared time
+ * is plausible is the engine's business: it does not keep a time further
+ * ahead of the local clock than `MAX_CLOCK_LEAD_MS`, and keeps an old one as
+ * declared, since a message delivered late and a sender who lies about the
+ * time look the same.
  */
+import { MAX_MESSAGE_TIMESTAMP_MS } from '../keystore/index.ts';
 import { MAX_MESSAGE_TEXT_BYTES, PLAINTEXT_PREFIX_LENGTH, PLAINTEXT_VERSION } from './constants.ts';
 import { ConversationError } from './errors.ts';
 
 /** Content of one message before encryption or after decryption. */
 export interface MessagePlaintext {
-  /** When the sender wrote the message, in Unix milliseconds (sender's clock). */
+  /**
+   * When the sender wrote the message, by the sender's clock: a whole number
+   * of Unix milliseconds from 0 to `MAX_MESSAGE_TIMESTAMP_MS`.
+   */
   readonly sentAt: number;
   /** Text of the message. */
   readonly text: string;
@@ -42,13 +56,13 @@ function invalidPlaintext(detail: string, cause?: unknown): ConversationError {
 /**
  * Encodes the content of a message for encryption.
  *
- * @param plaintext - Text and sending time; the time must be a non-negative
- *   safe integer.
+ * @param plaintext - Text and sending time; the time must be a whole number
+ *   of milliseconds from 0 to `MAX_MESSAGE_TIMESTAMP_MS`.
  * @returns The bytes to encrypt, laid out as described in the file header.
  * @throws {ConversationError} `EMPTY_MESSAGE` when the text is empty,
  *   `MESSAGE_TOO_LONG` when its UTF-8 encoding exceeds
- *   `MAX_MESSAGE_TEXT_BYTES`, `INVALID_PLAINTEXT` when the time is not a
- *   non-negative safe integer.
+ *   `MAX_MESSAGE_TEXT_BYTES`, `INVALID_SENDING_TIME` when the time is not a
+ *   valid date: no such message is ever produced.
  */
 export function encodePlaintext(plaintext: MessagePlaintext): Uint8Array {
   const text = new TextEncoder().encode(plaintext.text);
@@ -61,8 +75,15 @@ export function encodePlaintext(plaintext: MessagePlaintext): Uint8Array {
       `The message is ${String(text.length)} bytes long once encoded in UTF-8; the limit is ${String(MAX_MESSAGE_TEXT_BYTES)} bytes. Shorten it or split it.`,
     );
   }
-  if (!Number.isSafeInteger(plaintext.sentAt) || plaintext.sentAt < 0) {
-    throw invalidPlaintext('the sending time must be a non-negative integer of milliseconds');
+  if (
+    !Number.isSafeInteger(plaintext.sentAt) ||
+    plaintext.sentAt < 0 ||
+    plaintext.sentAt > MAX_MESSAGE_TIMESTAMP_MS
+  ) {
+    throw new ConversationError(
+      'INVALID_SENDING_TIME',
+      `Cannot stamp the message: its sending time is not a valid date (a whole number of milliseconds from 0 to ${String(MAX_MESSAGE_TIMESTAMP_MS)}). Check the date and time of this device. Nothing was encrypted or sent.`,
+    );
   }
   const encoded = new Uint8Array(PLAINTEXT_PREFIX_LENGTH + text.length);
   encoded[0] = PLAINTEXT_VERSION;
@@ -77,8 +98,8 @@ export function encodePlaintext(plaintext: MessagePlaintext): Uint8Array {
  * @param bytes - Authenticated plaintext returned by the Double Ratchet.
  * @returns The text and the sender's sending time.
  * @throws {ConversationError} `INVALID_PLAINTEXT` when the version is
- *   unknown, the text is empty, too long or not valid UTF-8, or the time
- *   exceeds the safe integer range.
+ *   unknown, the text is empty, too long or not valid UTF-8, or the sending
+ *   time is past `MAX_MESSAGE_TIMESTAMP_MS`, hence not a valid date.
  */
 export function decodePlaintext(bytes: Uint8Array): MessagePlaintext {
   if (bytes.length <= PLAINTEXT_PREFIX_LENGTH) {
@@ -91,8 +112,8 @@ export function decodePlaintext(bytes: Uint8Array): MessagePlaintext {
     throw invalidPlaintext(`the text exceeds ${String(MAX_MESSAGE_TEXT_BYTES)} bytes`);
   }
   const sentAt = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(1);
-  if (sentAt > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw invalidPlaintext('the sending time is out of range');
+  if (sentAt > BigInt(MAX_MESSAGE_TIMESTAMP_MS)) {
+    throw invalidPlaintext('the sending time is not a valid date');
   }
   let text: string;
   try {

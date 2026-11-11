@@ -16,6 +16,7 @@ import {
 import type { InitialHeader } from '../../protocol/x3dh/index.ts';
 import { envelopeSendFrameSchema } from '../../shared/frames.ts';
 import { MAX_FRAME_BYTES, MAX_PREKEY_ID } from '../../shared/limits.ts';
+import { MAX_MESSAGE_TIMESTAMP_MS } from '../keystore/index.ts';
 import {
   INITIAL_HEADER_LENGTH,
   MAX_MESSAGE_TEXT_BYTES,
@@ -29,6 +30,7 @@ import {
   encodePayload,
 } from './payload.ts';
 import { decodePlaintext, encodePlaintext } from './plaintext.ts';
+import { plaintextBytes } from './testing/scripted-peer.ts';
 
 /**
  * Builds a byte string filled with one value.
@@ -213,12 +215,43 @@ describe('message plaintext', () => {
     ).toThrow(expect.objectContaining({ code: 'MESSAGE_TOO_LONG' }));
   });
 
-  it('refuses an empty text and an invalid sending time', () => {
+  it('refuses an empty text', () => {
     expect(() => encodePlaintext({ sentAt: 0, text: '' })).toThrow(
       expect.objectContaining({ code: 'EMPTY_MESSAGE' }),
     );
-    for (const sentAt of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+  });
+
+  it('refuses to encode a sending time that is not a valid date', () => {
+    for (const sentAt of [
+      -1,
+      1.5,
+      Number.NaN,
+      MAX_MESSAGE_TIMESTAMP_MS + 1,
+      8.7e15,
+      Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
       expect(() => encodePlaintext({ sentAt, text: 'a' })).toThrow(
+        expect.objectContaining({ code: 'INVALID_SENDING_TIME' }),
+      );
+    }
+  });
+
+  it('round-trips the last valid date and rejects a later one when decoding', () => {
+    const lastDate = encodePlaintext({ sentAt: MAX_MESSAGE_TIMESTAMP_MS, text: 'a' });
+
+    expect(decodePlaintext(lastDate).sentAt).toBe(MAX_MESSAGE_TIMESTAMP_MS);
+    expect(new Date(decodePlaintext(lastDate).sentAt).toISOString()).toBe(
+      '+275760-09-13T00:00:00.000Z',
+    );
+    // What a modified client can put in the 64-bit field, none a valid date.
+    for (const sentAt of [
+      BigInt(MAX_MESSAGE_TIMESTAMP_MS) + 1n,
+      8_700_000_000_000_000n,
+      BigInt(Number.MAX_SAFE_INTEGER),
+      2n ** 64n - 1n,
+    ]) {
+      expect(() => decodePlaintext(plaintextBytes('a', sentAt))).toThrow(
         expect.objectContaining({ code: 'INVALID_PLAINTEXT' }),
       );
     }

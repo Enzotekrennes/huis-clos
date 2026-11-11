@@ -7,8 +7,10 @@
  * decrypts (Double Ratchet), persists state and history, and publishes an
  * immutable state snapshot. Also exposed: the state, event and trace types,
  * the trace filter that removes secrets, the wire formats of the envelope
- * payload and of the encrypted plaintext, the named limits and the typed
- * error. The interface imports from this file only.
+ * payload and of the encrypted plaintext, the named limits (the bounds on
+ * message timestamps among them), the type of the lock manager the engine
+ * can be given, and the typed error. The interface imports from this file
+ * only.
  *
  * Not here: fingerprint computation, the intruder role and the key-theft
  * attacker; the engine only gives them access to identity keys, to the
@@ -16,8 +18,10 @@
  *
  * @packageDocumentation
  */
+export { MAX_MESSAGE_TIMESTAMP_MS, type IdentityLockManager } from '../keystore/index.ts';
 export {
   INITIAL_HEADER_LENGTH,
+  MAX_CLOCK_LEAD_MS,
   MAX_MESSAGE_TEXT_BYTES,
   MAX_PAYLOAD_LENGTH,
   ONE_TIME_PREKEY_BATCH_SIZE,

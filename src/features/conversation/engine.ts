@@ -4,16 +4,24 @@
  * Ratchet), the key store (IndexedDB) and the relay client together, and is
  * the only thing the interface talks to.
  *
- * It loads or creates the identity keys, connects to the relay, opens
- * sessions on first send, encrypts and decrypts, persists the session state
- * with each message before acknowledging an envelope, resends pending
- * messages after a reconnection or a reload, and publishes an immutable state
- * snapshot on every change.
+ * It takes the identity lock, loads or creates the identity keys, connects
+ * to the relay, opens sessions on first send, encrypts and decrypts, persists
+ * the session state with each message before acknowledging an envelope,
+ * resends pending messages after a reconnection or a reload, and publishes
+ * an immutable state snapshot on every change.
  *
  * Every operation that reads or writes a session runs in one serial queue,
  * so two messages never advance the same ratchet state concurrently. Full
  * educational traces stay in memory; only their public part is persisted.
  * Fingerprints, the intruder role and the key-theft attacker are not here.
+ *
+ * Two things a correspondent or another tab could otherwise impose are
+ * bounded here. Time: the sending time a message declares is kept at most
+ * `MAX_CLOCK_LEAD_MS` after the local time of reception, and nothing written
+ * here is stamped further ahead of the local clock than that. Identity: two
+ * tabs of one browser share IndexedDB, so the engine holds a lock named
+ * after its identity from `start()` until it closes, and a tab that finds
+ * the lock held is refused instead of taking the identity over.
  */
 import {
   ed25519Sign,
@@ -34,7 +42,10 @@ import { pseudoSchema } from '../../shared/frames.ts';
 import { MAX_ONE_TIME_PREKEYS_PER_FRAME } from '../../shared/limits.ts';
 import {
   KeystoreError,
+  MAX_MESSAGE_TIMESTAMP_MS,
   addOneTimePrekeys,
+  browserLockManager,
+  claimIdentityLock,
   clearSessionVerification,
   clearTabIdentity,
   createIdentityKeys,
@@ -49,6 +60,9 @@ import {
   saveSessionWithMessage,
   storeTabIdentity,
   updateMessageDelivery,
+  type IdentityLockClaim,
+  type IdentityLockManager,
+  type IdentityLockOutcome,
   type KeystoreDatabase,
   type SessionVerification,
   type TabIdentity,
@@ -70,6 +84,7 @@ import {
 import {
   CLIENT_ID_BYTES,
   FIRST_ONE_TIME_PREKEY_ID,
+  MAX_CLOCK_LEAD_MS,
   ONE_TIME_PREKEY_BATCH_SIZE,
   ONE_TIME_PREKEY_REPLENISH_THRESHOLD,
   SIGNED_PREKEY_ID,
@@ -182,6 +197,20 @@ function browserTabStorage(): TabIdentityStorage | undefined {
 }
 
 /**
+ * Creates an empty record that inherits nothing, to index values by a string
+ * someone else chose. A pseudo may be `toString`, `constructor` or
+ * `__proto__`: on a plain object, reading such a key finds an inherited
+ * property instead of `undefined`, and writing `__proto__` creates no entry.
+ *
+ * @returns A record without a prototype, hence without any inherited key.
+ */
+function createBareRecord<Value>(): Record<string, Value> {
+  // `Object.create` is typed as returning `any`; the object has no key and
+  // no prototype, which is what the record type describes.
+  return Object.create(null) as Record<string, Value>;
+}
+
+/**
  * Inserts a message at its place: after every message whose timestamp is
  * lower or equal, so equal timestamps keep their order of arrival.
  *
@@ -215,6 +244,13 @@ export class ConversationEngine {
   private database: KeystoreDatabase | null = null;
   private keys: RecipientPrivateKeys | null = null;
   private relay: RelayClient | null = null;
+
+  /** Lock manager of the tab; `null` when nothing can lock the identity. */
+  private readonly lockManager: IdentityLockManager | null;
+  /** Claim on the identity lock, from `start()` until the lock is given back. */
+  private lockClaim: IdentityLockClaim | null = null;
+  /** Set when another tab was found running this identity: its data is never touched. */
+  private heldElsewhere = false;
 
   private connection: EngineConnection = { status: 'idle' };
   private participants: RoomParticipant[] = [];
@@ -252,6 +288,7 @@ export class ConversationEngine {
     this.clock = options.clock ?? systemClock;
     this.random = options.random ?? systemRandomSource;
     this.tabStorage = options.tabStorage ?? browserTabStorage();
+    this.lockManager = options.locks === undefined ? browserLockManager() : options.locks;
     this.state = this.buildState();
   }
 
@@ -310,18 +347,30 @@ export class ConversationEngine {
   // --- Lifecycle -----------------------------------------------------------
 
   /**
-   * Starts the engine: opens the key store, loads the identity keys or
-   * creates them, restores sessions and history, then connects to the relay.
+   * Starts the engine: takes the identity lock, opens the key store, loads
+   * the identity keys or creates them, restores sessions and history, then
+   * connects to the relay.
+   *
+   * The lock comes first and is not waited for. When another tab of this
+   * browser already runs this identity, the engine closes with the reason
+   * `pseudo-taken`: nothing of the identity is read, written or erased, the
+   * tab identity is not remembered and the relay is not contacted. Only an
+   * engine of this same tab is waited for: it hands the lock over as it
+   * stops, so successive engines of one tab never refuse each other. Without
+   * a lock manager (see the `locks` option) nothing is locked.
    *
    * @returns Resolves once the local state is restored and the connection
-   *   attempt has begun. Being online, or refused (`pseudo-taken`,
-   *   `room-full`…), is reported through the state.
+   *   attempt has begun, or once the engine closed because the identity is
+   *   in use in another tab, or because `stop()` or `leave()` was called
+   *   meanwhile. Being online, or refused (`pseudo-taken`, `room-full`…), is
+   *   reported through the state.
    * @throws {ConversationError} `ALREADY_STARTED` on a second call,
    *   `ENGINE_CLOSED` after `stop()` or `leave()`;
    *   `STORAGE_FAILED` or `CORRUPT_LOCAL_DATA` when the key store cannot be
    *   opened or read, in which case the engine is closed with reason `failed`.
-   * @remarks Writes private keys to IndexedDB on first use, remembers the tab
-   *   identity in `sessionStorage`, and opens a WebSocket.
+   * @remarks Requests a Web Lock, held until the engine closes; writes
+   *   private keys to IndexedDB on first use, remembers the tab identity in
+   *   `sessionStorage`, and opens a WebSocket.
    */
   async start(): Promise<void> {
     if (this.started) {
@@ -334,12 +383,21 @@ export class ConversationEngine {
     this.started = true;
     this.setConnection({ status: 'starting' });
     try {
-      await this.run(() => this.loadLocalState());
+      // Claimed here, synchronously, rather than inside the queued operation:
+      // an engine of this tab that is stopping then sees this claim before it
+      // gives the lock back, and hands it over instead of freeing it.
+      this.claimIdentity();
+      await this.run(async () => {
+        if (await this.ownsIdentity()) {
+          await this.loadLocalState();
+        }
+      });
     } catch (cause) {
       const error = toConversationError(cause);
       this.closed = true;
       this.database?.close();
       this.database = null;
+      await this.releaseIdentity();
       this.setConnection({ status: 'closed', reason: { kind: 'failed', error } });
       throw error;
     }
@@ -352,9 +410,13 @@ export class ConversationEngine {
    * Stops the engine and keeps every local data, as a tab that closes would:
    * a new engine on the same identity restores sessions and history.
    *
-   * @returns Resolves once the relay connection and the key store are closed.
-   * @remarks Closes the WebSocket and the IndexedDB connection. Pending
-   *   messages stay pending and are sent by the next engine.
+   * @returns Resolves once the relay connection and the key store are closed
+   *   and the identity lock is given back: handed to an engine of this tab
+   *   that already waits for it, or freed, in which case another tab asking
+   *   right afterwards obtains it. An engine still waiting for the lock is
+   *   stopped at once.
+   * @remarks Closes the WebSocket and the IndexedDB connection, releases the
+   *   Web Lock. Pending messages stay pending and are sent by the next engine.
    */
   async stop(): Promise<void> {
     if (this.closed) {
@@ -368,13 +430,24 @@ export class ConversationEngine {
    * Leaves the room: closes the relay connection, then erases the private
    * keys, sessions and history of this identity and forgets the tab identity.
    *
-   * @returns Resolves once everything is erased.
+   * The erasure happens under the identity lock, like any other use of the
+   * identity's data. An engine that was refused because another tab of this
+   * browser runs the identity owns nothing: for it this call changes
+   * nothing. Likewise, when another tab took the identity after this engine
+   * closed, the data now belongs to that tab and is left alone.
+   *
+   * @returns Resolves once everything is erased, or once it is known that
+   *   the identity is in use in another tab.
    * @throws {ConversationError} `STORAGE_FAILED` when the key store refuses
    *   the deletion; nothing is erased in that case.
-   * @remarks Permanently deletes local data. The relay keeps the public keys
-   *   of the pseudo until the room expires.
+   * @remarks Permanently deletes local data, then releases the Web Lock.
+   *   The relay keeps the public keys of the pseudo until the room expires.
    */
   async leave(): Promise<void> {
+    if (this.heldElsewhere) {
+      await this.whenIdle();
+      return;
+    }
     await this.shutdown({ kind: 'left' }, true);
   }
 
@@ -394,10 +467,12 @@ export class ConversationEngine {
    * @returns The identifier of the message, once it is encrypted and stored.
    *   Delivery progress is reported through the state.
    * @throws {ConversationError} `NOT_STARTED`, `ENGINE_CLOSED`,
-   *   `INVALID_PEER`, `EMPTY_MESSAGE`, `MESSAGE_TOO_LONG`; when a session
-   *   must be opened: `RELAY_OFFLINE`, `UNKNOWN_PEER`,
-   *   `BUNDLE_REQUEST_FAILED`, `INVALID_BUNDLE`; `ENCRYPTION_FAILED`;
-   *   `STORAGE_FAILED`. Nothing is stored or sent when it throws.
+   *   `INVALID_PEER`, `EMPTY_MESSAGE`, `MESSAGE_TOO_LONG`;
+   *   `INVALID_SENDING_TIME` when the clock of the device does not give a
+   *   valid date; when a session must be opened: `RELAY_OFFLINE`,
+   *   `UNKNOWN_PEER`, `BUNDLE_REQUEST_FAILED`, `INVALID_BUNDLE`;
+   *   `ENCRYPTION_FAILED`; `STORAGE_FAILED`. Nothing is stored or sent when
+   *   it throws.
    * @remarks Writes the session state and the plaintext to IndexedDB and
    *   sends an envelope to the relay.
    */
@@ -648,7 +723,9 @@ export class ConversationEngine {
    *
    * @param database - Open key store database.
    * @param peer - Pseudo of the correspondent.
-   * @returns The record, registered in `conversations`.
+   * @returns The record, registered in `conversations`. Its messages keep
+   *   the order of the key store, and no received message is dated more than
+   *   `MAX_CLOCK_LEAD_MS` after the local time.
    * @throws {KeystoreError} When the key store cannot be read.
    * @throws {ConversationError} `CORRUPT_LOCAL_DATA` when a record is malformed.
    */
@@ -661,7 +738,19 @@ export class ConversationEngine {
       return loaded;
     }
     const stored = await loadSession(database, this.identity, peer);
-    const messages = (await listMessages(database, this.identity, peer)).map(fromStoredMessage);
+    // A received message is never trusted to be further ahead of the local
+    // clock than a new one would be. One stored before that bound existed, or
+    // while the clock of the device was ahead, is brought back to the bound
+    // in memory; its record is left as it is, so it is brought back again,
+    // relative to the time of the reload, each time the tab reloads.
+    const latestAllowed = this.latestTimestampAllowed();
+    const messages = (await listMessages(database, this.identity, peer))
+      .map(fromStoredMessage)
+      .map((message) =>
+        message.status === 'received' && message.timestamp > latestAllowed
+          ? { ...message, timestamp: latestAllowed }
+          : message,
+      );
     const record: ConversationRecord = {
       peer,
       session: stored === null ? null : fromStoredSession(stored),
@@ -935,6 +1024,15 @@ export class ConversationEngine {
         'Cannot send the message: the correspondent must be another participant of the room, named by a valid pseudo.',
       );
     }
+    if (this.readClock() === null) {
+      // Checked before anything is asked of the relay: opening a session for
+      // a message that cannot be stamped would waste a one-time prekey of the
+      // correspondent.
+      throw new ConversationError(
+        'INVALID_SENDING_TIME',
+        'Cannot send the message: the clock of this device does not give a valid date. Check its date and time, then send again. Nothing was encrypted, stored or sent.',
+      );
+    }
     const conversation = await this.loadConversation(database, peer);
     let keyAgreement: OperationTrace | null = null;
     let session = conversation.session;
@@ -943,8 +1041,9 @@ export class ConversationEngine {
       session = opened.session;
       keyAgreement = opened.keyAgreement;
     }
-    // Strictly after everything already in the conversation, so the
-    // correspondent can restore the sending order whatever the delivery order.
+    // After everything already in the conversation, so the correspondent can
+    // restore the sending order whatever the delivery order; see
+    // `nextTimestamp` for the bound.
     const timestamp = this.nextTimestamp(conversation);
     const sealed = sealMessage(session, { sentAt: timestamp, text });
     const message: ConversationMessage = {
@@ -1161,6 +1260,13 @@ export class ConversationEngine {
    * is recorded without any plaintext and is acknowledged too, so the relay
    * does not deliver it forever.
    *
+   * The message is filed under the sending time its sender declares, which
+   * restores the sending order whatever the delivery order. That time is not
+   * trusted beyond `MAX_CLOCK_LEAD_MS` after the local time of reception: a
+   * later one is brought back to that bound. An old one is kept as declared,
+   * since a message delivered late and a sender who lies about the time
+   * cannot be told apart.
+   *
    * @param envelope - Envelope delivered by the relay.
    * @throws {KeystoreError} When the key store refuses a write: nothing is
    *   acknowledged and the relay delivers the envelope again later.
@@ -1181,7 +1287,7 @@ export class ConversationEngine {
       payload: envelope.payload,
       session: previous,
       keys,
-      now: this.clock.now(),
+      now: this.readClock() ?? 0,
       random: this.random,
     });
 
@@ -1211,7 +1317,9 @@ export class ConversationEngine {
       direction: 'received',
       status: 'received',
       text: opened.plaintext.text,
-      timestamp: opened.plaintext.sentAt,
+      // The time the sender declares, unless it is further ahead of the local
+      // clock than the tolerance; an old time is kept as declared.
+      timestamp: Math.min(opened.plaintext.sentAt, this.latestTimestampAllowed()),
       rejection: null,
       failure: null,
       trace: {
@@ -1357,31 +1465,119 @@ export class ConversationEngine {
    * @param reason - Why the engine closes, published in the state.
    * @param erase - Whether to erase the local data of the identity.
    * @returns Resolves once operations already running have finished, the
-   *   data is erased when requested and the key store is closed.
+   *   data is erased when requested and allowed, the key store is closed and
+   *   the identity lock is given back.
    * @throws {ConversationError} `STORAGE_FAILED` when the erasure fails.
-   * @remarks Closes the WebSocket and the IndexedDB connection; with
-   *   `erase`, deletes private keys, sessions and history from IndexedDB and
-   *   the tab identity from `sessionStorage`.
+   * @remarks Closes the WebSocket and the IndexedDB connection and releases
+   *   the Web Lock; with `erase`, deletes private keys, sessions and history
+   *   from IndexedDB and the tab identity from `sessionStorage`, unless
+   *   another tab runs the identity.
    */
   private shutdown(reason: EngineCloseReason, erase: boolean): Promise<void> {
     this.closed = true;
     this.relay?.close();
     this.held = [];
+    // A claim on the identity lock that is still waiting is given up at once:
+    // the start in progress then ends instead of holding this shutdown up.
+    this.lockClaim?.cancel();
     this.setConnection({ status: 'closed', reason });
     return this.run(async () => {
-      if (erase) {
-        const database = this.database ?? (await this.openDatabase());
-        this.database = database;
-        await eraseIdentityData(database, this.identity);
-        clearTabIdentity(this.tabStorage);
-        this.keys = null;
-        this.conversations.clear();
-        this.participants = [];
-        this.publish();
+      try {
+        if (erase && (await this.mayErase())) {
+          const database = this.database ?? (await this.openDatabase());
+          this.database = database;
+          await eraseIdentityData(database, this.identity);
+          clearTabIdentity(this.tabStorage);
+          this.keys = null;
+          this.conversations.clear();
+          this.participants = [];
+          this.publish();
+        }
+      } finally {
+        this.database?.close();
+        this.database = null;
+        // Last: from here on nothing of this engine touches the identity's data.
+        await this.releaseIdentity();
       }
-      this.database?.close();
-      this.database = null;
     });
+  }
+
+  // --- Identity lock -------------------------------------------------------
+
+  /**
+   * Claims the identity lock, when the tab has a lock manager.
+   *
+   * @throws {KeystoreError} `INVALID_INPUT` when the tab identity is malformed.
+   * @remarks Issues a Web Locks request; see `claimIdentityLock`.
+   */
+  private claimIdentity(): void {
+    if (this.lockManager !== null) {
+      this.lockClaim = claimIdentityLock(this.lockManager, this.identity);
+    }
+  }
+
+  /**
+   * Waits for the answer to the claim made by `start()`.
+   *
+   * @returns True when the engine may use the identity's data: it holds the
+   *   lock, or nothing can lock the identity. False when the engine closed
+   *   meanwhile, and when another tab holds the lock.
+   * @remarks In the latter case, closes the engine with the reason
+   *   `pseudo-taken`: nothing was read or written, and nothing will be.
+   */
+  private async ownsIdentity(): Promise<boolean> {
+    const outcome = await (this.lockClaim?.outcome ?? 'unguarded');
+    if (outcome === 'held-elsewhere') {
+      this.heldElsewhere = true;
+      if (!this.closed) {
+        this.closed = true;
+        this.setConnection({ status: 'closed', reason: { kind: 'pseudo-taken' } });
+      }
+      return false;
+    }
+    return !this.closed;
+  }
+
+  /**
+   * Makes sure the data of the identity may be erased: under the identity
+   * lock, like any other use of that data. An engine that was never started,
+   * or that already gave the lock back, takes it for the time of the erasure.
+   *
+   * @returns False when another tab of this browser runs the identity: its
+   *   data is then left alone.
+   * @throws {KeystoreError} `INVALID_INPUT` when the tab identity is malformed.
+   */
+  private async mayErase(): Promise<boolean> {
+    if (this.heldElsewhere) {
+      return false;
+    }
+    if (this.lockManager === null) {
+      return true;
+    }
+    let outcome: IdentityLockOutcome = await (this.lockClaim?.outcome ?? 'released');
+    if (outcome === 'released') {
+      await this.releaseIdentity();
+      this.lockClaim = claimIdentityLock(this.lockManager, this.identity);
+      outcome = await this.lockClaim.outcome;
+    }
+    if (outcome === 'held-elsewhere') {
+      this.heldElsewhere = true;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Gives the identity lock back, or gives up the claim on it.
+   *
+   * @returns Resolves once this engine holds nothing: at once when the lock
+   *   went to the next engine of the tab or was never obtained, otherwise
+   *   once the browser has freed it.
+   */
+  private async releaseIdentity(): Promise<void> {
+    const claim = this.lockClaim;
+    this.lockClaim = null;
+    await claim?.release();
   }
 
   // --- Internals -----------------------------------------------------------
@@ -1462,17 +1658,62 @@ export class ConversationEngine {
   }
 
   /**
-   * Computes the timestamp of a new entry of a conversation: the current
-   * time, or one millisecond after the latest entry when the clock has not
-   * moved past it. Entries therefore sort strictly in the order they were
-   * created, even within one millisecond or with clocks slightly apart.
+   * Reads the clock of the device as a timestamp.
+   *
+   * @returns The local time in whole Unix milliseconds, a clock set before
+   *   1970 reading as 0; `null` when the clock does not give a valid date
+   *   (not a number, or past `MAX_MESSAGE_TIMESTAMP_MS`), which the system
+   *   clock never does but an injected one may.
+   */
+  private readClock(): number | null {
+    const now = Math.floor(this.clock.now());
+    if (!Number.isFinite(now) || now > MAX_MESSAGE_TIMESTAMP_MS) {
+      return null;
+    }
+    return Math.max(now, 0);
+  }
+
+  /**
+   * Computes the latest timestamp an entry of a conversation may carry right
+   * now: the local time plus `MAX_CLOCK_LEAD_MS`.
+   *
+   * @returns The bound, in Unix milliseconds, never past the last valid
+   *   date. With a clock that gives no valid date nothing can be compared to
+   *   the local time: the bound is then the last valid date itself.
+   */
+  private latestTimestampAllowed(): number {
+    const now = this.readClock();
+    return now === null
+      ? MAX_MESSAGE_TIMESTAMP_MS
+      : Math.min(now + MAX_CLOCK_LEAD_MS, MAX_MESSAGE_TIMESTAMP_MS);
+  }
+
+  /**
+   * Computes the timestamp of an entry created here: a message being sent,
+   * or a rejected envelope.
+   *
+   * It is the local time, or one millisecond after the latest entry of the
+   * conversation when the clock has not moved past it, so entries sort in
+   * the order they were created (a reply after the message it answers) even
+   * within one millisecond or with clocks slightly apart.
+   *
+   * It never exceeds the local time by more than `MAX_CLOCK_LEAD_MS`,
+   * whatever the conversation holds: a correspondent whose messages are
+   * dated far ahead cannot drag what is written here into the future, nor
+   * get that date back in the replies. When the conversation holds an entry
+   * at or past that bound, a new entry is stamped with the bound itself and
+   * placed by its order of insertion. That happens while entries follow a
+   * message dated too far ahead faster than the clock advances, in which
+   * case they share its timestamp and the correspondent orders them as they
+   * arrive; and after the clock of the device was set back, in which case
+   * the entries created before sort last until the clock passes them.
    *
    * @param conversation - Conversation the entry is added to.
-   * @returns The timestamp, in Unix milliseconds.
+   * @returns The timestamp, in Unix milliseconds; always a valid date.
    */
   private nextTimestamp(conversation: ConversationRecord): number {
     const latest = conversation.messages.at(-1)?.timestamp ?? -1;
-    return Math.max(this.clock.now(), latest + 1);
+    return Math.min(Math.max(this.readClock() ?? 0, latest + 1), this.latestTimestampAllowed());
   }
 
   /**
@@ -1552,9 +1793,12 @@ export class ConversationEngine {
    * Builds an immutable snapshot of the current state.
    *
    * @returns The snapshot; it shares no mutable structure with the engine.
+   *   Its `conversations` record has no prototype, so a pseudo that is also
+   *   the name of an inherited property is looked up and stored like any
+   *   other (see `ConversationEngineState.conversations`).
    */
   private buildState(): ConversationEngineState {
-    const conversations: Record<string, ConversationState> = {};
+    const conversations = createBareRecord<ConversationState>();
     for (const record of this.conversations.values()) {
       const { session } = record;
       conversations[record.peer] = Object.freeze({
