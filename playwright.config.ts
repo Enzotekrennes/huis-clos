@@ -8,8 +8,11 @@
  */
 import { defineConfig, devices } from '@playwright/test';
 
-/** Fixed port so the preview server and the base URL always agree. */
-const PREVIEW_PORT = 4173;
+/**
+ * Port of the preview server, 4173 unless `E2E_PORT` says otherwise: another
+ * program may already listen on 4173, and the specs must never run against it.
+ */
+const PREVIEW_PORT = Number(process.env.E2E_PORT ?? 4173);
 
 /** Root of the app served by the preview server. */
 const BASE_URL = `http://localhost:${String(PREVIEW_PORT)}/`;
