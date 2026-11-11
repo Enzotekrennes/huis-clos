@@ -1,0 +1,9 @@
+{
+  // Maintenance scripts run by Node: same compiler options as the other
+  // Node-side files (configuration files, end-to-end specs).
+  "extends": "../tsconfig.node.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../node_modules/.tmp/tsconfig.scripts.tsbuildinfo"
+  },
+  "include": ["."]
+}

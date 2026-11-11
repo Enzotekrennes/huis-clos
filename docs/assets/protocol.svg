@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1270" width="800" height="1270" role="img" aria-labelledby="protocol-title protocol-desc">
+  <title id="protocol-title">Huis clos protocol: X3DH key agreement, then Double Ratchet, through an untrusted relay</title>
+  <desc id="protocol-desc">Sequence diagram with three lanes: Alice's browser tab, the relay, Bob's browser tab. Key agreement (X3DH): each tab generates its keys locally and publishes only the public halves to the relay: an Ed25519 identity key IK, an X25519 signed prekey SPK with its signature, and X25519 one-time prekeys OPK. The relay hands Bob's bundle to Alice and deletes the one-time prekey it served. Alice checks the signature of SPK_B with IK_B, draws an ephemeral key EK_A, computes DH1 = DH(IK_A, SPK_B), DH2 = DH(EK_A, IK_B), DH3 = DH(EK_A, SPK_B) and, when a one-time prekey was served, DH4 = DH(EK_A, OPK_B), then derives the shared secret SK with HKDF-SHA-256 over a constant prefix F followed by the outputs. Identity keys are converted to X25519 for DH1 and DH2. Her first message carries IK_A, EK_A and the prekey identifiers; the relay forwards it unchanged, and Bob runs the same exchanges with his private keys to obtain the same SK, which is never sent. Comparing safety numbers detects a relay that hands out keys of its own. Messages (Double Ratchet): SK seeds the root key. For each message, HMAC-SHA-256 turns the chain key into a message key, used once, and the next chain key; HKDF-SHA-256 turns the message key into an XChaCha20-Poly1305 key and nonce. The header (ratchet public key and two counters) travels in the clear and is authenticated with the ciphertext, together with both identity keys. The relay stores each envelope until the recipient acknowledges it, then deletes it. When a message arrives with a new ratchet public key, the receiver derives the receiving chain with a Diffie-Hellman exchange, draws a new ratchet key pair and derives its next sending chain, each output being mixed into the root key with HKDF-SHA-256: every change of speaker renews the keys. The relay sees public keys, clear headers, ciphertext, who writes to whom, when, and message sizes. It never sees private keys, SK, root, chain or message keys, nor plaintext.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 13px; fill: #ede8df; }
+    .muted { fill: #aaa398; }
+    .strong { font-weight: 700; }
+    .mono { font-family: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+    .middle { text-anchor: middle; }
+    .title { font-size: 17px; font-weight: 700; }
+    .actor { font-size: 15px; font-weight: 700; text-anchor: middle; }
+    .role { font-size: 12px; text-anchor: middle; }
+    .section { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; fill: #e8b04a; }
+    .cold { fill: #a3b3c4; }
+    .cold-strong { fill: #d6dee8; font-weight: 700; }
+    .lifeline { stroke: #34312c; stroke-width: 1.5; stroke-dasharray: 4 5; }
+    .lifeline-cold { stroke: #233040; stroke-width: 1.5; stroke-dasharray: 4 5; }
+    .wire { stroke: #a3b3c4; stroke-width: 1.5; fill: none; marker-end: url(#arrowhead); }
+    .tab-box { fill: #1a1917; stroke: #34312c; }
+    .secret-box { fill: #24221f; stroke: #34312c; }
+    .secret-edge { fill: #e8b04a; }
+    .relay-box { fill: #121821; stroke: #66778a; }
+    .relay-band { fill: #0b0e12; stroke: #66778a; stroke-width: 3; }
+    .section-band { fill: #1a1917; }
+  </style>
+  <defs>
+    <marker id="arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 1 L10 5 L0 9 z" fill="#a3b3c4" />
+    </marker>
+  </defs>
+
+  <!-- Own background: the diagram reads the same on a light and on a dark page. -->
+  <rect x="0.5" y="0.5" width="799" height="1269" rx="12" fill="#121110" stroke="#34312c" />
+
+  <text x="30" y="34" class="title">X3DH key agreement, then Double Ratchet</text>
+  <text x="30" y="54" class="muted">Secrets stay in the two tabs. The relay only handles public keys and ciphertext.</text>
+
+  <!-- Lifelines, drawn first so that every box covers them. -->
+  <line x1="150" y1="118" x2="150" y2="1158" class="lifeline" />
+  <line x1="400" y1="118" x2="400" y2="1158" class="lifeline-cold" />
+  <line x1="650" y1="118" x2="650" y2="1158" class="lifeline" />
+
+  <!-- Actors. -->
+  <rect x="30" y="70" width="240" height="48" rx="8" class="tab-box" />
+  <text x="150" y="91" class="actor">Alice</text>
+  <text x="150" y="108" class="role muted">browser tab</text>
+  <rect x="310" y="70" width="180" height="48" rx="4" class="relay-box" />
+  <text x="400" y="91" class="actor cold-strong">Relay</text>
+  <text x="400" y="108" class="role cold">server, not trusted</text>
+  <rect x="530" y="70" width="240" height="48" rx="8" class="tab-box" />
+  <text x="650" y="91" class="actor">Bob</text>
+  <text x="650" y="108" class="role muted">browser tab</text>
+
+  <!-- 1. Key agreement. -->
+  <rect x="20" y="132" width="760" height="24" rx="4" class="section-band" />
+  <text x="30" y="149" class="section">1 · KEY AGREEMENT (X3DH)</text>
+
+  <text x="275" y="178" class="middle">publishes her public keys</text>
+  <text x="275" y="194" class="mono middle">IK_A · SPK_A + sig · OPK_A</text>
+  <line x1="150" y1="204" x2="399" y2="204" class="wire" />
+  <text x="525" y="178" class="middle">publishes his public keys</text>
+  <text x="525" y="194" class="mono middle">IK_B · SPK_B + sig · OPK_B</text>
+  <line x1="650" y1="204" x2="401" y2="204" class="wire" />
+
+  <rect x="30" y="218" width="240" height="84" rx="8" class="secret-box" />
+  <rect x="30" y="218" width="3" height="84" class="secret-edge" />
+  <text x="46" y="240">Keys are generated in her tab.</text>
+  <text x="46" y="258">The private halves never</text>
+  <text x="46" y="276">leave it.</text>
+  <rect x="285" y="218" width="230" height="84" rx="4" class="relay-box" />
+  <text x="297" y="238" class="cold-strong">Stores public keys only:</text>
+  <text x="297" y="256" class="cold">IK: identity key (Ed25519)</text>
+  <text x="297" y="273" class="cold">SPK: signed prekey + signature</text>
+  <text x="297" y="290" class="cold">OPK: one-time prekeys</text>
+  <rect x="530" y="218" width="240" height="84" rx="8" class="secret-box" />
+  <rect x="530" y="218" width="3" height="84" class="secret-edge" />
+  <text x="546" y="240">Keys are generated in his tab.</text>
+  <text x="546" y="258">The private halves never</text>
+  <text x="546" y="276">leave it.</text>
+
+  <text x="275" y="326" class="middle">Bob's prekey bundle</text>
+  <text x="275" y="342" class="mono middle">IK_B · SPK_B + sig · one OPK_B</text>
+  <line x1="400" y1="352" x2="151" y2="352" class="wire" />
+  <text x="414" y="340" class="cold">The one-time prekey it served</text>
+  <text x="414" y="357" class="cold">is deleted from the relay.</text>
+
+  <rect x="30" y="368" width="355" height="118" rx="8" class="secret-box" />
+  <rect x="30" y="368" width="3" height="118" class="secret-edge" />
+  <text x="46" y="390">Alice checks the signature of SPK_B with</text>
+  <text x="46" y="408">IK_B, draws an ephemeral key EK_A, then:</text>
+  <text x="46" y="430" class="mono">DH1 = DH(IK_A, SPK_B)</text>
+  <text x="214" y="430" class="mono">DH2 = DH(EK_A, IK_B)</text>
+  <text x="46" y="448" class="mono">DH3 = DH(EK_A, SPK_B)</text>
+  <text x="214" y="448" class="mono">DH4 = DH(EK_A, OPK_B)</text>
+  <text x="46" y="472" class="mono">SK = HKDF(F || DH1 || DH2 || DH3 || DH4)</text>
+  <rect x="415" y="368" width="355" height="118" rx="8" class="tab-box" />
+  <text x="431" y="390" class="muted">Identity keys are Ed25519: they sign the</text>
+  <text x="431" y="408" class="muted">signed prekey, and are converted to X25519</text>
+  <text x="431" y="426" class="muted">for DH1 and DH2. Other keys are X25519.</text>
+  <text x="431" y="449" class="muted">No one-time prekey left: DH4 is skipped.</text>
+  <text x="431" y="472" class="muted">HKDF: HKDF-SHA-256. F: a constant prefix.</text>
+
+  <text x="275" y="510" class="middle">first message, with X3DH header</text>
+  <line x1="150" y1="520" x2="399" y2="520" class="wire" />
+  <text x="275" y="540" class="mono middle">IK_A · EK_A · prekey ids</text>
+  <text x="525" y="510" class="middle">forwarded unchanged</text>
+  <line x1="400" y1="520" x2="649" y2="520" class="wire" />
+  <text x="525" y="540" class="middle cold">queued while Bob is offline</text>
+  <circle cx="400" cy="520" r="3.5" fill="#a3b3c4" />
+
+  <rect x="30" y="556" width="355" height="118" rx="8" class="tab-box" />
+  <text x="46" y="582" class="muted">Both tabs now hold the same secret SK.</text>
+  <text x="46" y="600" class="muted">It was never sent: the relay saw public</text>
+  <text x="46" y="618" class="muted">keys only and cannot compute it.</text>
+  <text x="46" y="642" class="muted">Comparing safety numbers detects a relay</text>
+  <text x="46" y="660" class="muted">that hands out keys of its own.</text>
+  <rect x="415" y="556" width="355" height="118" rx="8" class="secret-box" />
+  <rect x="415" y="556" width="3" height="118" class="secret-edge" />
+  <text x="431" y="578">Bob runs the same exchanges with his private</text>
+  <text x="431" y="596">keys and the public keys Alice sent:</text>
+  <text x="431" y="618" class="mono">DH1 = DH(SPK_B, IK_A)</text>
+  <text x="599" y="618" class="mono">DH2 = DH(IK_B, EK_A)</text>
+  <text x="431" y="636" class="mono">DH3 = DH(SPK_B, EK_A)</text>
+  <text x="599" y="636" class="mono">DH4 = DH(OPK_B, EK_A)</text>
+  <text x="431" y="660" class="mono">SK = HKDF(F || DH1 || DH2 || DH3 || DH4)</text>
+
+  <!-- 2. Messages. -->
+  <rect x="20" y="690" width="760" height="24" rx="4" class="section-band" />
+  <text x="30" y="707" class="section">2 · MESSAGES (DOUBLE RATCHET)</text>
+
+  <rect x="30" y="728" width="355" height="140" rx="8" class="secret-box" />
+  <rect x="30" y="728" width="3" height="140" class="secret-edge" />
+  <text x="46" y="750" class="strong">For each message she sends:</text>
+  <text x="46" y="769">chain key → HMAC-SHA-256 → message key</text>
+  <text x="46" y="786">and the next chain key</text>
+  <text x="46" y="805">message key → HKDF-SHA-256 → cipher key</text>
+  <text x="46" y="822">and nonce (XChaCha20-Poly1305)</text>
+  <text x="46" y="842" class="muted">The header and both identity keys are</text>
+  <text x="46" y="858" class="muted">authenticated with the ciphertext.</text>
+  <rect x="415" y="728" width="355" height="140" rx="8" class="tab-box" />
+  <text x="431" y="752" class="muted">One key per message: a message key is</text>
+  <text x="431" y="770" class="muted">used once. Chains only move forward, so</text>
+  <text x="431" y="788" class="muted">a key does not reveal the previous ones.</text>
+  <text x="431" y="818" class="muted">SK seeds the root key. Bob's signed</text>
+  <text x="431" y="836" class="muted">prekey SPK_B is his first ratchet key.</text>
+
+  <text x="275" y="892" class="middle">envelope: header + ciphertext</text>
+  <line x1="150" y1="902" x2="399" y2="902" class="wire" />
+  <text x="275" y="922" class="middle cold">header in clear: ratchet key,</text>
+  <text x="275" y="939" class="middle cold">counters PN and N</text>
+  <text x="525" y="892" class="middle">forwarded unchanged</text>
+  <line x1="400" y1="902" x2="649" y2="902" class="wire" />
+  <text x="525" y="922" class="middle cold">stored until Bob acknowledges,</text>
+  <text x="525" y="939" class="middle cold">then deleted</text>
+  <circle cx="400" cy="902" r="3.5" fill="#a3b3c4" />
+
+  <rect x="30" y="954" width="355" height="140" rx="8" class="tab-box" />
+  <text x="46" y="980" class="muted">This is the DH ratchet: every time the</text>
+  <text x="46" y="998" class="muted">speaker changes, fresh X25519 keys renew</text>
+  <text x="46" y="1016" class="muted">the root key and both chains.</text>
+  <text x="46" y="1046" class="muted">A stolen state stops being useful once</text>
+  <text x="46" y="1064" class="muted">a round trip has renewed the keys.</text>
+  <rect x="415" y="954" width="355" height="140" rx="8" class="secret-box" />
+  <rect x="415" y="954" width="3" height="140" class="secret-edge" />
+  <text x="431" y="976" class="strong">Bob sees a new ratchet key in the header:</text>
+  <text x="431" y="995">• DH with his current ratchet key gives</text>
+  <text x="442" y="1012">the chain to decrypt (receiving chain)</text>
+  <text x="431" y="1031">• he draws a new ratchet key pair; DH</text>
+  <text x="442" y="1048">again gives his next sending chain</text>
+  <text x="431" y="1068" class="muted">Each DH output is mixed into the root</text>
+  <text x="431" y="1084" class="muted">key with HKDF-SHA-256.</text>
+
+  <text x="525" y="1118" class="middle">reply: header with Bob's new</text>
+  <text x="525" y="1134" class="middle">ratchet key + ciphertext</text>
+  <line x1="650" y1="1144" x2="401" y2="1144" class="wire" />
+  <text x="275" y="1118" class="middle">forwarded, then deleted</text>
+  <text x="275" y="1134" class="middle">once Alice acknowledges</text>
+  <line x1="400" y1="1144" x2="151" y2="1144" class="wire" />
+  <circle cx="400" cy="1144" r="3.5" fill="#a3b3c4" />
+
+  <!-- What the relay sees. -->
+  <rect x="21.5" y="1166.5" width="757" height="82" rx="4" class="relay-band" />
+  <text x="40" y="1192" class="cold-strong">What the relay sees</text>
+  <text x="40" y="1212" class="cold">public keys · clear headers · ciphertext</text>
+  <text x="40" y="1230" class="cold">who writes to whom, when, message sizes</text>
+  <text x="420" y="1192" class="cold-strong">What it never sees</text>
+  <text x="420" y="1212" class="cold">private keys · SK, root, chain and</text>
+  <text x="420" y="1230" class="cold">message keys · plaintext</text>
+</svg>
