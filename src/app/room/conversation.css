@@ -52,6 +52,12 @@
   box-shadow: none;
 }
 
+/* Unknown presence (tab not connected): dashed ring, the text says it too. */
+.room-who__presence--unknown::before {
+  box-shadow: none;
+  border: var(--presence-ring-width) dashed var(--color-text-muted);
+}
+
 /* Correspondent picker, from two other participants. */
 .room-who__picker {
   min-width: 0;
@@ -168,6 +174,15 @@
   max-width: var(--bubble-max-width);
 }
 
+/* In teaching mode the trace below a bubble may use the thread width. */
+.message:has(.message__extra) {
+  max-width: 100%;
+}
+
+.message:has(.message__extra) > .message__bubble {
+  max-width: var(--bubble-max-width);
+}
+
 .message--sent {
   align-self: flex-end;
   align-items: flex-end;
@@ -207,6 +222,15 @@
 
 .message--failed .message__bubble {
   box-shadow: inset 0 0 0 var(--border-width) var(--color-error);
+}
+
+.message__extra {
+  align-self: stretch;
+  display: grid;
+}
+
+.message--sent .message__extra {
+  justify-items: end;
 }
 
 .message__failure {

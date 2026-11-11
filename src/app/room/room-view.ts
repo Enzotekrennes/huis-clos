@@ -16,20 +16,32 @@ import { PSEUDO_PATTERN } from '../../shared/limits.ts';
 /** Pseudos offered as cards on the entry screen, in the order of the demo. */
 export const PSEUDO_SUGGESTIONS = ['Alice', 'Bob'] as const;
 
+/**
+ * Longest pseudo the relay accepts, to tell a length problem from a
+ * character problem. `PSEUDO_PATTERN` stays the rule; a unit test checks
+ * that this number matches it.
+ */
+export const PSEUDO_MAX_LENGTH = 24;
+
 /** Why a pseudo typed by the visitor cannot be used. */
-export type PseudoProblem = 'empty' | 'invalid';
+export type PseudoProblem = 'empty' | 'tooLong' | 'invalid';
 
 /**
  * Checks a pseudo against the format the relay accepts (`PSEUDO_PATTERN`).
  *
  * @param pseudo - Value typed by the visitor, already trimmed.
- * @returns `null` when it can be used; `empty` or `invalid` otherwise.
+ * @returns `null` when it can be used; `empty`, `tooLong` (more than
+ *   `PSEUDO_MAX_LENGTH` characters) or `invalid` (a character outside the
+ *   format) otherwise.
  */
 export function validatePseudo(pseudo: string): PseudoProblem | null {
   if (pseudo === '') {
     return 'empty';
   }
-  return PSEUDO_PATTERN.test(pseudo) ? null : 'invalid';
+  if (PSEUDO_PATTERN.test(pseudo)) {
+    return null;
+  }
+  return pseudo.length > PSEUDO_MAX_LENGTH ? 'tooLong' : 'invalid';
 }
 
 /** A correspondent the conversation screen can talk to, and whether they are connected. */

@@ -8,6 +8,8 @@
  * has none): an error-outlined bubble gives the translated reason and says
  * the session goes on. Styles in conversation.css.
  */
+import type { ReactNode } from 'react';
+
 import { Icon, type IconName } from '../../components/ui/index.ts';
 import type { ConversationMessage, MessageStatus } from '../../features/conversation/index.ts';
 import { useStrings } from '../strings.ts';
@@ -19,6 +21,11 @@ export interface MessageItemProps {
   readonly message: ConversationMessage;
   /** Formats the timestamp as a local time ("14:02"). */
   readonly formatTime: (timestamp: number) => string;
+  /**
+   * Shown under the bubble (the teaching-mode trace). Wrapped in a region
+   * that is not live, so switching the mode on does not read every trace.
+   */
+  readonly children?: ReactNode;
 }
 
 /** Icon of each delivery state of a sent message. */
@@ -35,7 +42,7 @@ const DELIVERY_ICONS: Readonly<Record<Exclude<MessageStatus, 'received' | 'rejec
  *
  * @returns The entry element.
  */
-export function MessageItem({ message, formatTime }: MessageItemProps) {
+export function MessageItem({ message, formatTime, children }: MessageItemProps) {
   const strings = useStrings().room;
   // The sender chooses the timestamp of a received message: a value a Date
   // refuses gets a neutral label instead of crashing the screen.
@@ -51,6 +58,13 @@ export function MessageItem({ message, formatTime }: MessageItemProps) {
       ·
     </span>
   );
+
+  const extra =
+    children === undefined || children === null ? null : (
+      <div className="message__extra" aria-live="off">
+        {children}
+      </div>
+    );
 
   if (message.status === 'rejected') {
     const reason = message.rejection === null ? null : strings.message.rejection[message.rejection];
@@ -72,6 +86,7 @@ export function MessageItem({ message, formatTime }: MessageItemProps) {
           </p>
           <p className="message__rejected-note">{strings.message.sessionContinues}</p>
         </div>
+        {extra}
       </div>
     );
   }
@@ -85,6 +100,7 @@ export function MessageItem({ message, formatTime }: MessageItemProps) {
           {time}
         </p>
         <div className="message__bubble">{message.text}</div>
+        {extra}
       </div>
     );
   }
@@ -111,6 +127,7 @@ export function MessageItem({ message, formatTime }: MessageItemProps) {
       {failure === null ? null : (
         <p className="message__failure">{strings.message.failedBecause(failure)}</p>
       )}
+      {extra}
     </div>
   );
 }

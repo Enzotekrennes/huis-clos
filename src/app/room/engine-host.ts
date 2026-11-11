@@ -30,7 +30,16 @@ import { otherParticipants, selectPeer, type SelectedPeer } from './room-view.ts
 /** The part of `ConversationEngine` the interface uses; tests pass a fake. */
 export type EngineHandle = Pick<
   ConversationEngine,
-  'getState' | 'subscribe' | 'onEvent' | 'start' | 'stop' | 'leave' | 'sendMessage'
+  | 'getState'
+  | 'subscribe'
+  | 'onEvent'
+  | 'start'
+  | 'stop'
+  | 'leave'
+  | 'sendMessage'
+  | 'setCapriciousNetwork'
+  | 'releaseHeldEnvelope'
+  | 'dropHeldEnvelope'
 >;
 
 /**
@@ -232,6 +241,41 @@ export class EngineHost {
       this.receive(this.snapshot.state);
     }
   };
+
+  /**
+   * Turns the capricious network on or off (teaching mode): outgoing
+   * envelopes are retained after encryption; turning it off releases them
+   * all, oldest first.
+   *
+   * @param enabled - New state.
+   * @throws {ConversationError} `ENGINE_CLOSED` after the engine closed.
+   * @throws {Error} When no engine is attached.
+   */
+  setCapriciousNetwork = (enabled: boolean): void => {
+    this.requireEngine().setCapriciousNetwork(enabled);
+  };
+
+  /**
+   * Sends one retained envelope now.
+   *
+   * @param messageId - Message the envelope carries.
+   * @throws {ConversationError} `UNKNOWN_HELD_ENVELOPE`, `ENGINE_CLOSED`.
+   * @throws {Error} When no engine is attached.
+   */
+  releaseHeldEnvelope = (messageId: string): void => {
+    this.requireEngine().releaseHeldEnvelope(messageId);
+  };
+
+  /**
+   * Drops one retained envelope; its message becomes "not sent".
+   *
+   * @param messageId - Message the envelope carries.
+   * @returns Resolves once the new state is stored.
+   * @throws {ConversationError} `UNKNOWN_HELD_ENVELOPE`, `ENGINE_CLOSED`, `STORAGE_FAILED`.
+   * @throws {Error} When no engine is attached.
+   */
+  dropHeldEnvelope = (messageId: string): Promise<void> =>
+    this.requireEngine().dropHeldEnvelope(messageId);
 
   /** Forgets the background error once the visitor has dismissed it. */
   dismissBackgroundError = (): void => {

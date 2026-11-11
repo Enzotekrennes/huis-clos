@@ -316,7 +316,7 @@ test.describe('F2.4 an altered or replayed envelope is rejected visibly and the 
         const rejected = rejectedMessages(bob);
         await expect(rejected).toHaveCount(2);
         for (const item of await rejected.all()) {
-          await expect(item).toContainText('il s’agit d’un rejeu');
+          await expect(item).toContainText('ce second exemplaire n’est pas déchiffré');
           await expect(item).toContainText('La session continue');
         }
         // The replayed texts are not displayed a second time.

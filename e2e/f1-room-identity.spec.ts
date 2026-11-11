@@ -268,7 +268,9 @@ test.describe('F1 edge cases on the join form', () => {
       await submitPseudo(page, pseudo);
 
       await expect(
-        page.getByText(/Indiquez un pseudo|Ce pseudo contient un caractère refusé/),
+        page.getByText(
+          /Indiquez un pseudo|Ce pseudo contient un caractère refusé|Ce pseudo est trop long/,
+        ),
       ).toBeVisible();
       await expect(page.getByText('Vous êtes')).toHaveCount(0);
       expect(wire.frames).toHaveLength(0);

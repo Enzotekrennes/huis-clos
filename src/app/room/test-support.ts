@@ -103,8 +103,14 @@ export class FakeEngine implements EngineHandle {
   readonly identity: TabIdentity;
   /** Calls to `sendMessage`, in order. */
   readonly sent: { peer: string; text: string }[] = [];
-  /** Number of calls to `start`, `stop` and `leave`. */
-  readonly calls = { start: 0, stop: 0, leave: 0 };
+  /** Number of calls to `start`, `stop` and `leave`; held envelopes released or dropped. */
+  readonly calls = {
+    start: 0,
+    stop: 0,
+    leave: 0,
+    release: new Array<string>(),
+    drop: new Array<string>(),
+  };
   private state: ConversationEngineState;
   private readonly listeners = new Set<(state: ConversationEngineState) => void>();
   private readonly eventListeners = new Set<(event: ConversationEvent) => void>();
@@ -190,6 +196,54 @@ export class FakeEngine implements EngineHandle {
   sendMessage(peer: string, text: string): Promise<string> {
     this.sent.push({ peer, text });
     return Promise.resolve('sent-1');
+  }
+
+  /**
+   * Turns the capricious network on or off; off releases every held envelope.
+   *
+   * @param enabled - New state.
+   */
+  setCapriciousNetwork(enabled: boolean): void {
+    this.publish({
+      capriciousNetwork: {
+        enabled,
+        held: enabled ? this.state.capriciousNetwork.held : [],
+      },
+    });
+  }
+
+  /**
+   * Removes a held envelope, as if it were sent.
+   *
+   * @param messageId - Message the envelope carries.
+   */
+  releaseHeldEnvelope(messageId: string): void {
+    this.calls.release.push(messageId);
+    this.dropFromHeld(messageId);
+  }
+
+  /**
+   * Removes a held envelope, as if it were lost.
+   *
+   * @param messageId - Message the envelope carries.
+   * @returns Resolves at once.
+   */
+  dropHeldEnvelope(messageId: string): Promise<void> {
+    this.calls.drop.push(messageId);
+    this.dropFromHeld(messageId);
+    return Promise.resolve();
+  }
+
+  /**
+   * Takes an envelope out of the held list.
+   *
+   * @param messageId - Message the envelope carries.
+   */
+  private dropFromHeld(messageId: string): void {
+    const { enabled, held } = this.state.capriciousNetwork;
+    this.publish({
+      capriciousNetwork: { enabled, held: held.filter((entry) => entry.messageId !== messageId) },
+    });
   }
 
   /**

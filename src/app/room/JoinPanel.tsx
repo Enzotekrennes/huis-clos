@@ -14,7 +14,12 @@ import type { SubmitEvent } from 'react';
 import { Button, Icon, RadioCard, TextField } from '../../components/ui/index.ts';
 import { useStrings } from '../strings.ts';
 import { HomeLayout } from '../home/HomeLayout.tsx';
-import { PSEUDO_SUGGESTIONS, validatePseudo, type PseudoProblem } from './room-view.ts';
+import {
+  PSEUDO_MAX_LENGTH,
+  PSEUDO_SUGGESTIONS,
+  validatePseudo,
+  type PseudoProblem,
+} from './room-view.ts';
 import { RoomLink } from './RoomLink.tsx';
 
 /** Value of the "other pseudo" card, outside the pseudo format so it never clashes. */
@@ -52,11 +57,22 @@ export function JoinPanel({
   const strings = useStrings();
   const radioName = useId();
   const customRef = useRef<HTMLInputElement>(null);
-  // The creator usually plays Alice; whoever opens a shared link, Bob.
-  const [choice, setChoice] = useState<string>(
-    roomCreated ? PSEUDO_SUGGESTIONS[0] : PSEUDO_SUGGESTIONS[1],
+  // A refused pseudo starts selected, so its explanation shows (a reload or
+  // a duplicated tab lands here directly); otherwise the creator usually
+  // plays Alice and whoever opens a shared link, Bob.
+  const [choice, setChoice] = useState<string>(() => {
+    if (takenPseudo !== null) {
+      return (PSEUDO_SUGGESTIONS as readonly string[]).includes(takenPseudo)
+        ? takenPseudo
+        : OTHER_CHOICE;
+    }
+    return roomCreated ? PSEUDO_SUGGESTIONS[0] : PSEUDO_SUGGESTIONS[1];
+  });
+  const [custom, setCustom] = useState(() =>
+    takenPseudo !== null && !(PSEUDO_SUGGESTIONS as readonly string[]).includes(takenPseudo)
+      ? takenPseudo
+      : '',
   );
-  const [custom, setCustom] = useState('');
   const [problem, setProblem] = useState<PseudoProblem | null>(null);
   const busy = progress !== null;
 
@@ -95,7 +111,9 @@ export function JoinPanel({
       ? null
       : problem === 'empty'
         ? strings.join.errors.empty
-        : strings.join.errors.invalid;
+        : problem === 'tooLong'
+          ? strings.join.errors.tooLong(String(PSEUDO_MAX_LENGTH))
+          : strings.join.errors.invalid;
 
   return (
     <HomeLayout>

@@ -9,14 +9,17 @@
  *   conversation, the engine resumes with the stored keys;
  * - just submitted the form and not yet online → the form, locked, with the
  *   progress of key generation and publication;
- * - pseudo taken → the form again, with the explanation;
+ * - pseudo taken, or held by another tab of this browser → the form again,
+ *   with the explanation, and the tab identity forgotten so a reload or a
+ *   duplicated tab does not retry it;
  * - room full, expired, session taken over, storage refused, identity
  *   refused → an exit screen with its way out.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { EngineCloseReason } from '../../features/conversation/index.ts';
 import {
+  clearTabIdentity,
   readTabIdentity,
   type TabIdentity,
   type TabIdentityStorage,
@@ -160,6 +163,17 @@ export function RoomScreen({
       : null;
   });
   const snapshot = useEngineHost(session?.host ?? null);
+  const connection = snapshot.state?.connection;
+  const pseudoTaken = connection?.status === 'closed' && connection.reason.kind === 'pseudo-taken';
+
+  // A pseudo refused to this tab (taken, or held by another tab of the
+  // browser, as in a duplicated tab whose identity was copied) must not be
+  // retried on every load: forget it, the form explains the refusal.
+  useEffect(() => {
+    if (pseudoTaken) {
+      clearTabIdentity(tabStorage ?? browserTabStorage());
+    }
+  }, [pseudoTaken, tabStorage]);
 
   /**
    * Starts a new engine for an identity.
@@ -192,7 +206,6 @@ export function RoomScreen({
     }
 
     const identity = session.host.identity;
-    const connection = snapshot.state?.connection;
     if (connection?.status === 'closed') {
       const reason = connection.reason;
       if (reason.kind === 'pseudo-taken') {

@@ -22,3 +22,4 @@ export { DisclosureMenu, type DisclosureMenuProps } from './DisclosureMenu.tsx';
 export { TextField, type TextFieldProps } from './Field.tsx';
 export { Icon, type IconName, type IconProps } from './Icon.tsx';
 export { RadioCard, type RadioCardProps } from './RadioCard.tsx';
+export { Switch, type SwitchProps } from './Switch.tsx';

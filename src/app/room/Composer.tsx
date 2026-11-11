@@ -55,6 +55,7 @@ const EXPLAINED_ERRORS = [
   'INVALID_BUNDLE',
   'MESSAGE_TOO_LONG',
   'STORAGE_FAILED',
+  'INVALID_SENDING_TIME',
 ] as const;
 
 /** One of the codes of `EXPLAINED_ERRORS`. */

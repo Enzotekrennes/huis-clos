@@ -8,6 +8,7 @@
  */
 import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
+import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { AppStrings } from './strings.fr.ts';
 
 /** Texts of the language selector. */
@@ -29,13 +30,102 @@ const REJECTIONS: Readonly<Record<RejectionReason, string>> = {
   UNKNOWN_SIGNED_PREKEY: 'it targets a signed prekey this tab does not know.',
   UNKNOWN_ONE_TIME_PREKEY: 'it targets a one-time prekey already used or unknown.',
   AUTHENTICATION_FAILED: 'authentication failed, the message was tampered with.',
-  DUPLICATE_MESSAGE: 'this message was already received: it is a replay.',
+  DUPLICATE_MESSAGE: 'it had already been received once: this second copy is not decrypted.',
   INVALID_HEADER: 'the message header is invalid.',
   TOO_MANY_SKIPPED_MESSAGES: 'too many messages are missing before this one.',
   SENDING_CHAIN_NOT_READY: 'the key chain was not ready.',
   CHAIN_EXHAUSTED: 'the key chain is exhausted.',
   INVALID_RATCHET_KEY: 'the Diffie-Hellman key in the header is unusable.',
   INVALID_STATE: 'the session state is inconsistent.',
+};
+
+/** Texts of the teaching mode. */
+const PEDAGOGY: PedagogyStrings = {
+  toggle: 'Teaching mode',
+  locations: {
+    secret: 'Secret · stays in the tab',
+    relay: 'Sent to the relay',
+  },
+  erased: 'Secret erased on reload',
+  showFull: 'Show the whole value',
+  copy: (label) => `Copy the value “${label}”`,
+  copied: 'Value copied.',
+  describe: (label, bytes, start) => `${label}, ${bytes} bytes, starts with ${start}`,
+  message: {
+    summaryEncrypted: 'How this message was encrypted',
+    summaryDecrypted: 'How this message was decrypted',
+    summaryRejected: 'Why this message was rejected',
+    chainKey: (chain, messageNumber) =>
+      chain === 'sending'
+        ? `Sending chain key no. ${messageNumber}`
+        : `Receiving chain key no. ${messageNumber}`,
+    skippedKey: (messageNumber) => `Message key no. ${messageNumber}, set aside`,
+    header: 'Header',
+    ciphertext: (bytes) => `Ciphertext · XChaCha20-Poly1305 · ${bytes} bytes`,
+    headerFields: {
+      dh: 'ratchet public key of the sender',
+      pn: 'length of their previous sending chain',
+      n: 'number of the message in its chain',
+    },
+    explain: {
+      encryptFirst: (peer) =>
+        `First message of the session: the sending chain comes from the X3DH secret. Chain key no. 0 produced the key of this single message, then moved one step forward and the old one was erased. The header also carries the public keys ${peer} needs to recover the secret.`,
+      encryptNewChain: (peer) =>
+        `${peer} wrote with a new ratchet key: this tab then drew a new Diffie-Hellman key pair, hence a brand-new sending chain. Chain key no. 0 produced the key of this single message, then moved one step forward and the old one was erased.`,
+      encrypt: (messageNumber) =>
+        `Chain key no. ${messageNumber} produced the key of this single message, then moved one step forward and the old one was erased. The text is encrypted with XChaCha20-Poly1305, which also authenticates the header.`,
+      decryptFirst: (peer) =>
+        `First message from ${peer}: this tab first recovered the X3DH secret, then the receiving chain gave the key of this message. The header and the ciphertext were authenticated before anything was shown.`,
+      decryptRatchet: (peer, messageNumber) =>
+        `${peer} switched to a new Diffie-Hellman key pair: this tab moved its root key forward, opened a new receiving chain and drew a fresh pair of its own for its next reply. Chain key no. ${messageNumber} gave the key of this message.`,
+      decryptSkipped: (messageNumber) =>
+        `This message arrived after a newer one: its key (no. ${messageNumber}) had been set aside at that moment. It was used once, then erased.`,
+      decrypt: (messageNumber) =>
+        `Receiving chain key no. ${messageNumber} gave the key of this message; the header and the ciphertext were authenticated, then the key was erased.`,
+      skippedStored: (count) =>
+        `Earlier messages have not arrived yet: ${count} message key(s) were set aside to decrypt them when they do.`,
+      rejected: (reason) =>
+        `This message was rejected: ${reason} No text was produced and the session state did not change.`,
+      noTrace: 'No encryption trace is available for this message.',
+      erased:
+        'The page was reloaded since: the secrets of this message (keys) were erased from this tab. Only its public part, the one the relay saw, was kept.',
+    },
+  },
+  session: {
+    pill: (peer, time) => `Session opened with ${peer} · X3DH · ${time}`,
+    summary: 'How the session was opened',
+    explainInitiator: (peer, exchanges) =>
+      `${peer} may have been offline: this tab took their bundle of public keys from the relay, checked the signature of their prekey, then combined ${exchanges} Diffie-Hellman exchanges. The resulting secret never travels: ${peer} computes it on their side.`,
+    explainRecipient: (peer, exchanges) =>
+      `${peer} opened the session with their first message, whose header carried their public keys. This tab redid the ${exchanges} Diffie-Hellman exchanges with its own private keys and found the same secret, which never travelled.`,
+    signature: (recipient) =>
+      `Signature of the prekey of ${recipient} checked against their identity key.`,
+    exchanges: {
+      dh1: (a, b) => `identity of ${a} × signed prekey of ${b}`,
+      dh2: (a, b) => `ephemeral of ${a} × identity of ${b}`,
+      dh3: (a, b) => `ephemeral of ${a} × signed prekey of ${b}`,
+      dh4: (a, b) => `ephemeral of ${a} × one-time prekey of ${b}`,
+    },
+    sharedKey: 'Shared secret SK',
+    sharedKeyFormula: 'HKDF(DH1 ‖ DH2 ‖ DH3 [‖ DH4])',
+  },
+  turn: {
+    title: (who) => `New Diffie-Hellman keys: turn of ${who}`,
+    explain:
+      'A new key pair was drawn and mixed into the root key: the keys of the next messages cannot be computed from the previous ones.',
+  },
+  capricious: {
+    title: 'Capricious network',
+    explain:
+      'Hold your encrypted messages in this tab, then release them in any order or lose one: the correspondent puts the messages back in order using the number in the header.',
+    toggle: 'Hold my messages',
+    empty: 'Nothing held. Write some messages: they will wait here.',
+    held: (position, peer) => `Held no. ${position} · to ${peer}`,
+    release: 'Release',
+    drop: 'Lose',
+    releaseLabel: (text) => `Release “${text}”`,
+    dropLabel: (text) => `Lose “${text}”`,
+  },
 };
 
 /** The English dictionary. */
@@ -114,6 +204,7 @@ export const STRINGS_EN: AppStrings = {
     customHint: '1 to 24 characters: unaccented letters, digits, hyphen or underscore.',
     errors: {
       empty: 'Enter a name.',
+      tooLong: (max: string) => `This name is too long: ${max} characters at most.`,
       invalid:
         'This name contains a character that is not allowed: use unaccented letters, digits, a hyphen or an underscore.',
       taken: (pseudo: string) =>
@@ -129,6 +220,8 @@ export const STRINGS_EN: AppStrings = {
     },
   },
 
+  pedagogy: PEDAGOGY,
+
   room: {
     youAre: 'You are',
     heading: (peer: string) => `Conversation with ${peer}`,
@@ -137,6 +230,7 @@ export const STRINGS_EN: AppStrings = {
       label: 'Correspondent',
       online: (peer: string) => `${peer}, online`,
       offline: (peer: string) => `${peer}, offline`,
+      unknown: (peer: string) => `${peer}, presence unknown`,
     },
     newMessage: {
       title: (peer: string) => `New message from ${peer}`,
@@ -155,6 +249,7 @@ export const STRINGS_EN: AppStrings = {
     presence: {
       online: (peer: string) => `${peer} online`,
       offline: (peer: string) => `${peer} offline`,
+      unknown: (peer: string) => `${peer}: presence unknown`,
       alone: 'Alone in the room',
     },
     menu: {
@@ -247,6 +342,8 @@ export const STRINGS_EN: AppStrings = {
           'The correspondent’s public keys were refused (invalid signature). No message was sent.',
         MESSAGE_TOO_LONG: 'Message too long.',
         STORAGE_FAILED: 'Local storage refused to save. No message was sent.',
+        INVALID_SENDING_TIME:
+          'The clock of this device gives an impossible date: fix it, then send again. No message was sent.',
         generic: 'Sending failed. No message was sent.',
       },
     },

@@ -471,15 +471,15 @@ describe('engine lifecycle', () => {
     unmount();
 
     expect(engines).toHaveLength(1);
-    expect(latest(engines).calls).toEqual({ start: 1, stop: 1, leave: 0 });
+    expect(latest(engines).calls).toMatchObject({ start: 1, stop: 1, leave: 0 });
   });
 
   it('under StrictMode keeps one live engine and stops the first one', () => {
     const { engines } = renderAlice({ strict: true });
 
     expect(engines).toHaveLength(2);
-    expect(engines[0]?.calls).toEqual({ start: 1, stop: 1, leave: 0 });
-    expect(engines[1]?.calls).toEqual({ start: 1, stop: 0, leave: 0 });
+    expect(engines[0]?.calls).toMatchObject({ start: 1, stop: 1, leave: 0 });
+    expect(engines[1]?.calls).toMatchObject({ start: 1, stop: 0, leave: 0 });
     latest(engines).connect({ status: 'online' });
     expect(screen.getByText('Seul dans la salle')).toBeInTheDocument();
   });

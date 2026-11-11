@@ -6,7 +6,9 @@
  * Exposes `RoomHeader` and its props. Follows the breakpoints of
  * docs/design.md: the Chat Control link sits in the strip from 1024 px and in
  * the menu below; under 640 px the strip and the identity shorten and the
- * language selector moves into the menu. With two other participants or
+ * language selector and the teaching-mode switch move into the menu. While
+ * the tab is not connected to the relay, presence is shown as unknown, in
+ * words. With two other participants or
  * more, a native picker replaces the presence line and chooses the
  * conversation shown. Slots of later features (teaching
  * mode switch, verification status, key theft) are deliberately absent until
@@ -15,7 +17,7 @@
 import { useId } from 'react';
 import type { RefObject } from 'react';
 
-import { DisclosureMenu, Icon } from '../../components/ui/index.ts';
+import { DisclosureMenu, Icon, Switch } from '../../components/ui/index.ts';
 import { DisclaimerStrip } from '../chrome/DisclaimerStrip.tsx';
 import { LanguageSwitch } from '../chrome/LanguageSwitch.tsx';
 import { Topbar } from '../chrome/Topbar.tsx';
@@ -39,7 +41,19 @@ export interface RoomHeaderProps {
   readonly onLeave: () => void;
   /** Reference to the "More" button, so the leave dialog can give focus back to it. */
   readonly menuToggleRef: RefObject<HTMLButtonElement | null>;
+  /**
+   * Whether this tab is connected to the relay. While it is not, the presence
+   * of the others is unknown and is said so, instead of a stale "online".
+   */
+  readonly connected: boolean;
+  /** Whether the teaching mode is on. */
+  readonly pedagogy: boolean;
+  /** Switches the teaching mode. */
+  readonly onPedagogyChange: (on: boolean) => void;
 }
+
+/** Presence of a correspondent as this tab can tell it. */
+type Presence = 'online' | 'offline' | 'unknown';
 
 /**
  * Renders the strip and the header.
@@ -53,16 +67,28 @@ export function RoomHeader({
   onChoosePeer,
   onLeave,
   menuToggleRef,
+  connected,
+  pedagogy,
+  onPedagogyChange,
 }: RoomHeaderProps) {
   const strings = useStrings();
   const wide = useMediaQuery(QUERY_FROM_SMALL, true);
   const pickerId = useId();
+  /**
+   * Presence of a correspondent, unknown while this tab is not connected.
+   *
+   * @param other - Correspondent.
+   * @returns Their presence.
+   */
+  const presenceOf = (other: SelectedPeer): Presence =>
+    !connected ? 'unknown' : other.online ? 'online' : 'offline';
+  const peerPresence = peer === null ? 'offline' : presenceOf(peer);
   const presence =
-    peer === null
-      ? strings.room.presence.alone
-      : peer.online
-        ? strings.room.presence.online(peer.pseudo)
-        : strings.room.presence.offline(peer.pseudo);
+    peer === null ? strings.room.presence.alone : strings.room.presence[peerPresence](peer.pseudo);
+  const presenceClass = `room-who__presence room-who__presence--${peerPresence}`;
+  const pedagogySwitch = (
+    <Switch label={strings.pedagogy.toggle} checked={pedagogy} onChange={onPedagogyChange} />
+  );
 
   return (
     <>
@@ -70,8 +96,10 @@ export function RoomHeader({
       <Topbar
         tools={
           <>
+            {wide ? pedagogySwitch : null}
             {wide ? <LanguageSwitch /> : null}
             <DisclosureMenu label={strings.room.menu.label} toggleRef={menuToggleRef}>
+              {wide ? null : pedagogySwitch}
               {wide ? null : <LanguageSwitch />}
               <Link className="hide-on-desktop" to={CHAT_CONTROL_PATH}>
                 <Icon name="link" />
@@ -92,9 +120,7 @@ export function RoomHeader({
           </span>
           <span aria-hidden="true">·</span>
           {others.length >= 2 && peer !== null ? (
-            <span
-              className={`room-who__presence${peer.online ? ' room-who__presence--online' : ''}`}
-            >
+            <span className={presenceClass}>
               <label className="visually-hidden" htmlFor={pickerId}>
                 {strings.room.peerPicker.label}
               </label>
@@ -108,19 +134,13 @@ export function RoomHeader({
               >
                 {others.map((other) => (
                   <option key={other.pseudo} value={other.pseudo}>
-                    {other.online
-                      ? strings.room.peerPicker.online(other.pseudo)
-                      : strings.room.peerPicker.offline(other.pseudo)}
+                    {strings.room.peerPicker[presenceOf(other)](other.pseudo)}
                   </option>
                 ))}
               </select>
             </span>
           ) : (
-            <span
-              className={`room-who__presence${peer?.online === true ? ' room-who__presence--online' : ''}`}
-            >
-              {presence}
-            </span>
+            <span className={presenceClass}>{presence}</span>
           )}
         </div>
       </Topbar>

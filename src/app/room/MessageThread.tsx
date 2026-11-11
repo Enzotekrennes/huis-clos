@@ -8,16 +8,26 @@
  * follows the newest message as long as the visitor has not scrolled up to
  * read older ones; a message the visitor sends always brings it back down.
  * Once scrolled, the top edge fades to say "there is more above".
+ *
+ * Each session opening (X3DH) gets its event card before the message that
+ * opened it. In teaching mode, every message gets its trace disclosure and
+ * each turn of the Diffie-Hellman ratchet its marker (`features/pedagogy`).
  */
-import { useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import type { UIEvent } from 'react';
 
 import { Card } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../../features/conversation/index.ts';
 import { useLanguage } from '../../features/i18n/index.ts';
+import {
+  MessageTraceDisclosure,
+  RatchetTurn,
+  SessionOpening,
+  ratchetTurnOf,
+} from '../../features/pedagogy/index.ts';
 import { useStrings } from '../strings.ts';
 import { MessageItem } from './MessageItem.tsx';
-import type { SelectedPeer } from './room-view.ts';
+import { isDisplayableTime, type SelectedPeer } from './room-view.ts';
 import { RoomLink } from './RoomLink.tsx';
 
 /**
@@ -35,6 +45,25 @@ export interface MessageThreadProps {
   readonly peer: SelectedPeer | null;
   /** Entries of the conversation, oldest first. */
   readonly messages: readonly ConversationMessage[];
+  /** Pseudo of this tab, named in the session opening and the ratchet turns. */
+  readonly self: string;
+  /** Whether the teaching mode is on. */
+  readonly pedagogy: boolean;
+  /**
+   * Keys (`messageKey`) of the entries whose disclosures start open: the
+   * latest message and the session opening when the mode is switched on.
+   */
+  readonly openTraces: ReadonlySet<string>;
+}
+
+/**
+ * Stable key of a thread entry (identifiers are unique per direction).
+ *
+ * @param message - Entry of the conversation.
+ * @returns `direction/id`.
+ */
+export function messageKey(message: ConversationMessage): string {
+  return `${message.direction}/${message.id}`;
 }
 
 /**
@@ -42,17 +71,28 @@ export interface MessageThreadProps {
  *
  * @returns The scroll container.
  */
-export function MessageThread({ roomId, peer, messages }: MessageThreadProps) {
-  const strings = useStrings().room.thread;
+export function MessageThread({
+  roomId,
+  peer,
+  messages,
+  self,
+  pedagogy,
+  openTraces,
+}: MessageThreadProps) {
+  const allStrings = useStrings();
+  const strings = allStrings.room.thread;
+  const pedagogyStrings = allStrings.pedagogy;
   const { language } = useLanguage();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const [scrolled, setScrolled] = useState(false);
   const timeFormat = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' });
+  const numberFormat = new Intl.NumberFormat(language);
+  const formatNumber = (value: number) => numberFormat.format(value);
   const last = messages.at(-1);
   // Identity of the newest entry: a delivery update of the same message must
   // not pull the thread down again.
-  const lastKey = last === undefined ? null : `${last.direction}/${last.id}`;
+  const lastKey = last === undefined ? null : messageKey(last);
   const lastIsSent = last?.direction === 'sent';
 
   useLayoutEffect(() => {
@@ -104,13 +144,53 @@ export function MessageThread({ roomId, peer, messages }: MessageThreadProps) {
           aria-label={strings.label}
           aria-relevant="additions"
         >
-          {messages.map((message) => (
-            <MessageItem
-              key={`${message.direction}-${message.id}`}
-              message={message}
-              formatTime={(timestamp) => timeFormat.format(timestamp)}
-            />
-          ))}
+          {messages.map((message) => {
+            const key = messageKey(message);
+            const turn = pedagogy ? ratchetTurnOf(message) : null;
+            return (
+              <Fragment key={key}>
+                {message.trace.keyAgreement === null ? null : (
+                  <SessionOpening
+                    message={message}
+                    self={self}
+                    time={
+                      isDisplayableTime(message.timestamp)
+                        ? timeFormat.format(message.timestamp)
+                        : allStrings.room.message.unknownTime
+                    }
+                    pedagogy={pedagogy}
+                    defaultOpen={openTraces.has(`session/${key}`)}
+                    formatNumber={formatNumber}
+                    strings={pedagogyStrings}
+                  />
+                )}
+                {turn === null ? null : (
+                  <RatchetTurn
+                    who={turn === 'self' ? self : message.peer}
+                    strings={pedagogyStrings}
+                  />
+                )}
+                <MessageItem
+                  message={message}
+                  formatTime={(timestamp) => timeFormat.format(timestamp)}
+                >
+                  {pedagogy ? (
+                    <MessageTraceDisclosure
+                      message={message}
+                      defaultOpen={openTraces.has(key)}
+                      rejectionText={
+                        message.rejection === null
+                          ? null
+                          : allStrings.room.message.rejection[message.rejection]
+                      }
+                      formatNumber={formatNumber}
+                      strings={pedagogyStrings}
+                    />
+                  ) : null}
+                </MessageItem>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>

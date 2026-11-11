@@ -152,6 +152,12 @@
   --presence-dot-size: 0.5rem; /* 8 */
   --presence-ring-width: 1.5px; /* hollow dot of an offline correspondent */
   --spinner-size: 1rem; /* loading indicator inside a button */
+  --switch-track-width: 2.25rem; /* 36, on/off switch */
+  --switch-track-height: 1.25rem; /* 20 */
+  --switch-thumb-size: 0.75rem; /* 12 */
+  --switch-thumb-inset: 0.1875rem; /* 3, thumb inside the 1 px border */
+  --switch-thumb-travel: 1rem; /* 16, from off to on */
+  --trace-step-label-width: 3rem; /* DH1, DH2… column of the X3DH detail */
   --text-underline-offset: 3px;
   --letter-spacing-display: -0.01em; /* large titles only */
 

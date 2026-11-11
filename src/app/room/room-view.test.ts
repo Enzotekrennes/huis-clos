@@ -19,7 +19,11 @@ describe('validatePseudo', () => {
     expect(validatePseudo('')).toBe('empty');
   });
 
-  it.each(['Éve', 'Bob Marley', 'a'.repeat(25), 'alice/bob', 'émile'])('refuses %j', (pseudo) => {
+  it('reports a pseudo longer than the format allows', () => {
+    expect(validatePseudo('a'.repeat(25))).toBe('tooLong');
+  });
+
+  it.each(['Éve', 'Bob Marley', 'alice/bob', 'émile'])('refuses %j', (pseudo) => {
     expect(validatePseudo(pseudo)).toBe('invalid');
   });
 });

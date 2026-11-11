@@ -11,6 +11,7 @@
  */
 import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
+import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 
 /** No-break space: French punctuation never starts a line on its own. */
 const NBSP = ' ';
@@ -39,13 +40,119 @@ const REJECTIONS: Readonly<Record<RejectionReason, string>> = {
   UNKNOWN_SIGNED_PREKEY: 'il vise une pré-clé signée inconnue de cet onglet.',
   UNKNOWN_ONE_TIME_PREKEY: 'il vise une clé à usage unique déjà consommée ou inconnue.',
   AUTHENTICATION_FAILED: 'authentification invalide, le message a été altéré.',
-  DUPLICATE_MESSAGE: 'ce message a déjà été reçu, il s’agit d’un rejeu.',
+  DUPLICATE_MESSAGE: `il avait déjà été reçu une fois${NBSP}: ce second exemplaire n’est pas déchiffré.`,
   INVALID_HEADER: 'l’en-tête du message est invalide.',
   TOO_MANY_SKIPPED_MESSAGES: 'trop de messages manquent avant celui-ci.',
   SENDING_CHAIN_NOT_READY: 'la chaîne de clés n’était pas prête.',
   CHAIN_EXHAUSTED: 'la chaîne de clés est épuisée.',
   INVALID_RATCHET_KEY: 'la clé Diffie-Hellman de l’en-tête est inutilisable.',
   INVALID_STATE: 'l’état de la session est incohérent.',
+};
+
+/**
+ * « tour de Bob », « tour d’Alice ».
+ *
+ * @param who - Pseudo.
+ * @returns The phrase.
+ */
+function turnOf(who: string): string {
+  return `tour ${of(who)}`;
+}
+
+/**
+ * « de Bob », « d’Alice » : the preposition de, elided before a vowel or a mute h.
+ *
+ * @param who - Pseudo.
+ * @returns The phrase.
+ */
+function of(who: string): string {
+  return /^[aeiouyhàâäéèêëîïôöùûü]/i.test(who) ? `d’${who}` : `de ${who}`;
+}
+
+/** Texts of the teaching mode. */
+const PEDAGOGY: PedagogyStrings = {
+  toggle: 'Pédagogie',
+  locations: {
+    secret: 'Secret · reste dans l’onglet',
+    relay: 'Envoyé au relais',
+  },
+  erased: 'Secret effacé au rechargement',
+  showFull: 'Afficher toute la valeur',
+  copy: (label) => `Copier la valeur «${NBSP}${label}${NBSP}»`,
+  copied: 'Valeur copiée.',
+  describe: (label, bytes, start) => `${label}, ${bytes}${NBSP}octets, commence par ${start}`,
+  message: {
+    summaryEncrypted: 'Comment ce message a été chiffré',
+    summaryDecrypted: 'Comment ce message a été déchiffré',
+    summaryRejected: 'Pourquoi ce message a été rejeté',
+    chainKey: (chain, messageNumber) =>
+      chain === 'sending'
+        ? `Clé de chaîne d’envoi n°${messageNumber}`
+        : `Clé de chaîne de réception n°${messageNumber}`,
+    skippedKey: (messageNumber) => `Clé de message n°${messageNumber} mise de côté`,
+    header: 'En-tête',
+    ciphertext: (bytes) => `Texte chiffré · XChaCha20-Poly1305 · ${bytes}${NBSP}octets`,
+    headerFields: {
+      dh: 'clé publique de cliquet de l’expéditeur',
+      pn: 'longueur de sa chaîne d’envoi précédente',
+      n: 'numéro du message dans sa chaîne',
+    },
+    explain: {
+      encryptFirst: (peer) =>
+        `Premier message de la session${NBSP}: la chaîne d’envoi vient du secret X3DH. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée. L’en-tête porte aussi les clés publiques dont ${peer} a besoin pour retrouver le secret.`,
+      encryptNewChain: (peer) =>
+        `${peer} a écrit avec une nouvelle clé de cliquet${NBSP}: cet onglet a alors tiré une nouvelle paire Diffie-Hellman, donc une chaîne d’envoi neuve. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée.`,
+      encrypt: (messageNumber) =>
+        `La clé de chaîne n°${messageNumber} a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée. Le texte est chiffré avec XChaCha20-Poly1305, qui authentifie aussi l’en-tête.`,
+      decryptFirst: (peer) =>
+        `Premier message ${of(peer)}${NBSP}: cet onglet a d’abord retrouvé le secret X3DH, puis la chaîne de réception a donné la clé de ce message. L’en-tête et le texte chiffré ont été authentifiés avant l’affichage.`,
+      decryptRatchet: (peer, messageNumber) =>
+        `${peer} a changé de paire Diffie-Hellman${NBSP}: cet onglet a fait avancer sa clé racine, ouvert une nouvelle chaîne de réception et tiré à son tour une paire neuve pour sa prochaine réponse. La clé de chaîne n°${messageNumber} a donné la clé de ce message.`,
+      decryptSkipped: (messageNumber) =>
+        `Ce message est arrivé après un message plus récent${NBSP}: sa clé (n°${messageNumber}) avait été mise de côté à ce moment-là. Elle a servi une fois, puis a été effacée.`,
+      decrypt: (messageNumber) =>
+        `La clé de chaîne de réception n°${messageNumber} a donné la clé de ce message${NBSP}; l’en-tête et le texte chiffré ont été authentifiés, puis la clé a été effacée.`,
+      skippedStored: (count) =>
+        `Des messages précédents ne sont pas encore arrivés${NBSP}: ${count}${NBSP}clé(s) de message ont été mises de côté pour les déchiffrer à leur arrivée.`,
+      rejected: (reason) =>
+        `Ce message a été rejeté${NBSP}: ${reason} Aucun texte n’a été produit et l’état de la session n’a pas changé.`,
+      noTrace: 'Aucune trace de chiffrement n’est disponible pour ce message.',
+      erased: `La page a été rechargée depuis${NBSP}: les secrets de ce message (clés) ont été effacés de cet onglet. Seule sa partie publique, celle que le relais a vue, a été gardée.`,
+    },
+  },
+  session: {
+    pill: (peer, time) => `Session ouverte avec ${peer} · X3DH · ${time}`,
+    summary: 'Comment la session a été ouverte',
+    explainInitiator: (peer, exchanges) =>
+      `${peer} était peut-être hors ligne${NBSP}: cet onglet a pris son lot de clés publiques sur le relais, vérifié la signature de sa pré-clé, puis combiné ${exchanges}${NBSP}échanges Diffie-Hellman. Le secret obtenu ne circule jamais${NBSP}: ${peer} le recalcule de son côté.`,
+    explainRecipient: (peer, exchanges) =>
+      `${peer} a ouvert la session avec son premier message, dont l’en-tête portait ses clés publiques. Cet onglet a refait les ${exchanges}${NBSP}échanges Diffie-Hellman avec ses propres clés privées et retrouvé le même secret, qui n’a jamais circulé.`,
+    signature: (recipient) =>
+      `Signature de la pré-clé ${of(recipient)} vérifiée avec sa clé d’identité.`,
+    exchanges: {
+      dh1: (a, b) => `identité ${a} × pré-clé signée ${b}`,
+      dh2: (a, b) => `éphémère ${a} × identité ${b}`,
+      dh3: (a, b) => `éphémère ${a} × pré-clé signée ${b}`,
+      dh4: (a, b) => `éphémère ${a} × clé à usage unique ${b}`,
+    },
+    sharedKey: 'Secret partagé SK',
+    sharedKeyFormula: 'HKDF(DH1 ‖ DH2 ‖ DH3 [‖ DH4])',
+  },
+  turn: {
+    title: (who) => `Nouvelles clés Diffie-Hellman${NBSP}: ${turnOf(who)}`,
+    explain: `Une nouvelle paire de clés a été tirée et mélangée à la clé racine${NBSP}: les clés des messages suivants ne se calculent pas à partir des précédentes.`,
+  },
+  capricious: {
+    title: 'Réseau capricieux',
+    explain: `Retenez vos envois chiffrés dans cet onglet, puis relâchez-les dans l’ordre de votre choix ou perdez-en un${NBSP}: le correspondant remet les messages dans l’ordre grâce au numéro de l’en-tête.`,
+    toggle: 'Retenir mes envois',
+    empty: `Aucun envoi retenu. Écrivez des messages${NBSP}: ils attendront ici.`,
+    held: (position, peer) => `Retenu n°${position} · pour ${peer}`,
+    release: 'Relâcher',
+    drop: 'Perdre',
+    releaseLabel: (text) => `Relâcher «${NBSP}${text}${NBSP}»`,
+    dropLabel: (text) => `Perdre «${NBSP}${text}${NBSP}»`,
+  },
 };
 
 /** The French dictionary. */
@@ -144,6 +251,7 @@ export const STRINGS_FR = {
     customHint: `1 à 24 caractères${NBSP}: lettres sans accent, chiffres, tiret ou tiret bas.`,
     errors: {
       empty: 'Indiquez un pseudo.',
+      tooLong: (max: string) => `Ce pseudo est trop long${NBSP}: ${max}${NBSP}caractères au plus.`,
       invalid: `Ce pseudo contient un caractère refusé${NBSP}: utilisez des lettres sans accent, des chiffres, un tiret ou un tiret bas.`,
       taken: (pseudo: string) =>
         `«${NBSP}${pseudo}${NBSP}» est déjà utilisé dans cette salle, par une autre personne ou dans un autre onglet de ce navigateur. Choisissez un autre pseudo.`,
@@ -160,6 +268,9 @@ export const STRINGS_FR = {
     },
   },
 
+  /** Teaching mode. */
+  pedagogy: PEDAGOGY,
+
   /** Conversation screen. */
   room: {
     /** Followed by the pseudo of the tab: "Vous êtes Alice". */
@@ -171,6 +282,7 @@ export const STRINGS_FR = {
       label: 'Correspondant',
       online: (peer: string) => `${peer}, en ligne`,
       offline: (peer: string) => `${peer}, hors ligne`,
+      unknown: (peer: string) => `${peer}, présence inconnue`,
     },
     newMessage: {
       title: (peer: string) => `Nouveau message de ${peer}`,
@@ -189,6 +301,7 @@ export const STRINGS_FR = {
     presence: {
       online: (peer: string) => `${peer} en ligne`,
       offline: (peer: string) => `${peer} hors ligne`,
+      unknown: (peer: string) => `${peer}${NBSP}: présence inconnue`,
       alone: 'Seul dans la salle',
     },
     menu: {
@@ -283,6 +396,7 @@ export const STRINGS_FR = {
           'Les clés publiques du correspondant ont été refusées (signature invalide). Aucun message n’est parti.',
         MESSAGE_TOO_LONG: 'Message trop long.',
         STORAGE_FAILED: 'Le stockage local a refusé l’enregistrement. Aucun message n’est parti.',
+        INVALID_SENDING_TIME: `L’horloge de cet appareil donne une date impossible${NBSP}: corrigez-la, puis renvoyez. Aucun message n’est parti.`,
         generic: 'L’envoi a échoué. Aucun message n’est parti.',
       },
     },
