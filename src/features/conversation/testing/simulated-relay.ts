@@ -2,7 +2,8 @@
  * In-memory relay for the tests of the conversation engine: one room that
  * speaks the real frame protocol to real relay clients, with the behaviour
  * of `RoomRelay` that matters to a conversation (signed registration, key
- * bundles with one-time prekey consumption, identity keys, envelope queue,
+ * bundles with one-time prekey consumption, a repeated registration that
+ * only adds the keys the stock lacks, identity keys, envelope queue,
  * delivery on authentication, acknowledgement, presence with roles, session
  * replacement, and the malicious mode an intruder's registration starts,
  * decided by the very rule the real relay applies). It answers a server-view
@@ -11,9 +12,10 @@
  * tested against the real relay.
  *
  * It also offers what a test needs and a real relay does not: inspection of
- * the queue, forced disconnections, an exhausted daily quota, the health
- * check of the deployment (answered as the Worker would), lost answers,
- * ignored acknowledgements, injected envelopes, and the hooks a
+ * the queue and of a stock of one-time prekeys, forced disconnections, an
+ * exhausted daily quota, the health check of the deployment (answered as
+ * the Worker would), lost answers, a refused server-view snapshot, ignored
+ * acknowledgements, injected envelopes, and the hooks a
  * correspondent driven by hand uses in place of a connection. Test-only: nothing here may be imported by
  * application code, and nothing is exported from the feature's public API.
  */
@@ -38,6 +40,7 @@ import {
   CHALLENGE_NONCE_BYTES,
   CLOSE_CODE_SESSION_REPLACED,
   MAX_FRAME_BYTES,
+  MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT,
   MAX_PARTICIPANTS_PER_ROOM,
   SERVER_VIEW_MAX_ENVELOPES,
   SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
@@ -116,6 +119,8 @@ export class SimulatedRelay {
   private healthChecks = 0;
   private ignoringAcknowledgements = false;
   private losingNextAcceptance = false;
+  /** Delay the next snapshot request is refused with; `null` when it is served. */
+  private refusingNextSnapshotFor: number | null = null;
   private storedCount = 0;
   private openedSockets = 0;
 
@@ -329,6 +334,28 @@ export class SimulatedRelay {
   }
 
   /**
+   * Makes the relay refuse the next `serverview.subscribe` it receives, as
+   * the real relay does for a connection that asked for too many snapshots:
+   * it answers `SERVER_VIEW_RATE_LIMITED` with the delay to wait, and serves
+   * the requests that follow.
+   *
+   * @param retryAfterMs - Delay the refusal states, in milliseconds.
+   */
+  refuseNextSnapshot(retryAfterMs: number): void {
+    this.refusingNextSnapshotFor = retryAfterMs;
+  }
+
+  /**
+   * Lists the one-time prekeys the relay holds for a participant.
+   *
+   * @param pseudo - Pseudo of the participant.
+   * @returns The keys in serving order; empty for an unknown pseudo.
+   */
+  oneTimePrekeysOf(pseudo: string): readonly OneTimePrekey[] {
+    return [...(this.participants.get(pseudo)?.oneTimePrekeys ?? [])];
+  }
+
+  /**
    * Stores and delivers an envelope no client sent, as a relay that replays
    * or alters traffic would.
    *
@@ -499,6 +526,16 @@ export class SimulatedRelay {
         }
         return;
       case 'serverview.subscribe':
+        if (this.refusingNextSnapshotFor !== null) {
+          this.send(connection, {
+            type: 'error',
+            code: 'SERVER_VIEW_RATE_LIMITED',
+            message: 'Simulated relay: SERVER_VIEW_RATE_LIMITED',
+            retryAfterMs: this.refusingNextSnapshotFor,
+          });
+          this.refusingNextSnapshotFor = null;
+          return;
+        }
         this.send(connection, this.serverViewSnapshot());
         return;
       case 'serverview.unsubscribe':
@@ -562,6 +599,11 @@ export class SimulatedRelay {
   /**
    * Registers a pseudo, with the checks of the real relay.
    *
+   * As on the real relay, a pseudo that registers again with the same
+   * identity key keeps its stock of one-time prekeys: the signed prekey is
+   * replaced, and only the keys whose identifier the stock lacks are added,
+   * within `MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT`. Nothing is deleted.
+   *
    * @param connection - Connection being authenticated.
    * @param roomId - Room identifier bound into the challenge.
    * @param frame - `register` frame.
@@ -596,10 +638,15 @@ export class SimulatedRelay {
       this.sendError(connection, refusal);
       return;
     }
+    const stock = existing?.oneTimePrekeys ?? [];
+    const inStock = new Set(stock.map(({ id }) => id));
+    const missing = frame.oneTimePrekeys
+      .filter(({ id }) => !inStock.has(id))
+      .slice(0, Math.max(0, MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT - stock.length));
     this.participants.set(frame.pseudo, {
       identityKey: frame.identityKey,
       signedPrekey: frame.signedPrekey,
-      oneTimePrekeys: [...frame.oneTimePrekeys],
+      oneTimePrekeys: [...stock, ...missing],
       role: target === null ? 'member' : 'intruder',
       registeredAt: existing?.registeredAt ?? this.now(),
     });

@@ -1,7 +1,7 @@
 /**
  * Helpers shared by the end-to-end specs: opening browser contexts, creating
- * and entering rooms, sending messages, recording WebSocket traffic and
- * reading the key store of a tab.
+ * and entering rooms, sending messages, recording WebSocket traffic,
+ * searching that traffic for a plaintext, and reading the key store of a tab.
  *
  * Exposes the `test` object (Playwright's, extended with a `newBrowser`
  * fixture that closes every context it opened), and plain functions that act
@@ -139,6 +139,86 @@ export function framesOf(
 ): Record<string, unknown>[] {
   return log.frames.flatMap((frame) =>
     frame.direction === direction && frame.json?.type === type ? [frame.json] : [],
+  );
+}
+
+/**
+ * Length, in bytes, of the pieces of a plaintext searched for in the
+ * traffic. Long enough that random bytes (keys, ciphertexts) never hold one
+ * by chance, about one chance in 2^96 per position, and short enough that
+ * part of a message is caught as well as the whole of it.
+ */
+const PLAINTEXT_FRAGMENT_BYTES = 12;
+
+/**
+ * Collects every string of a JSON value, property names included.
+ *
+ * @param value - Parsed JSON.
+ * @returns The strings found at any depth.
+ */
+function stringsOf(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(stringsOf);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([name, child]) => [name, ...stringsOf(child)]);
+  }
+  return [];
+}
+
+/**
+ * Lists the byte strings a string of a frame may stand for.
+ *
+ * @param text - String found in a frame.
+ * @returns Its UTF-8 bytes, and its hexadecimal, base64 and base64url
+ *   decodings when it has that form, each as one character per byte. Base64
+ *   is decoded at each of its four alignments, so a value that only holds
+ *   part of an encoded text still decodes.
+ */
+function decodings(text: string): string[] {
+  const decoded = [Buffer.from(text, 'utf8').toString('latin1')];
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(text)) {
+    decoded.push(Buffer.from(text, 'hex').toString('latin1'));
+  }
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) {
+    for (let skip = 0; skip < 4; skip += 1) {
+      decoded.push(Buffer.from(text.slice(skip), 'base64').toString('latin1'));
+    }
+  }
+  return decoded;
+}
+
+/**
+ * Tells whether recorded traffic carries a plaintext, or a piece of it: as
+ * it is in the text of a frame, or inside any string of a frame in UTF-8,
+ * hexadecimal, base64 or base64url.
+ *
+ * @param log - Recorded traffic of a tab.
+ * @param plaintext - Text that must not have travelled; at least
+ *   `PLAINTEXT_FRAGMENT_BYTES` bytes of UTF-8, so that no piece of it can be
+ *   found by chance in random bytes.
+ * @returns `true` when any frame holds `PLAINTEXT_FRAGMENT_BYTES`
+ *   consecutive bytes of the plaintext.
+ * @throws {Error} When the plaintext is too short to be searched for safely.
+ */
+export function carriesPlaintext(log: WireLog, plaintext: string): boolean {
+  const bytes = Buffer.from(plaintext, 'utf8');
+  if (bytes.length < PLAINTEXT_FRAGMENT_BYTES) {
+    throw new Error(
+      `A plaintext searched for on the wire needs at least ${String(PLAINTEXT_FRAGMENT_BYTES)} bytes: "${plaintext}" is too short.`,
+    );
+  }
+  const fragments = Array.from(
+    { length: bytes.length - PLAINTEXT_FRAGMENT_BYTES + 1 },
+    (_, start) => bytes.subarray(start, start + PLAINTEXT_FRAGMENT_BYTES).toString('latin1'),
+  );
+  return log.frames.some((frame) =>
+    [frame.text, ...stringsOf(frame.json)].some((text) =>
+      decodings(text).some((decoded) => fragments.some((fragment) => decoded.includes(fragment))),
+    ),
   );
 }
 

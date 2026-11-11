@@ -21,7 +21,13 @@
  * Not handled here, because this code does not run then: the account's daily
  * limit of Worker requests. Cloudflare answers those requests itself, with
  * its error page 1027, which the client recognises on its own.
+ *
+ * Its first import configures the validation library, before any module
+ * that builds a schema is loaded (see `src/shared/zod-config.ts`).
  */
+// Keep first: it must run before every other module of the Worker.
+import '../src/shared/zod-config.ts';
+
 import { HEALTH_PATH, nextQuotaResetAt, type RelayHealth } from '../src/shared/health.ts';
 import { ROOM_ID_PATTERN } from '../src/shared/limits.ts';
 import { SECURITY_HEADERS } from '../src/shared/security-headers.ts';

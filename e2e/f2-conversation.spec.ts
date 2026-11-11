@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { controlRelayLink, interceptDeliveries, type DeliverFrame } from './support/network.ts';
 import { RelaySpy } from './support/relay-spy.ts';
 import {
+  carriesPlaintext,
   composer,
   createRoom,
   enterRoom,
@@ -106,14 +107,16 @@ test.describe('F2.2 alternating messages are all decrypted and no key is reused'
     await joinRoom(bob, roomId, 'Bob');
     await expect(alice.getByText('Bob en ligne')).toBeVisible();
 
+    // Each text carries a marker long and odd enough that no piece of it can
+    // be found by chance in the random bytes of the traffic.
     const script: readonly (readonly ['Alice' | 'Bob', string])[] = [
-      ['Alice', 'pareil'],
-      ['Alice', 'pareil'],
-      ['Bob', 'réponse un'],
-      ['Alice', 'suite trois'],
-      ['Bob', 'réponse deux'],
-      ['Bob', 'réponse trois'],
-      ['Alice', 'fin'],
+      ['Alice', 'pareil ZXQ-7301 deux fois'],
+      ['Alice', 'pareil ZXQ-7301 deux fois'],
+      ['Bob', 'réponse un KJW-5528'],
+      ['Alice', 'suite trois MHV-9046'],
+      ['Bob', 'réponse deux PLD-3317'],
+      ['Bob', 'réponse trois GTN-6682'],
+      ['Alice', 'fin de partie RBC-1195'],
     ];
     const shown: string[] = [];
     for (const [author, text] of script) {
@@ -159,11 +162,46 @@ test.describe('F2.2 alternating messages are all decrypted and no key is reused'
     const turnKeys = [keys.alice[0], keys.bob[0], keys.alice[2], keys.bob[1], keys.alice[3]];
     expect(new Set(turnKeys).size, 'a ratchet key was reused across turns').toBe(turnKeys.length);
 
-    // No plaintext on the wire.
-    const traffic = [...aliceWire.frames, ...bobWire.frames].map((frame) => frame.text).join('\n');
+    // No plaintext on the wire: not a piece of any message, as text or
+    // encoded inside a frame, in either direction of either tab.
     for (const [, text] of script) {
-      expect(traffic.includes(text), `"${text}" travelled in clear`).toBe(false);
+      for (const wire of [aliceWire, bobWire]) {
+        expect(carriesPlaintext(wire, text), `"${text}" travelled in clear`).toBe(false);
+      }
     }
+  });
+
+  test('the search for a plaintext on the wire finds one, whatever its encoding', () => {
+    const secret = 'réponse deux PLD-3317';
+    const noise = Buffer.from(crypto.getRandomValues(new Uint8Array(40)));
+    const hidden = Buffer.concat([noise, Buffer.from(secret, 'utf8'), noise]);
+    /**
+     * Builds the traffic of a tab that sent one frame.
+     *
+     * @param frame - JSON object of the frame.
+     * @returns The recorded traffic.
+     */
+    const wireOf = (frame: Record<string, unknown>): WireLog => ({
+      frames: [{ direction: 'sent', text: JSON.stringify(frame), json: frame }],
+    });
+
+    // The control the scenario above relies on: each way a text could leak.
+    expect(carriesPlaintext(wireOf({ type: 'x', note: secret }), secret)).toBe(true);
+    expect(carriesPlaintext(wireOf({ payload: hidden.toString('base64url') }), secret)).toBe(true);
+    expect(carriesPlaintext(wireOf({ payload: hidden.toString('base64') }), secret)).toBe(true);
+    expect(carriesPlaintext(wireOf({ payload: hidden.toString('hex') }), secret)).toBe(true);
+    expect(
+      carriesPlaintext(
+        wireOf({ nested: [{ deep: hidden.toString('base64url').slice(3) }] }),
+        secret,
+      ),
+    ).toBe(true);
+    // Half of the message is a leak too.
+    expect(carriesPlaintext(wireOf({ note: secret.slice(0, 14) }), secret)).toBe(true);
+    // Random bytes alone are not one.
+    expect(carriesPlaintext(wireOf({ payload: noise.toString('base64url') }), secret)).toBe(false);
+    // A text too short to be told from chance is refused, not searched for.
+    expect(() => carriesPlaintext(wireOf({}), 'fin')).toThrow('too short');
   });
 });
 

@@ -2,14 +2,16 @@
  * Tests of the Worker routes, run inside the local Workers runtime against
  * the Worker's own `fetch` handler: the health check and its stable format,
  * the filters applied to a WebSocket upgrade before it reaches the relay,
- * what both routes answer when the relay cannot be called, and the security
- * headers every response carries, refusals included.
+ * what both routes answer when the relay cannot be called, the security
+ * headers every response carries, refusals included, and the configuration
+ * of the validation library the Worker loads first.
  *
  * A free daily quota cannot be used up in a test: the relay instance is made
  * to throw the error such a quota is assumed to produce (`breakRelay`).
  */
 import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { relayHealthSchema } from '../src/shared/health.ts';
 import { MAX_CONNECTIONS_PER_ROOM } from '../src/shared/limits.ts';
@@ -324,5 +326,16 @@ describe('security headers', () => {
 
     expect(response.status).toBe(101);
     expect(response.webSocket).not.toBeNull();
+  });
+});
+
+describe('validation library', () => {
+  it('is configured by the Worker never to compile its parsers', async () => {
+    // Answering a request proves the Worker module, hence its first import, is loaded.
+    const response = await exports.default.fetch(`${ORIGIN}/api/health`);
+
+    expect(response.status).toBe(200);
+    // The setting is the library's own, shared by every copy in the runtime.
+    expect(z.config().jitless).toBe(true);
   });
 });

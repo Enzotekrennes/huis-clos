@@ -25,6 +25,7 @@ import {
   type Room,
   type Tab,
 } from './testing/harness.ts';
+import type { RoomParticipant } from './types.ts';
 
 afterEach(stopBuiltEngines);
 
@@ -99,6 +100,13 @@ async function closed(tab: Tab): Promise<void> {
 }
 
 describe('roles', () => {
+  it('requires a role on every participant: one described without it does not compile', () => {
+    // @ts-expect-error A participant always carries its role.
+    const withoutRole: RoomParticipant = { pseudo: 'Alice', online: true, isSelf: true };
+
+    expect(withoutRole).not.toHaveProperty('role');
+  });
+
   it('publishes the role of each participant, the local one included', async () => {
     const room = createRoom();
     const { alice, bob, mallory } = await openCompromisedRoom(room);

@@ -3,9 +3,8 @@
  * them: on the page (home, a room address, the Chat Control page), on a
  * static file, on the Worker's answers and on its refusals. Then the app is
  * played under that policy: home page, room creation, two tabs exchanging a
- * message over the room WebSocket, the fonts, without an error in the console
- * and without a violation of the Content Security Policy other than the one
- * documented below (`KNOWN_EVAL_PROBE`).
+ * message over the room WebSocket, the fonts, without a single violation of
+ * the Content Security Policy and without an error in the console.
  *
  * The page gets its headers from `public/_headers`, which only the built app
  * serves: this is the one place where that file is checked for real.
@@ -31,20 +30,6 @@ const INTERFACE_FONTS = [
   '400 1rem "Atkinson Hyperlegible Next"',
   '400 1rem "Atkinson Hyperlegible Mono"',
 ];
-
-/**
- * The one violation the app is known to report, once per page load. When its
- * first object schema is built, the validation library (Zod) tries
- * `Function('')` to learn whether it may compile its parsers; the policy
- * refuses, the library catches the refusal and validates without compiling.
- * Nothing is loosened and nothing is written to the console, but the browser
- * still reports the attempt as a violation of `script-src`.
- *
- * It goes away when the app calls `z.config({ jitless: true })` before any
- * schema is built, which makes the library skip the attempt. This constant,
- * and the filter that uses it, must then be removed.
- */
-const KNOWN_EVAL_PROBE = 'script-src eval';
 
 /**
  * Reads the security headers a response carries.
@@ -163,7 +148,7 @@ test.describe('security headers of the responses', () => {
 });
 
 test.describe('the app under its Content Security Policy', () => {
-  test('home, room, WebSocket, messages and fonts work, with no violation but the known probe', async ({
+  test('home, room, WebSocket, messages and fonts work without a violation', async ({
     newContext,
   }) => {
     const alice = await (await newContext()).newPage();
@@ -194,7 +179,7 @@ test.describe('the app under its Content Security Policy', () => {
     }
     for (const problems of [aliceProblems, bobProblems]) {
       expect(problems.errors).toEqual([]);
-      expect(problems.violations.filter((violation) => violation !== KNOWN_EVAL_PROBE)).toEqual([]);
+      expect(problems.violations).toEqual([]);
     }
   });
 

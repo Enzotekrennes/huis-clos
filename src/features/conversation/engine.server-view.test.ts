@@ -3,12 +3,13 @@
  * connection for the server view: when the accessor stops and starts
  * returning `null`, what the object it returns lets through, and a real
  * server-view store plugged on it, which gets its snapshot on the engine's
- * own connection and gets it back after a reconnection.
+ * own connection, gets it back after a reconnection, and waits without an
+ * error when the relay refuses a snapshot it serves later.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { bytesToBase64Url } from '../../protocol/primitives/index.ts';
-import { ServerViewStore } from '../server-view/index.ts';
+import { SERVER_VIEW_SNAPSHOT_TIMEOUT_MS, ServerViewStore } from '../server-view/index.ts';
 import {
   createRoom,
   online,
@@ -109,7 +110,7 @@ describe('getServerViewRelay', () => {
     expect(refused.engine.getServerViewRelay()).toBeNull();
   });
 
-  it('lets through the connection state, the server view and the retry request, and nothing else', async () => {
+  it('lets through the connection state, the server view, its refusals and the retry request, and nothing else', async () => {
     const room = createRoom();
     const alice = await room.open('Alice');
     await online(alice);
@@ -119,6 +120,7 @@ describe('getServerViewRelay', () => {
     expect(Object.keys(access ?? {}).sort()).toEqual([
       'getState',
       'onServerViewEvent',
+      'onServerViewRefusal',
       'onServerViewSnapshot',
       'onState',
       'reconnectNow',
@@ -198,6 +200,40 @@ describe('a server-view store on the engine', () => {
     expect(frameCount(room, 'auth')).toBe(1);
     expect(frameCount(room, 'serverview.subscribe')).toBe(2);
     expect(alice.engine.getState().connection.status).toBe('online');
+    view.stop();
+  });
+
+  it('waits without an error when the relay refuses a snapshot, then shows the one asked again', async () => {
+    const room = createRoom();
+    const alice = await room.open('Alice');
+    await online(alice);
+    const view = serverViewOf(room, alice);
+    const statuses: string[] = [];
+    view.subscribe(() => statuses.push(view.getState().status));
+    // The refusal as the engine hands it out, beside the store's own listener.
+    const waits: number[] = [];
+    alice.engine.getServerViewRelay()?.onServerViewRefusal?.((retryAfterMs) => {
+      waits.push(retryAfterMs);
+    });
+
+    room.relay.refuseNextSnapshot(30_000);
+    view.start();
+    await expect.poll(() => waits).toHaveLength(1);
+
+    // Past the delay granted to a snapshot: a store that was not told of the
+    // refusal would report `snapshot-timeout` here.
+    room.clock.advance(SERVER_VIEW_SNAPSHOT_TIMEOUT_MS);
+    expect(view.getState()).toEqual({ status: 'loading', snapshot: null, journal: [] });
+    expect(frameCount(room, 'serverview.subscribe')).toBe(1);
+
+    // The relay client asks again by itself once the stated delay has passed.
+    expect(waits[0]).toBeGreaterThanOrEqual(30_000);
+    room.clock.advance((waits[0] ?? 0) - SERVER_VIEW_SNAPSHOT_TIMEOUT_MS);
+    await expect.poll(() => view.getState().status).toBe('ready');
+
+    expect(frameCount(room, 'serverview.subscribe')).toBe(2);
+    expect(view.getState().snapshot?.participants.map(({ pseudo }) => pseudo)).toEqual(['Alice']);
+    expect(statuses).not.toContain('error');
     view.stop();
   });
 });

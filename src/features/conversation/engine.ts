@@ -218,12 +218,13 @@ function createBareRecord<Value>(): Record<string, Value> {
 /**
  * Builds what the engine hands out of its relay client for the server view:
  * an object limited to the connection state, the server-view frames, the
- * subscription and the request for an immediate connection attempt. The
- * client itself is not handed out, so nothing else of it (envelopes, key
- * bundles, registration) can be reached through the result.
+ * subscription, the refusals of a snapshot request and the request for an
+ * immediate connection attempt. The client itself is not handed out, so
+ * nothing else of it (envelopes, key bundles, registration) can be reached
+ * through the result.
  *
  * @param relay - Relay client of the engine.
- * @returns A frozen object whose seven functions call the client's.
+ * @returns A frozen object whose eight functions call the client's.
  */
 function toServerViewRelay(relay: RelayClient): EngineServerViewRelay {
   return Object.freeze<EngineServerViewRelay>({
@@ -233,6 +234,7 @@ function toServerViewRelay(relay: RelayClient): EngineServerViewRelay {
     onServerViewEvent: (listener) => relay.onServerViewEvent(listener),
     subscribeServerView: (onSent) => relay.subscribeServerView(onSent),
     unsubscribeServerView: () => relay.unsubscribeServerView(),
+    onServerViewRefusal: (listener) => relay.onServerViewRefusal(listener),
     reconnectNow: () => relay.reconnectNow(),
   });
 }

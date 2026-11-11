@@ -101,10 +101,13 @@ export interface ConversationEngineOptions {
  * connection state, the server-view frames and the subscription, and nothing
  * else. It gives no access to envelopes, key bundles, registration or keys.
  *
- * One thing more comes with it: `reconnectNow`, the request for an immediate
+ * Two things more come with it. `reconnectNow`, the request for an immediate
  * connection attempt, so the "retry" of the server view does not wait for
- * the next automatic attempt. The engine always provides it; it is optional
- * in the type only so that an object written before it existed still fits.
+ * the next automatic attempt. `onServerViewRefusal`, the notice that the
+ * relay refused a snapshot request it will serve later, so the server view
+ * waits instead of reporting a snapshot that did not come. The engine always
+ * provides both; they are optional in the type only so that an object
+ * written before they existed still fits.
  *
  * It has the shape the server-view store expects of a relay
  * (`ServerViewRelay`), so it can be passed to `new ServerViewStore(…)` as
@@ -120,7 +123,7 @@ export type EngineServerViewRelay = Pick<
   | 'subscribeServerView'
   | 'unsubscribeServerView'
 > &
-  Partial<Pick<RelayClient, 'reconnectNow'>>;
+  Partial<Pick<RelayClient, 'reconnectNow' | 'onServerViewRefusal'>>;
 
 /**
  * Why the engine stopped for good. A new engine is needed afterwards.
@@ -235,11 +238,10 @@ export interface RoomParticipant {
   /**
    * Role the relay announces for the participant: `intruder` for the third
    * participant of the interception demo, to keep out of the choice of a
-   * correspondent, `member` for everyone else. The engine always sets it;
-   * the field is optional only so that a participant described without a
-   * role, as before roles existed, is still valid, and reads as a `member`.
+   * correspondent, `member` for everyone else, including a participant
+   * announced by a relay frame that carries no role.
    */
-  readonly role?: ParticipantRole;
+  readonly role: ParticipantRole;
 }
 
 /**

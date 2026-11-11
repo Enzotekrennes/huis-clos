@@ -1,6 +1,12 @@
 /**
  * Browser entry point: mounts the React app into `#root` of `index.html`.
+ *
+ * Its first import configures the validation library, before any module
+ * that builds a schema is loaded (see `src/shared/zod-config.ts`).
  */
+// Keep first: it must run before every other module of the app.
+import './shared/zod-config.ts';
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
