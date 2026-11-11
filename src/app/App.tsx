@@ -18,7 +18,7 @@ import { buttonClassName } from '../components/ui/index.ts';
 import { LanguageProvider } from '../features/i18n/index.ts';
 import { StatusPage } from './chrome/StatusPage.tsx';
 import { HomeScreen } from './home/HomeScreen.tsx';
-import { ChatControlPlaceholder } from './pages/ChatControlPlaceholder.tsx';
+import { ChatControlPage } from './pages/ChatControlPage.tsx';
 import { RoomScreen } from './room/RoomScreen.tsx';
 import { Link } from './routing/Link.tsx';
 import { useAppLocation } from './routing/router.ts';
@@ -67,7 +67,7 @@ function CurrentScreen() {
         />
       );
     case 'chat-control':
-      return <ChatControlPlaceholder />;
+      return <ChatControlPage />;
     case 'invalid-room':
       return <ErrorPage kind="invalidRoom" />;
     case 'not-found':

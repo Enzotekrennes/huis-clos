@@ -48,10 +48,15 @@ describe('routing', () => {
   it('opens the Chat Control page from its link and comes back with the back button', () => {
     render(<App />);
 
-    fireEvent.click(screen.getByRole('link', { name: 'Pourquoi Chat Control casse ce modèle' }));
+    fireEvent.click(
+      screen.getByRole('link', { name: 'Chat Control et le chiffrement de bout en bout' }),
+    );
     expect(window.location.pathname).toBe('/pourquoi-chat-control');
     expect(
-      screen.getByRole('heading', { level: 1, name: 'Pourquoi Chat Control casse ce modèle' }),
+      screen.getByRole('heading', {
+        level: 1,
+        name: 'Chat Control et le chiffrement de bout en bout',
+      }),
     ).toBeInTheDocument();
 
     act(() => {

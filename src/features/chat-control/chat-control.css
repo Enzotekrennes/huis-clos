@@ -1,0 +1,376 @@
+/*
+ * Chat Control page: one centred reading column (68 characters, 18 px /
+ * 1.65), the diagram breaking out of it up to 960 px, attributed positions,
+ * numbered sources. The diagram reuses the codes of the app: warm room for
+ * the devices, cold neutrals for the relay, warning hatching for the spot of
+ * client-side scanning. Tokens only; every SVG colour and type size is set
+ * here (no inline style).
+ */
+
+.cc-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  background: var(--color-bg);
+}
+
+.cc-main {
+  padding: var(--space-6) var(--page-gutter) var(--space-8);
+}
+
+.cc-article {
+  max-width: var(--measure);
+  margin: 0 auto;
+  font-size: var(--font-size-article);
+  line-height: var(--line-height-article);
+  color: var(--color-text);
+}
+
+.cc-article p {
+  margin: 0 0 var(--space-4);
+}
+
+.cc-article__kicker {
+  font-size: var(--font-size-overline);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: var(--letter-spacing-overline);
+  text-transform: uppercase;
+  color: var(--color-accent);
+}
+
+.cc-article__title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--font-size-display);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-display);
+}
+
+@media (max-width: 639px) {
+  .cc-article__title {
+    font-size: var(--font-size-30);
+  }
+}
+
+.cc-article__lede {
+  font-size: var(--font-size-20);
+  line-height: var(--line-height-body);
+}
+
+.cc-article__meta {
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+}
+
+.cc-article__meta time {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+.cc-article__back,
+.cc-article__footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.cc-article__footer {
+  margin-top: var(--space-6);
+}
+
+.cc-article__section {
+  margin-top: var(--space-6);
+}
+
+.cc-article__h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-tight);
+}
+
+.cc-article__h3 {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--font-size-18);
+  line-height: var(--line-height-tight);
+}
+
+.cc-article a {
+  color: var(--color-accent);
+  text-underline-offset: var(--text-underline-offset);
+}
+
+/* Source calls: small superscript numbers, links to the list. */
+.cc-call {
+  font-size: var(--font-size-12);
+  line-height: 0;
+  margin-left: var(--space-1);
+}
+
+.cc-list {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+}
+
+/* Positions: author and date first, then the position. */
+.cc-positions__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.cc-position {
+  padding: var(--space-3) var(--space-4);
+  border-left: var(--border-width-strong) solid var(--color-border-subtle);
+  background: var(--color-surface);
+  border-radius: var(--radius-field);
+}
+
+.cc-position p {
+  margin: 0;
+}
+
+.cc-position__who {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+}
+
+.cc-position__date {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+/* Sources. */
+.cc-sources {
+  margin-top: var(--space-7);
+  padding-top: var(--space-5);
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+}
+
+.cc-sources__intro {
+  color: var(--color-text-muted);
+}
+
+.cc-sources__list {
+  margin: 0;
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.cc-sources__list li:target {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--space-1);
+}
+
+/* Diagram: out of the column, up to 960 px wide. */
+.pd-figure {
+  margin: var(--space-5) 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+@media (min-width: 768px) {
+  .pd-figure {
+    width: min(var(--diagram-max-width), calc(100vw - 2 * var(--page-gutter)));
+    margin-left: 50%;
+    transform: translateX(-50%);
+  }
+}
+
+.pd {
+  width: 100%;
+  height: auto;
+}
+
+.pd--wide {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .pd--wide {
+    display: block;
+  }
+
+  .pd--narrow {
+    display: none;
+  }
+}
+
+.pd__frame--device {
+  fill: var(--color-surface);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.pd__frame--relay {
+  fill: var(--color-relay-bg);
+  stroke: var(--color-relay-border);
+  stroke-width: 3;
+}
+
+.pd__title {
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+  fill: var(--color-text);
+}
+
+.pd__title--relay {
+  fill: var(--color-relay-text-strong);
+}
+
+.pd__subtitle {
+  font-size: var(--font-size-12);
+  fill: var(--color-text-muted);
+}
+
+.pd__subtitle--relay {
+  font-family: var(--font-mono);
+  fill: var(--color-relay-text);
+}
+
+.pd__mono {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  fill: var(--color-relay-text);
+}
+
+.pd__node {
+  stroke-width: 1;
+}
+
+.pd__node--step {
+  fill: var(--color-surface-raised);
+  stroke: var(--color-border-subtle);
+}
+
+.pd__node--clear {
+  fill: var(--color-accent-subtle);
+  stroke: var(--color-border-subtle);
+}
+
+.pd__node--crypto {
+  fill: var(--color-surface-raised);
+  stroke: var(--color-accent);
+}
+
+.pd__node--scan {
+  fill: var(--color-warning-subtle);
+  stroke: var(--color-warning);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.pd__hatch {
+  stroke: var(--color-warning);
+  stroke-width: 1.5;
+}
+
+.pd__label {
+  font-size: var(--font-size-14);
+  fill: var(--color-text);
+}
+
+.pd__label--scan {
+  font-weight: var(--font-weight-bold);
+  fill: var(--color-warning);
+}
+
+.pd__label-detail {
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-regular);
+  fill: var(--color-text-muted);
+}
+
+.pd__label--scan .pd__label-detail {
+  fill: var(--color-text);
+}
+
+.pd__label--crypto .pd__label-detail {
+  fill: var(--color-accent);
+}
+
+.pd__arrow {
+  stroke: var(--color-text-muted);
+  stroke-width: 1.5;
+}
+
+.pd__arrow--wire {
+  stroke-dasharray: 4 4;
+}
+
+.pd__arrowhead {
+  fill: var(--color-text-muted);
+}
+
+/* Legend: a swatch drawn by CSS, then the words. */
+.pd-legend {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+  font-size: var(--font-size-14);
+}
+
+.pd-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pd-legend__item::before {
+  content: "";
+  width: var(--space-4);
+  height: var(--space-3);
+  border-radius: var(--radius-field);
+  border: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.pd-legend__item--relay::before {
+  border-color: var(--color-relay-border);
+  background: var(--color-relay-bg);
+}
+
+.pd-legend__item--scan::before {
+  border: var(--border-width) dashed var(--color-warning);
+  background: var(--pattern-hatch-warning), var(--color-warning-subtle);
+}
+
+.pd-figure__caption {
+  max-width: var(--measure);
+  margin: 0 auto;
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+}
+
+/* "Back to the demo" in the top bar, from 640 px (under the lead below). */
+.cc-topbar-link {
+  display: none;
+  align-items: center;
+  min-height: var(--tap-target);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-accent);
+  text-underline-offset: var(--text-underline-offset);
+}
+
+@media (min-width: 640px) {
+  .cc-topbar-link {
+    display: inline-flex;
+  }
+}

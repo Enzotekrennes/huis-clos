@@ -370,7 +370,7 @@ export const STRINGS_EN: AppStrings = {
   documentTitle: {
     home: 'Huis clos',
     room: 'Room · Huis clos',
-    chatControl: 'Why Chat Control breaks this model · Huis clos',
+    chatControl: 'Chat Control and end-to-end encryption · Huis clos',
     invalidRoom: 'Invalid room link · Huis clos',
     error: 'Page not found · Huis clos',
   },
@@ -386,11 +386,8 @@ export const STRINGS_EN: AppStrings = {
   language: LANGUAGE,
 
   chatControl: {
-    link: 'Why Chat Control breaks this model',
-    title: 'Why Chat Control breaks this model',
-    pending:
-      'This page is being written. It will show, with sources, where the plaintext lives in an end-to-end encrypted messenger, and where client-side scanning would have to sit.',
-    back: 'Back to the demo',
+    link: 'Chat Control and end-to-end encryption',
+    title: 'Chat Control and end-to-end encryption',
   },
 
   home: {

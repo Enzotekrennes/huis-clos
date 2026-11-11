@@ -402,7 +402,7 @@ export const STRINGS_FR = {
   documentTitle: {
     home: 'Huis clos',
     room: 'Salle · Huis clos',
-    chatControl: 'Pourquoi Chat Control casse ce modèle · Huis clos',
+    chatControl: 'Chat Control et le chiffrement de bout en bout · Huis clos',
     invalidRoom: 'Lien de salle invalide · Huis clos',
     error: 'Page introuvable · Huis clos',
   },
@@ -424,16 +424,15 @@ export const STRINGS_FR = {
   language: LANGUAGE,
 
   /** Chat Control page and the links that lead to it. */
+  /**
+   * Chat Control page. The title is provisional (to be chosen by the project
+   * owner): it is defined here only, the link and the tab title follow it.
+   */
   chatControl: {
     /** Text of every link to the page. */
-    link: 'Pourquoi Chat Control casse ce modèle',
+    link: 'Chat Control et le chiffrement de bout en bout',
     /** Page title. */
-    title: 'Pourquoi Chat Control casse ce modèle',
-    /** Provisional content until the article is written. */
-    pending:
-      'Cette page est en cours de rédaction. Elle montrera, sources à l’appui, où se trouve le texte en clair dans une messagerie chiffrée de bout en bout, et où un scan côté client devrait s’insérer.',
-    /** Link back to the demo. */
-    back: 'Retour à la démo',
+    title: 'Chat Control et le chiffrement de bout en bout',
   },
 
   /** Home page. */
