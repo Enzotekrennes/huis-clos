@@ -12,9 +12,9 @@
 import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
-import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
-import type { KeyTheftStrings } from '../features/key-theft/KeyTheftBanner.tsx';
-import type { VerificationStrings } from '../features/verification/SafetyNumberPanel.tsx';
+import type { ServerViewStrings } from '../features/server-view/index.ts';
+import type { KeyTheftStrings } from '../features/key-theft/index.ts';
+import type { VerificationStrings } from '../features/verification/index.ts';
 
 /** No-break space: French punctuation never starts a line on its own. */
 const NBSP = ' ';

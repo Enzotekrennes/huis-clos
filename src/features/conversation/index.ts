@@ -11,6 +11,9 @@
  * message timestamps among them), the type of the lock manager the engine
  * can be given, the diagnosis of a relay outage the connection state
  * carries, and the typed error. The interface imports from this file only.
+ * The fixtures of `testing/` (simulated relay, test harness) are left out on
+ * purpose: specs import them from their own files, so nothing test-only can
+ * end up in the bundle.
  *
  * Not here: fingerprint computation, the verification store and the
  * key-theft attacker; the engine only gives them access to identity keys

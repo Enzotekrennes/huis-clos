@@ -14,10 +14,11 @@
  * It also offers what a test needs and a real relay does not: inspection of
  * the queue and of a stock of one-time prekeys, forced disconnections, an
  * exhausted daily quota, the health check of the deployment (answered as
- * the Worker would), lost answers, a refused server-view snapshot, ignored
- * acknowledgements, injected envelopes, and the hooks a
- * correspondent driven by hand uses in place of a connection. Test-only: nothing here may be imported by
- * application code, and nothing is exported from the feature's public API.
+ * the Worker would), lost answers, an answer that never comes, a refused
+ * server-view snapshot, ignored acknowledgements, injected envelopes, and
+ * the hooks a correspondent driven by hand uses in place of a connection.
+ * Test-only: nothing here may be imported by application code, and nothing
+ * is exported from the feature's public API.
  */
 import {
   asEd25519PublicKey,
@@ -119,6 +120,7 @@ export class SimulatedRelay {
   private healthChecks = 0;
   private ignoringAcknowledgements = false;
   private losingNextAcceptance = false;
+  private withholdingNextAcceptance = false;
   /** Delay the next snapshot request is refused with; `null` when it is served. */
   private refusingNextSnapshotFor: number | null = null;
   private storedCount = 0;
@@ -195,9 +197,11 @@ export class SimulatedRelay {
   }
 
   /**
-   * Counts the envelopes ever stored, duplicates of a `clientId` excluded.
+   * Counts the envelopes ever stored. A resend recognized by its `clientId`
+   * while its first copy still waited is not counted; a resend that arrived
+   * after the first copy was acknowledged is a new envelope and is counted.
    *
-   * @returns The number of distinct envelopes accepted or injected.
+   * @returns The number of envelopes accepted or injected.
    */
   storedEnvelopeCount(): number {
     return this.storedCount;
@@ -331,6 +335,16 @@ export class SimulatedRelay {
    */
   loseNextAcceptance(): void {
     this.losingNextAcceptance = true;
+  }
+
+  /**
+   * Makes the relay stay silent after the next `envelope.send`: the envelope
+   * is stored and delivered and the sender's socket stays open, but
+   * `envelope.accepted` is never sent, so the sender's request runs into its
+   * timeout.
+   */
+  withholdNextAcceptance(): void {
+    this.withholdingNextAcceptance = true;
   }
 
   /**
@@ -747,7 +761,9 @@ export class SimulatedRelay {
   }
 
   /**
-   * Stores an envelope sent by a client, deduplicating on its `clientId`.
+   * Stores an envelope sent by a client. As on the real relay, a `clientId`
+   * is recognized only among the envelopes still queued: once the first copy
+   * was acknowledged and deleted, a resend is stored as a new envelope.
    *
    * @param connection - Sender's connection.
    * @param sender - Sender's pseudo.
@@ -776,6 +792,10 @@ export class SimulatedRelay {
     if (this.losingNextAcceptance) {
       this.losingNextAcceptance = false;
       this.drop(connection, CLOSE_CODE_ABNORMAL);
+      return;
+    }
+    if (this.withholdingNextAcceptance) {
+      this.withholdingNextAcceptance = false;
       return;
     }
     this.send(connection, {

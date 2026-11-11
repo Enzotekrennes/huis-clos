@@ -514,10 +514,15 @@ export class RelayClient {
   /**
    * Sends an opaque envelope to a participant.
    *
-   * The relay deduplicates on `clientId`: after `CONNECTION_LOST` or
-   * `REQUEST_TIMEOUT` the caller can send again with the same `clientId`
-   * without creating a second envelope. A call with a `clientId` whose answer
-   * is still awaited returns the same promise and sends nothing.
+   * After `CONNECTION_LOST` or `REQUEST_TIMEOUT` the caller can send again
+   * with the same `clientId`. The relay recognizes a `clientId` only among
+   * the envelopes still waiting in its queue: while the first copy waits, the
+   * resend creates no second envelope and is answered with `duplicate: true`.
+   * Once the first copy was delivered and acknowledged, the relay has deleted
+   * it and kept no trace of its `clientId`: the resend is stored and
+   * delivered as a new envelope, and telling the two copies apart is left to
+   * the recipient. A call with a `clientId` whose answer is still awaited
+   * returns the same promise and sends nothing.
    *
    * @param recipient - Pseudo of the recipient.
    * @param payload - Opaque payload, base64url; never decoded here.

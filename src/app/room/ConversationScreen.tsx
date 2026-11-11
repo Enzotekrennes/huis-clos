@@ -47,9 +47,9 @@ import {
   storePedagogy,
   type HeldMessage,
 } from '../../features/pedagogy/index.ts';
-import { ServerViewPanel } from '../../features/server-view/ServerViewPanel.tsx';
-import { SafetyNumberPanel } from '../../features/verification/SafetyNumberPanel.tsx';
-import { KeyTheftBanner } from '../../features/key-theft/KeyTheftBanner.tsx';
+import { ServerViewPanel } from '../../features/server-view/index.ts';
+import { SafetyNumberPanel } from '../../features/verification/index.ts';
+import { KeyTheftBanner } from '../../features/key-theft/index.ts';
 import { QUERY_FROM_SMALL, QUERY_FROM_WIDE, useMediaQuery } from '../chrome/useMediaQuery.ts';
 import { navigate } from '../routing/router.ts';
 import { HOME_PATH } from '../routing/routes.ts';

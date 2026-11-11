@@ -54,6 +54,33 @@ function invalidPlaintext(detail: string, cause?: unknown): ConversationError {
 }
 
 /**
+ * Encodes the text of a message in UTF-8 and checks its bounds. The single
+ * place where the bounds of a text to send are enforced: `encodePlaintext`
+ * goes through it, and the engine calls it on its own before it opens a
+ * session, so a text that cannot be sent costs the correspondent nothing.
+ *
+ * @param text - Text to send.
+ * @returns The UTF-8 encoding of the text, 1 to `MAX_MESSAGE_TEXT_BYTES`
+ *   bytes long.
+ * @throws {ConversationError} `EMPTY_MESSAGE` when the text is empty,
+ *   `MESSAGE_TOO_LONG` when its UTF-8 encoding exceeds
+ *   `MAX_MESSAGE_TEXT_BYTES`.
+ */
+export function encodeMessageText(text: string): Uint8Array {
+  const encoded = new TextEncoder().encode(text);
+  if (encoded.length === 0) {
+    throw new ConversationError('EMPTY_MESSAGE', 'Cannot send an empty message.');
+  }
+  if (encoded.length > MAX_MESSAGE_TEXT_BYTES) {
+    throw new ConversationError(
+      'MESSAGE_TOO_LONG',
+      `The message is ${String(encoded.length)} bytes long once encoded in UTF-8; the limit is ${String(MAX_MESSAGE_TEXT_BYTES)} bytes. Shorten it or split it.`,
+    );
+  }
+  return encoded;
+}
+
+/**
  * Encodes the content of a message for encryption.
  *
  * @param plaintext - Text and sending time; the time must be a whole number
@@ -65,16 +92,7 @@ function invalidPlaintext(detail: string, cause?: unknown): ConversationError {
  *   valid date: no such message is ever produced.
  */
 export function encodePlaintext(plaintext: MessagePlaintext): Uint8Array {
-  const text = new TextEncoder().encode(plaintext.text);
-  if (text.length === 0) {
-    throw new ConversationError('EMPTY_MESSAGE', 'Cannot send an empty message.');
-  }
-  if (text.length > MAX_MESSAGE_TEXT_BYTES) {
-    throw new ConversationError(
-      'MESSAGE_TOO_LONG',
-      `The message is ${String(text.length)} bytes long once encoded in UTF-8; the limit is ${String(MAX_MESSAGE_TEXT_BYTES)} bytes. Shorten it or split it.`,
-    );
-  }
+  const text = encodeMessageText(plaintext.text);
   if (
     !Number.isSafeInteger(plaintext.sentAt) ||
     plaintext.sentAt < 0 ||

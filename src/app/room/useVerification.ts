@@ -12,16 +12,14 @@
  */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
-import type {
-  CorrespondentVerification,
-  VerificationState,
-  VerificationStore,
-} from '../../features/verification/index.ts';
-import type { PanelNotice } from '../../features/verification/SafetyNumberPanel.tsx';
 import {
   displayOf,
+  type CorrespondentVerification,
+  type PanelNotice,
   type VerificationDisplay,
-} from '../../features/verification/VerificationBadge.tsx';
+  type VerificationState,
+  type VerificationStore,
+} from '../../features/verification/index.ts';
 
 /** What the conversation screen reads and calls. */
 export interface VerificationView {

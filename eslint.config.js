@@ -4,7 +4,8 @@
  * Type-aware rules from typescript-eslint (strictTypeChecked) on every
  * TypeScript file, React hooks rules on the app, and eslint-plugin-jsdoc to
  * require TSDoc on functions, classes and exported arrow functions without
- * duplicating TypeScript types. Formatting is left to Prettier.
+ * duplicating TypeScript types. Inside `src/`, a feature is imported through
+ * its `index.ts` only (`featureBoundary`). Formatting is left to Prettier.
  */
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
@@ -12,6 +13,34 @@ import jsdoc from 'eslint-plugin-jsdoc';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+
+/**
+ * Builds the rule that keeps an import from reaching inside a feature
+ * (`src/features/<name>/`): a feature is used through its `index.ts`. The one
+ * other door is its `testing/` folder, which holds test fixtures that are
+ * deliberately left out of the public API so they are never bundled.
+ *
+ * @param feature - Regular expression source matching an import path up to
+ *   and including the folder of the feature, as written from the files the
+ *   rule applies to.
+ * @returns The `rules` entry for one configuration object.
+ */
+function featureBoundary(feature) {
+  return {
+    'no-restricted-imports': [
+      'error',
+      {
+        patterns: [
+          {
+            regex: `${feature}(?!index\\.ts$|testing/)`,
+            message:
+              'Import a feature through its index.ts (or its testing/ fixtures, from a spec). Export what is missing from that index.ts.',
+          },
+        ],
+      },
+    ],
+  };
+}
 
 export default tseslint.config(
   {
@@ -66,6 +95,29 @@ export default tseslint.config(
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: { globals: globals.browser },
     ...reactHooks.configs.flat['recommended-latest'],
+  },
+  // Feature boundary. An import path is relative, so what "another feature"
+  // looks like depends on where the importing file sits: three places, three
+  // shapes. The specs of `worker/` and `e2e/` are not covered: they run
+  // outside the app and import single files of a feature on purpose. An
+  // `index.ts` may load React components the Workers runtime cannot take, and
+  // the session forged by an end-to-end spec needs internals no public API
+  // exposes.
+  {
+    // The app and everything else outside the features.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/features/**'],
+    rules: featureBoundary('/features/[^/]+/'),
+  },
+  {
+    // A file at the root of a feature: `../<other feature>/…`.
+    files: ['src/features/*/*.{ts,tsx}'],
+    rules: featureBoundary('^\\.\\./[^./][^/]*/'),
+  },
+  {
+    // A fixture in `testing/`: `../../<other feature>/…`.
+    files: ['src/features/*/testing/*.{ts,tsx}'],
+    rules: featureBoundary('^\\.\\./\\.\\./[^./][^/]*/'),
   },
   {
     files: ['*.config.ts', 'e2e/**/*.ts'],

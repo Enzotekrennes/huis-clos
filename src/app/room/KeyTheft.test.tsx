@@ -11,14 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConversationMessage } from '../../features/conversation/index.ts';
 import { LANGUAGE_STORAGE_KEY, LanguageProvider } from '../../features/i18n/index.ts';
-import type {
-  KeyTheftMessage,
-  KeyTheftNotEvaluatedReason,
-  KeyTheftState,
-  KeyTheftUnreadableReason,
-  KeyTheftVerdict,
+import {
+  KeyTheftBanner,
+  type KeyTheftMessage,
+  type KeyTheftNotEvaluatedReason,
+  type KeyTheftState,
+  type KeyTheftUnreadableReason,
+  type KeyTheftVerdict,
 } from '../../features/key-theft/index.ts';
-import { KeyTheftBanner } from '../../features/key-theft/KeyTheftBanner.tsx';
 import { TAB_IDENTITY_STORAGE_KEY } from '../../features/keystore/index.ts';
 import { STRINGS_EN } from '../strings.en.ts';
 import { STRINGS_FR } from '../strings.fr.ts';

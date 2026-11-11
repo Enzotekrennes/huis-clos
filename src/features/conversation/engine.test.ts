@@ -15,6 +15,7 @@ import {
   openKeystoreDatabase,
   readTabIdentity,
 } from '../keystore/index.ts';
+import { REQUEST_TIMEOUT_MS } from '../relay-client/index.ts';
 import {
   MAX_MESSAGE_TEXT_BYTES,
   ONE_TIME_PREKEY_BATCH_SIZE,
@@ -539,6 +540,96 @@ describe('conversation', () => {
     expect(room.relay.queuedEnvelopes()).toEqual([]);
   });
 
+  it('sends the same envelope again when the relay does not answer in time, and the relay keeps one copy while the first still waits', async () => {
+    const room = createRoom();
+    const { alice, bob } = await openAliceAndBob(room);
+    await alice.engine.sendMessage('Bob', 'bonjour');
+    await settle(alice, bob);
+    await bob.engine.stop();
+
+    // The relay stores the envelope but its answer never comes.
+    room.relay.withholdNextAcceptance();
+    const id = await alice.engine.sendMessage('Bob', 'sans réponse');
+    const encrypted = alice.engine.getSerializedSessionState('Bob');
+    const sends = (): unknown[] =>
+      room.relay.receivedFrames.filter(
+        (frame) => frame.type === 'envelope.send' && frame.clientId === id,
+      );
+    await settle(alice);
+    expect(room.relay.queuedEnvelopes('Bob')).toHaveLength(1);
+
+    // Until the delay has run out, the message waits and nothing is sent again.
+    room.clock.advance(REQUEST_TIMEOUT_MS - 1);
+    await settle(alice);
+    expect(messageWithText(alice, 'Bob', 'sans réponse')).toMatchObject({ id, status: 'pending' });
+    expect(sends()).toHaveLength(1);
+
+    // The request fails on the delay; the message is not failed, it is sent again.
+    room.clock.advance(1);
+    await settle(alice);
+
+    expect(messageWithText(alice, 'Bob', 'sans réponse')).toMatchObject({
+      id,
+      status: 'sent',
+      failure: null,
+    });
+    // Same identifier, same ciphertext: the frame is the first one, byte for
+    // byte, and the ratchet did not advance a second time.
+    expect(sends()).toHaveLength(2);
+    expect(new Set(sends().map((frame) => JSON.stringify(frame))).size).toBe(1);
+    expect(alice.engine.getSerializedSessionState('Bob')).toBe(encrypted);
+    // The first copy was still waiting: the relay recognized the identifier.
+    expect(room.relay.storedEnvelopeCount()).toBe(2);
+    expect(room.relay.queuedEnvelopes('Bob')).toHaveLength(1);
+
+    const bobAgain = await room.open('Bob', { reload: bob });
+    await online(bobAgain);
+    await settle(alice, bobAgain);
+    expect(lines(bobAgain, 'Alice')).toEqual(['< bonjour', '< sans réponse']);
+    expect(room.relay.queuedEnvelopes()).toEqual([]);
+  });
+
+  it('shows the text once when the unanswered send had in fact been delivered: the copy sent again is rejected as a duplicate', async () => {
+    const room = createRoom();
+    const { alice, bob } = await openAliceAndBob(room);
+    await alice.engine.sendMessage('Bob', 'bonjour');
+    await settle(alice, bob);
+
+    // Bob receives and acknowledges the envelope; only the answer to Alice
+    // never comes. By the time she sends again, the relay has deleted the
+    // envelope and kept no trace of its identifier.
+    room.relay.withholdNextAcceptance();
+    const id = await alice.engine.sendMessage('Bob', 'sans réponse');
+    const encrypted = alice.engine.getSerializedSessionState('Bob');
+    await settle(alice, bob);
+    expect(lines(bob, 'Alice')).toEqual(['< bonjour', '< sans réponse']);
+    expect(room.relay.queuedEnvelopes()).toEqual([]);
+    expect(messageWithText(alice, 'Bob', 'sans réponse').status).toBe('pending');
+    const received = bob.engine.getSerializedSessionState('Alice');
+
+    room.clock.advance(REQUEST_TIMEOUT_MS);
+    await settle(alice, bob);
+
+    expect(messageWithText(alice, 'Bob', 'sans réponse')).toMatchObject({ id, status: 'sent' });
+    const sends = room.relay.receivedFrames.filter(
+      (frame) => frame.type === 'envelope.send' && frame.clientId === id,
+    );
+    expect(sends).toHaveLength(2);
+    expect(new Set(sends.map((frame) => JSON.stringify(frame))).size).toBe(1);
+    expect(alice.engine.getSerializedSessionState('Bob')).toBe(encrypted);
+    // The relay stored the copy as a new envelope: three in all.
+    expect(room.relay.storedEnvelopeCount()).toBe(3);
+
+    // Bob's ratchet refuses the second copy: the text appears once, the copy
+    // is listed as a duplicate without any plaintext, and his session did not move.
+    expect(lines(bob, 'Alice')).toEqual(['< bonjour', '< sans réponse', '! DUPLICATE_MESSAGE']);
+    expect(
+      conversation(bob, 'Alice').messages.filter((message) => message.text === 'sans réponse'),
+    ).toHaveLength(1);
+    expect(bob.engine.getSerializedSessionState('Alice')).toBe(received);
+    expect(room.relay.queuedEnvelopes()).toEqual([]);
+  });
+
   it('keeps a message written offline pending and sends it once reconnected', async () => {
     const room = createRoom();
     const { alice, bob } = await openAliceAndBob(room);
@@ -609,6 +700,41 @@ describe('conversation', () => {
     await alice.engine.sendMessage('Bob', 'a'.repeat(MAX_MESSAGE_TEXT_BYTES));
     await settle(alice);
     expect(conversation(alice, 'Bob').messages.map((message) => message.status)).toEqual(['sent']);
+  });
+
+  it('asks for no key bundle and opens no session for a first message that is empty or too long', async () => {
+    const room = createRoom();
+    const { alice, bob } = await openAliceAndBob(room);
+    const bundleRequests = (): number =>
+      room.relay.receivedFrames.filter((frame) => frame.type === 'bundle.request').length;
+
+    await expect(alice.engine.sendMessage('Bob', '')).rejects.toMatchObject({
+      code: 'EMPTY_MESSAGE',
+    });
+    // The bound is in bytes of UTF-8: fewer characters than the limit, more bytes.
+    await expect(
+      alice.engine.sendMessage('Bob', 'é'.repeat(MAX_MESSAGE_TEXT_BYTES / 2 + 1)),
+    ).rejects.toMatchObject({ code: 'MESSAGE_TOO_LONG' });
+    await settle(alice, bob);
+
+    // Nothing was asked of the relay: Bob's one-time prekeys are all there.
+    expect(bundleRequests()).toBe(0);
+    expect(room.relay.oneTimePrekeyCount('Bob')).toBe(ONE_TIME_PREKEY_BATCH_SIZE);
+    expect(room.relay.storedEnvelopeCount()).toBe(0);
+    expect(conversation(alice, 'Bob')).toMatchObject({ hasSession: false, messages: [] });
+    expect(await dumpStore(alice.indexedDb, 'sessions')).toEqual([]);
+    expect(await dumpStore(alice.indexedDb, 'messages')).toEqual([]);
+
+    // The valid message that follows opens the session as a first message does.
+    await alice.engine.sendMessage('Bob', 'bonjour');
+    await settle(alice, bob);
+
+    expect(bundleRequests()).toBe(1);
+    expect(room.relay.oneTimePrekeyCount('Bob')).toBe(ONE_TIME_PREKEY_BATCH_SIZE - 1);
+    expect(conversation(alice, 'Bob').hasSession).toBe(true);
+    expect(await dumpStore(alice.indexedDb, 'sessions')).toHaveLength(1);
+    expect(lines(alice, 'Bob')).toEqual(['> bonjour']);
+    expect(lines(bob, 'Alice')).toEqual(['< bonjour']);
   });
 });
 

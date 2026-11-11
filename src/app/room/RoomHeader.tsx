@@ -20,10 +20,7 @@ import { useId } from 'react';
 import type { ReactNode, RefObject } from 'react';
 
 import { DisclosureMenu, Icon, Switch } from '../../components/ui/index.ts';
-import {
-  VerificationBadge,
-  type VerificationDisplay,
-} from '../../features/verification/VerificationBadge.tsx';
+import { VerificationBadge, type VerificationDisplay } from '../../features/verification/index.ts';
 import { DisclaimerStrip } from '../chrome/DisclaimerStrip.tsx';
 import { LanguageSwitch } from '../chrome/LanguageSwitch.tsx';
 import { Topbar } from '../chrome/Topbar.tsx';

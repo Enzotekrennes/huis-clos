@@ -1,6 +1,7 @@
 /**
- * Public API of the server view (data side): an observable store that shows
- * what the relay stores and relays, as told by the relay itself.
+ * Public API of the server view: an observable store that shows what the
+ * relay stores and relays, as told by the relay itself, and the panel that
+ * displays it.
  *
  * `ServerViewStore` takes a relay client, keeps the last snapshot of the
  * relay's tables up to date with the relay's events, and exposes a bounded
@@ -12,13 +13,21 @@
  * counted, so stopping one store would end the view of any other store on
  * the same client.
  *
- * No React and no component here; the panel that displays this state lives
- * beside it. The rest of the code base imports from this file only.
+ * `ServerViewPanel` is the React component that displays the state of a
+ * store; its texts come from the app dictionaries through
+ * `ServerViewStrings`. The store, the reducer and the types use no React.
+ *
+ * The app and the other features import from this file only. The specs of
+ * `worker/` are the exception: they import the store, the reducer and the
+ * types from their own files, because this file also loads the panel (React,
+ * JSX, a stylesheet), which the Workers runtime and its TypeScript project
+ * (no DOM, no JSX) cannot take.
  *
  * @packageDocumentation
  */
 export { SERVER_VIEW_JOURNAL_LIMIT, SERVER_VIEW_SNAPSHOT_TIMEOUT_MS } from './constants.ts';
 export { applyServerViewEvent, toServerViewSnapshot, type ServerViewReduction } from './reducer.ts';
+export { ServerViewPanel, type ServerViewStrings } from './ServerViewPanel.tsx';
 export { ServerViewStore, type ServerViewStoreOptions } from './store.ts';
 export type {
   ServerViewErrorReason,

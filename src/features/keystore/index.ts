@@ -9,7 +9,9 @@
  *
  * No React, no network and no protocol logic: the store validates shapes and
  * sizes, and treats session state and public traces as opaque. The rest of
- * the code base imports from this file only.
+ * the code base imports from this file only. The fixtures of `testing/` are
+ * left out on purpose: specs import them from their own files, so nothing
+ * test-only can end up in the bundle.
  *
  * @packageDocumentation
  */

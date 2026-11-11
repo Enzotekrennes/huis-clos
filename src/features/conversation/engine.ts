@@ -94,6 +94,7 @@ import {
   SIGNED_PREKEY_ID,
 } from './constants.ts';
 import { ConversationError } from './errors.ts';
+import { encodeMessageText } from './plaintext.ts';
 import {
   fromStoredMessage,
   fromStoredSession,
@@ -491,11 +492,20 @@ export class ConversationEngine {
   /**
    * Encrypts a message for a correspondent and queues it for the relay.
    *
-   * Without a session, the correspondent's key bundle is requested first
-   * (they may be offline), X3DH runs and the Double Ratchet is initialized.
+   * The correspondent, the clock and the text are checked first. Then,
+   * without a session, the correspondent's key bundle is requested (they may
+   * be offline), X3DH runs and the Double Ratchet is initialized.
+   *
    * The message is encrypted exactly once: it is stored as `pending` with the
-   * advanced session state, then sent; after a connection loss or a reload it
-   * is sent again with the same identifier, which the relay deduplicates.
+   * advanced session state, then sent. After a connection loss, a reload or
+   * an answer that did not come in time, the same envelope is sent again:
+   * same identifier, same ciphertext. The relay recognizes the identifier
+   * only while the first copy still waits in its queue, and then stores
+   * nothing more. Once the first copy was delivered and acknowledged the
+   * relay has deleted it and kept no trace of its identifier, so it stores
+   * the resend as a new envelope; the correspondent's Double Ratchet refuses
+   * that second copy, which their conversation lists as a rejected envelope
+   * (`DUPLICATE_MESSAGE`) next to the message already read.
    *
    * @param peer - Pseudo of the correspondent.
    * @param text - Text to send, 1 to `MAX_MESSAGE_TEXT_BYTES` bytes of UTF-8.
@@ -506,10 +516,18 @@ export class ConversationEngine {
    *   `INVALID_SENDING_TIME` when the clock of the device does not give a
    *   valid date; when a session must be opened: `RELAY_OFFLINE`,
    *   `UNKNOWN_PEER`, `BUNDLE_REQUEST_FAILED`, `INVALID_BUNDLE`;
-   *   `ENCRYPTION_FAILED`; `STORAGE_FAILED`. Nothing is stored or sent when
-   *   it throws.
+   *   `ENCRYPTION_FAILED`; `STORAGE_FAILED`. When it throws, nothing is
+   *   stored, no envelope is sent and no session is kept. `INVALID_PEER`,
+   *   `INVALID_SENDING_TIME`, `EMPTY_MESSAGE` and `MESSAGE_TOO_LONG` are
+   *   raised before anything is asked of the relay: no key bundle is
+   *   requested, so the correspondent loses no one-time prekey. A failure
+   *   that comes after the bundle was served (`INVALID_BUNDLE`,
+   *   `ENCRYPTION_FAILED`, `STORAGE_FAILED`) has already spent the one-time
+   *   prekey of that bundle on the relay.
    * @remarks Writes the session state and the plaintext to IndexedDB and
-   *   sends an envelope to the relay.
+   *   sends an envelope to the relay. Opening a session sends a
+   *   `bundle.request`, for which the relay deletes the one-time prekey it
+   *   serves.
    */
   sendMessage(peer: string, text: string): Promise<string> {
     return this.run(() => this.encryptAndQueue(peer, text));
@@ -1222,15 +1240,16 @@ export class ConversationEngine {
         'Cannot send the message: the correspondent must be another participant of the room, named by a valid pseudo.',
       );
     }
+    // The clock and the text are checked before anything is asked of the
+    // relay: opening a session for a message that cannot be stamped or
+    // encoded would waste a one-time prekey of the correspondent.
     if (this.readClock() === null) {
-      // Checked before anything is asked of the relay: opening a session for
-      // a message that cannot be stamped would waste a one-time prekey of the
-      // correspondent.
       throw new ConversationError(
         'INVALID_SENDING_TIME',
         'Cannot send the message: the clock of this device does not give a valid date. Check its date and time, then send again. Nothing was encrypted, stored or sent.',
       );
     }
+    encodeMessageText(text);
     const conversation = await this.loadConversation(database, peer);
     let keyAgreement: OperationTrace | null = null;
     let session = conversation.session;
@@ -1340,8 +1359,12 @@ export class ConversationEngine {
   /**
    * Hands a pending message to the relay client, unless the relay is
    * offline, the message is already on its way, or it is retained by the
-   * capricious network mode. The message keeps its identifier across
-   * attempts, so the relay stores it once.
+   * capricious network mode. The message keeps its identifier and its
+   * ciphertext across attempts. The relay stores it once as long as an
+   * earlier copy still waits in its queue; when that copy was already
+   * delivered and acknowledged the relay has forgotten it, stores this one as
+   * a new envelope, and the recipient's Double Ratchet rejects it as a
+   * duplicate.
    *
    * @param message - Sent message whose status is `pending`.
    * @remarks Sends an `envelope.send` frame; the outcome is written to the

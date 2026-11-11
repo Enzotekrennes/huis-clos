@@ -23,14 +23,14 @@ import type { UIEvent } from 'react';
 
 import { Card } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../../features/conversation/index.ts';
-import type { KeyTheftState } from '../../features/key-theft/index.ts';
-import { AttackerTraceDisclosure } from '../../features/key-theft/AttackerTraceDisclosure.tsx';
 import {
+  AttackerTraceDisclosure,
   RecoveryMark,
   TheftNote,
   TheftSeparator,
   TheftTag,
-} from '../../features/key-theft/TheftMarks.tsx';
+  type KeyTheftState,
+} from '../../features/key-theft/index.ts';
 import { useLanguage } from '../../features/i18n/index.ts';
 import {
   MessageTraceDisclosure,

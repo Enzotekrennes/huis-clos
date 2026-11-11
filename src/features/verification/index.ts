@@ -1,7 +1,7 @@
 /**
- * Public API of the identity verification (data side): an observable store
- * that shows, for each correspondent of the tab, the safety number to
- * compare and where the conversation stands.
+ * Public API of the identity verification: an observable store that shows,
+ * for each correspondent of the tab, the safety number to compare and where
+ * the conversation stands, and the components that display it.
  *
  * `VerificationStore` takes the conversation engine of the tab. Its state
  * lists every correspondent with its safety number (60 digits in 12 groups,
@@ -12,12 +12,25 @@
  * `markVerified` and `markUnverified` record the visitor's decision, which
  * the engine stores with the session.
  *
- * No React and no component here; the panel that displays this state lives
- * beside it. The rest of the code base imports from this file only.
+ * The React components are presentation only: `SafetyNumberPanel` shows the
+ * number, the status and the actions of one correspondent (`PanelNotice`
+ * names the notice it can carry), and `VerificationBadge` the compact status
+ * of a conversation, which `displayOf` derives from the store's status and
+ * the visitor's "they differ" report (`VerificationDisplay`). Their texts
+ * come from the app dictionaries through `VerificationStrings`. The store and
+ * the types use no React.
+ *
+ * The rest of the code base imports from this file only.
  *
  * @packageDocumentation
  */
+export {
+  SafetyNumberPanel,
+  type PanelNotice,
+  type VerificationStrings,
+} from './SafetyNumberPanel.tsx';
 export { VerificationStore } from './store.ts';
+export { VerificationBadge, displayOf, type VerificationDisplay } from './VerificationBadge.tsx';
 export type {
   CorrespondentVerification,
   IdentityKeyLookup,
