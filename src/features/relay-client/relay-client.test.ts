@@ -1,14 +1,19 @@
 /**
  * Tests of `RelayClient` against an in-memory relay and a manual clock:
  * authentication, validation of frames in both directions, requests and
- * their timeouts, send pacing, reconnection and shutdown. No network and no
+ * their timeouts, send pacing, reconnection, the server-view subscription
+ * and shutdown. No network and no
  * real timer is involved.
  */
 import { describe, expect, it, vi } from 'vitest';
 
 import { consumeRateLimit } from '../../../worker/rate-limit.ts';
 import { encodeBase64Url } from '../../shared/base64url.ts';
-import type { PrekeyBundle } from '../../shared/frames.ts';
+import type {
+  PrekeyBundle,
+  ServerViewEventFrame,
+  ServerViewSnapshotFrame,
+} from '../../shared/frames.ts';
 import {
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
@@ -1058,5 +1063,237 @@ describe('close', () => {
     relay.lastSocket().drop();
 
     expect(seen).toEqual(['connecting']);
+  });
+});
+
+describe('server view', () => {
+  const SNAPSHOT: ServerViewSnapshotFrame = {
+    type: 'serverview.snapshot',
+    seq: 0,
+    at: 30,
+    room: { createdAt: 5, lastActivityAt: 25 },
+    participants: [],
+    envelopes: [],
+    envelopeTotal: 0,
+    envelopesTruncated: false,
+  };
+  const EVENT: ServerViewEventFrame = {
+    type: 'serverview.event',
+    seq: 1,
+    at: 40,
+    event: { kind: 'connection.closed', pseudo: 'bob' },
+  };
+
+  it('sends the subscription when online and hands out snapshots and events', () => {
+    const { client, socket, errors } = setupOnline();
+    const snapshots: ServerViewSnapshotFrame[] = [];
+    const events: ServerViewEventFrame[] = [];
+    client.onServerViewSnapshot((snapshot) => snapshots.push(snapshot));
+    client.onServerViewEvent((event) => events.push(event));
+
+    expect(client.subscribeServerView()).toBe(true);
+    socket.receive(SNAPSHOT);
+    socket.receive(EVENT);
+
+    expect(socket.lastSent()).toEqual({ type: 'serverview.subscribe' });
+    expect(snapshots).toEqual([SNAPSHOT]);
+    expect(events).toEqual([EVENT]);
+    expect(errors).toEqual([]);
+  });
+
+  it('asks for a fresh snapshot each time it is called while subscribed', () => {
+    const { client, socket } = setupOnline();
+    const framesBefore = socket.sent.length;
+
+    client.subscribeServerView();
+    client.subscribeServerView();
+
+    expect(socket.sent.slice(framesBefore)).toEqual([
+      { type: 'serverview.subscribe' },
+      { type: 'serverview.subscribe' },
+    ]);
+  });
+
+  it('remembers a subscription asked before the connection is authenticated', () => {
+    const { client, relay } = setup();
+    client.connect();
+    const socket = relay.lastSocket();
+
+    expect(client.subscribeServerView()).toBe(false);
+    expect(socket.sent).toEqual([]);
+    authenticate(socket, false);
+
+    expect(socket.lastSent()).toEqual({ type: 'serverview.subscribe' });
+  });
+
+  it('subscribes again by itself after a reconnection', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    client.subscribeServerView();
+
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    authenticate(second, true);
+
+    expect(second).not.toBe(socket);
+    expect(second.sent.map((frame) => frame.type)).toEqual([
+      'hello',
+      'auth',
+      'serverview.subscribe',
+    ]);
+  });
+
+  it('stops the subscription, also across reconnections', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    client.subscribeServerView();
+
+    expect(client.unsubscribeServerView()).toBe(true);
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    authenticate(second, true);
+
+    expect(socket.lastSent()).toEqual({ type: 'serverview.unsubscribe' });
+    expect(second.sent.map((frame) => frame.type)).toEqual(['hello', 'auth']);
+  });
+
+  it('never subscribes without being asked: the handshake frames are unchanged', () => {
+    const { socket } = setupOnline();
+
+    expect(socket.sent.map((frame) => frame.type)).toEqual(['hello', 'register']);
+  });
+
+  it('counts server-view frames in the send budget like any other frame', () => {
+    const { client, clock, socket } = setupOnline();
+    const framesBefore = socket.sent.length;
+
+    for (let index = 0; index < 2 * RATE_LIMIT_MAX_FRAMES; index += 1) {
+      client.subscribeServerView();
+    }
+
+    expect(socket.sent).toHaveLength(RATE_LIMIT_MAX_FRAMES);
+    clock.advance(SEND_WINDOW_MS);
+    expect(socket.sent.length).toBeGreaterThan(RATE_LIMIT_MAX_FRAMES);
+    expect(socket.sent.length).toBeLessThanOrEqual(framesBefore + 2 * RATE_LIMIT_MAX_FRAMES);
+  });
+
+  it('tells when the subscription frame is written, at once while the budget allows', () => {
+    const { client, socket } = setupOnline();
+    const framesWhenTold: number[] = [];
+
+    const queued = client.subscribeServerView(() => framesWhenTold.push(socket.sent.length));
+
+    expect(queued).toBe(true);
+    expect(socket.lastSent()).toEqual({ type: 'serverview.subscribe' });
+    expect(framesWhenTold).toEqual([socket.sent.length]);
+  });
+
+  it('tells only once the frame leaves when it had to wait for the send budget', () => {
+    const { client, clock, socket } = setupOnline();
+    while (socket.sent.length < RATE_LIMIT_MAX_FRAMES) {
+      client.ackEnvelope(ENVELOPE_ID);
+    }
+    const toldAt: number[] = [];
+
+    expect(client.subscribeServerView(() => toldAt.push(clock.now()))).toBe(true);
+    clock.advance(SEND_WINDOW_MS - 1);
+    expect(toldAt).toEqual([]);
+    expect(socket.sent).toHaveLength(RATE_LIMIT_MAX_FRAMES);
+    clock.advance(1);
+
+    expect(socket.lastSent()).toEqual({ type: 'serverview.subscribe' });
+    expect(toldAt).toEqual([SEND_WINDOW_MS]);
+    clock.advance(10 * SEND_WINDOW_MS);
+    expect(toldAt).toHaveLength(1);
+  });
+
+  it('does not tell for a subscription asked while the client is not online', () => {
+    const { client, relay } = setup();
+    client.connect();
+    const socket = relay.lastSocket();
+    const told = vi.fn();
+
+    expect(client.subscribeServerView(told)).toBe(false);
+    authenticate(socket, false);
+
+    expect(socket.lastSent()).toEqual({ type: 'serverview.subscribe' });
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('does not tell when the connection drops before the frame is written', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    while (socket.sent.length < RATE_LIMIT_MAX_FRAMES) {
+      client.ackEnvelope(ENVELOPE_ID);
+    }
+    const told = vi.fn();
+    client.subscribeServerView(told);
+
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    authenticate(second, true);
+    clock.advance(10 * SEND_WINDOW_MS);
+
+    expect(told).not.toHaveBeenCalled();
+    expect(socket.sent).toHaveLength(RATE_LIMIT_MAX_FRAMES);
+    expect(second.sent.map((frame) => frame.type)).toEqual([
+      'hello',
+      'auth',
+      'serverview.subscribe',
+    ]);
+  });
+
+  it('writes the automatic subscription before listeners see the new connection online', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    client.subscribeServerView();
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    const writtenWhenOnline: string[][] = [];
+    client.onState((state) => {
+      if (state.status === 'online') {
+        writtenWhenOnline.push(second.sent.map((frame) => frame.type));
+      }
+    });
+
+    authenticate(second, true);
+
+    expect(writtenWhenOnline).toEqual([['hello', 'auth', 'serverview.subscribe']]);
+  });
+
+  it('reports a snapshot received before authentication as a protocol error', () => {
+    const { client, relay, errors } = setup();
+    const snapshots: ServerViewSnapshotFrame[] = [];
+    client.onServerViewSnapshot((snapshot) => snapshots.push(snapshot));
+    client.connect();
+    relay.lastSocket().open();
+
+    relay.lastSocket().receive(SNAPSHOT);
+
+    expect(snapshots).toEqual([]);
+    expect(errors.map((error) => error.code)).toEqual(['PROTOCOL_ERROR']);
+  });
+
+  it('drops a server-view frame that does not match the shared schema', () => {
+    const { client, socket, errors } = setupOnline();
+    const events: ServerViewEventFrame[] = [];
+    client.onServerViewEvent((event) => events.push(event));
+
+    socket.receive({ ...EVENT, event: { kind: 'table.dump' } });
+
+    expect(events).toEqual([]);
+    expect(errors.map((error) => error.code)).toEqual(['PROTOCOL_ERROR']);
+  });
+
+  it('removes the server-view listeners on close', () => {
+    const { client, socket } = setupOnline();
+    const snapshots: ServerViewSnapshotFrame[] = [];
+    client.onServerViewSnapshot((snapshot) => snapshots.push(snapshot));
+
+    client.close();
+    socket.receive(SNAPSHOT);
+
+    expect(snapshots).toEqual([]);
+    expect(client.subscribeServerView()).toBe(false);
   });
 });

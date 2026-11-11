@@ -3,8 +3,9 @@
  * relay so both sides enforce the same values.
  *
  * Exposes named constants only: room and frame limits, identifier formats,
- * byte lengths of the public values, and the WebSocket close codes the relay
- * uses. The frame schemas built on these constants live in `frames.ts`.
+ * byte lengths of the public values, the WebSocket close codes the relay
+ * uses, and the bounds of the server-view frames. The frame schemas built on
+ * these constants live in `frames.ts`.
  */
 
 /**
@@ -31,7 +32,20 @@ export const RATE_LIMIT_MAX_FRAMES = 20;
 
 /**
  * Length of the rate-limit window, in milliseconds. 20 frames per 10 s is far
- * above human typing speed and far below what would drain the daily quota.
+ * above human typing speed.
+ *
+ * What the limit bounds is the work one connection can ask of the relay: 20
+ * handled frames per window, each reading or writing a bounded number of
+ * rows. It does not put the free daily quota out of reach of deliberate
+ * abuse. For example, the costliest frame a connection can repeat,
+ * `serverview.subscribe`, reads up to 524 rows with the limits of this file
+ * (300 one-time prekey identifiers, 200 envelopes counted, 20 envelopes
+ * listed, 3 participants, the room row). A single connection kept at the
+ * limit therefore reads about 1 050 rows per second and reaches the 5 million
+ * rows read a day of the free plan in about 80 minutes; several connections
+ * or rooms get there sooner. A frame refused by the limit is still an
+ * incoming message, counted against the daily request quota (one request per
+ * 20 messages).
  */
 export const RATE_LIMIT_WINDOW_MS = 10_000;
 
@@ -99,3 +113,21 @@ export const CLOSE_CODE_SESSION_REPLACED = 4001;
 
 /** WebSocket close code sent to every connection when the room is purged. */
 export const CLOSE_CODE_ROOM_EXPIRED = 4002;
+
+/**
+ * Maximum number of pending envelopes listed by one `serverview.snapshot`
+ * frame: the most recent ones. With the payload preview below and three
+ * participants holding a full stock of one-time prekeys, the largest possible
+ * snapshot stays about 2 KiB under `MAX_FRAME_BYTES`. 20 is also what the
+ * server-view panel can show without a long scroll.
+ */
+export const SERVER_VIEW_MAX_ENVELOPES = 20;
+
+/**
+ * Maximum number of base64url characters of an envelope payload carried by
+ * the server-view frames (192 bytes of header and ciphertext). A payload may
+ * be as large as a whole frame, so the view shows its beginning and its real
+ * size; a short chat message fits entirely. A multiple of 4, so the preview
+ * is itself valid base64url.
+ */
+export const SERVER_VIEW_PAYLOAD_PREVIEW_CHARS = 256;

@@ -4,7 +4,8 @@
  * Opens the room WebSocket, answers the relay's challenge (`hello`, then
  * `register` or `auth`), validates every incoming frame, paces outgoing
  * frames under the relay's rate limit, matches answers to pending requests,
- * and reconnects with a capped exponential backoff.
+ * and reconnects with a capped exponential backoff. It also carries the
+ * server-view subscription, restored after each reconnection.
  *
  * It carries no protocol logic and no React: payloads are opaque, keys are
  * public and in wire form, and the only secret operation, signing the
@@ -20,6 +21,8 @@ import type {
   PrekeyBundle,
   RelayErrorCode,
   RelayFrame,
+  ServerViewEventFrame,
+  ServerViewSnapshotFrame,
 } from '../../shared/frames.ts';
 import { CLOSE_CODE_ROOM_EXPIRED, CLOSE_CODE_SESSION_REPLACED } from '../../shared/limits.ts';
 import { encodeChallengeMessage } from '../../shared/relay-auth.ts';
@@ -64,7 +67,13 @@ type HandshakeFrame = RelayFrameOf<'challenge' | 'hello.ack' | 'registered' | 'a
 
 /** Frames that only make sense on an authenticated connection. */
 type SessionFrame = RelayFrameOf<
-  'presence' | 'envelope.deliver' | 'bundle.response' | 'envelope.accepted' | 'prekeys.added'
+  | 'presence'
+  | 'envelope.deliver'
+  | 'bundle.response'
+  | 'envelope.accepted'
+  | 'prekeys.added'
+  | 'serverview.snapshot'
+  | 'serverview.event'
 >;
 
 /** A frame waiting for the send budget. */
@@ -99,6 +108,13 @@ export class RelayClient {
   private readonly presenceListeners = new Set<(participants: RelayParticipant[]) => void>();
   private readonly envelopeListeners = new Set<(envelope: DeliveredEnvelope) => void>();
   private readonly errorListeners = new Set<(error: RelayClientError) => void>();
+  private readonly serverViewSnapshotListeners = new Set<
+    (snapshot: ServerViewSnapshotFrame) => void
+  >();
+  private readonly serverViewEventListeners = new Set<(event: ServerViewEventFrame) => void>();
+
+  /** Whether the caller wants the server view; restored on each new connection. */
+  private serverViewWanted = false;
 
   /** Socket of the current attempt or connection. */
   private socket: RelaySocket | null = null;
@@ -193,6 +209,78 @@ export class RelayClient {
    */
   onError(listener: (error: RelayClientError) => void): () => void {
     return subscribe(this.errorListeners, listener);
+  }
+
+  /**
+   * Subscribes to the snapshots of the server view: what the relay's tables
+   * held when it answered `subscribeServerView`.
+   *
+   * @param listener - Called with each `serverview.snapshot` frame. Its `seq`
+   *   is the number of the last event the relay sent on the current
+   *   connection; it starts again from 0 on each new connection.
+   * @returns A function that removes the subscription.
+   */
+  onServerViewSnapshot(listener: (snapshot: ServerViewSnapshotFrame) => void): () => void {
+    return subscribe(this.serverViewSnapshotListeners, listener);
+  }
+
+  /**
+   * Subscribes to the live events of the server view: what the relay just
+   * did. Events only arrive after `subscribeServerView`.
+   *
+   * @param listener - Called with each `serverview.event` frame, in order.
+   *   A `seq` that is not the previous one plus 1 means an event was missed:
+   *   call `subscribeServerView` again to get a fresh snapshot.
+   * @returns A function that removes the subscription.
+   */
+  onServerViewEvent(listener: (event: ServerViewEventFrame) => void): () => void {
+    return subscribe(this.serverViewEventListeners, listener);
+  }
+
+  /**
+   * Asks the relay for the server view: one snapshot, then live events.
+   *
+   * The subscription is remembered: after each reconnection the client asks
+   * again by itself, so a fresh snapshot follows every new connection. That
+   * automatic request is written to the new socket before the `online` state
+   * is announced. Calling the method again while subscribed asks for a fresh
+   * snapshot.
+   *
+   * The subscription belongs to the connection, not to whoever asked for it,
+   * and callers are not counted. Give the server view a single owner per
+   * client (one `ServerViewStore`): with two, the first that calls
+   * `unsubscribeServerView` ends the view of the other as well.
+   *
+   * @param onSent - Called once, right after the `serverview.subscribe` frame
+   *   of this call is written to the socket. Like any frame it may first wait
+   *   for the send budget, up to `SEND_WINDOW_MS`: a caller that times the
+   *   relay's answer starts counting here, not at the call. Not called when
+   *   the method returns `false`, nor when the connection drops before the
+   *   frame is written.
+   * @returns `true` when the request was queued on the current connection;
+   *   `false` when the client is not `online`, in which case the request is
+   *   sent as soon as a connection is authenticated (never on a `closed`
+   *   client).
+   */
+  subscribeServerView(onSent?: () => void): boolean {
+    this.serverViewWanted = true;
+    return this.sendServerViewFrame('serverview.subscribe', onSent ?? null);
+  }
+
+  /**
+   * Stops the server view: the relay stops sending events, and the client no
+   * longer subscribes after a reconnection. The relay sends no answer.
+   *
+   * It ends the subscription of the connection whoever asked for it: see
+   * `subscribeServerView` for why the server view takes a single owner.
+   *
+   * @returns `true` when the request was queued on the current connection;
+   *   `false` when the client is not `online` (the relay holds no
+   *   subscription for a connection that is gone).
+   */
+  unsubscribeServerView(): boolean {
+    this.serverViewWanted = false;
+    return this.sendServerViewFrame('serverview.unsubscribe', null);
   }
 
   /**
@@ -330,6 +418,27 @@ export class RelayClient {
     this.presenceListeners.clear();
     this.envelopeListeners.clear();
     this.errorListeners.clear();
+    this.serverViewSnapshotListeners.clear();
+    this.serverViewEventListeners.clear();
+  }
+
+  /**
+   * Queues a server-view frame when the connection is authenticated.
+   *
+   * @param type - Frame to send; it has no other field.
+   * @param onSent - Called right after the frame is written to the socket;
+   *   never called when the frame is not queued or the connection drops first.
+   * @returns Whether the frame was queued (`false` when not `online`).
+   */
+  private sendServerViewFrame(
+    type: 'serverview.subscribe' | 'serverview.unsubscribe',
+    onSent: (() => void) | null,
+  ): boolean {
+    if (this.state.status !== 'online') {
+      return false;
+    }
+    this.enqueue(JSON.stringify({ type } satisfies ClientFrame), onSent);
+    return true;
   }
 
   /**
@@ -435,7 +544,8 @@ export class RelayClient {
    *
    * @param frame - Validated handshake frame.
    * @remarks `challenge` → sends `hello`; `hello.ack` → signs and sends
-   *   `register` or `auth`; `registered` / `authenticated` → `online`. A
+   *   `register` or `auth`; `registered` / `authenticated` → `online`, after
+   *   writing `serverview.subscribe` when the server view is wanted. A
    *   frame that does not fit the current step, or names another pseudo, is
    *   reported as `PROTOCOL_ERROR` and ignored.
    */
@@ -480,6 +590,16 @@ export class RelayClient {
         this.cancelHandshakeTimeout?.();
         this.cancelHandshakeTimeout = null;
         this.attempt = 0;
+        if (this.serverViewWanted) {
+          // The subscription belonged to the previous connection: ask again,
+          // which also brings a fresh snapshot. The frame is written at once,
+          // before listeners see `online`: the handshake used only two frames
+          // of this connection's send budget.
+          this.enqueue(
+            JSON.stringify({ type: 'serverview.subscribe' } satisfies ClientFrame),
+            null,
+          );
+        }
         this.setState({ status: 'online', step, oneTimePrekeyCount: frame.oneTimePrekeyCount });
       }
     }
@@ -584,6 +704,12 @@ export class RelayClient {
         return;
       case 'prekeys.added':
         this.pendingPrekeys[0]?.resolve(frame.oneTimePrekeyCount);
+        return;
+      case 'serverview.snapshot':
+        emit(this.serverViewSnapshotListeners, frame);
+        return;
+      case 'serverview.event':
+        emit(this.serverViewEventListeners, frame);
     }
   }
 

@@ -8,6 +8,10 @@
  * attachment, so it survives hibernation; an alarm purges the whole room
  * after 24 hours without activity.
  *
+ * It also feeds the server view: a subscribed, authenticated connection gets
+ * a snapshot read from the tables, then one event per action, built from the
+ * values the action wrote or deleted. Events are sent, never stored.
+ *
  * The relay holds no private key and never decodes an envelope payload. It
  * logs event names and error codes only: no payload, key, pseudo, room
  * identifier or network address.
@@ -26,6 +30,8 @@ import {
   type RegisterFrame,
   type RelayErrorCode,
   type RelayFrame,
+  type ServerViewEvent,
+  type ServerViewSnapshotFrame,
 } from '../src/shared/frames.ts';
 import {
   CHALLENGE_NONCE_BYTES,
@@ -38,9 +44,15 @@ import {
   MAX_PENDING_ENVELOPES_PER_ROOM,
   ROOM_ID_PATTERN,
   ROOM_INACTIVITY_TTL_MS,
+  SERVER_VIEW_MAX_ENVELOPES,
 } from '../src/shared/limits.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
 import { consumeRateLimit } from './rate-limit.ts';
+import {
+  type ServerViewParticipantRow,
+  toServerViewEnvelope,
+  toServerViewParticipant,
+} from './server-view.ts';
 
 /**
  * Minimum delay between two writes of the room's last activity, in
@@ -123,6 +135,11 @@ const connectionStateSchema = z.object({
   windowStartedAt: z.number(),
   /** Frames received in the rate-limit window. */
   frameCount: z.number(),
+  /**
+   * Sequence number of the last `serverview.event` sent on this connection;
+   * `null` while the connection is not subscribed to the server view.
+   */
+  serverViewSeq: z.number().nullable(),
 });
 
 /** State of one connection. */
@@ -336,6 +353,7 @@ export class RoomRelay extends DurableObject<Env> {
       pseudo: null,
       windowStartedAt: 0,
       frameCount: 0,
+      serverViewSeq: null,
     };
     server.serializeAttachment(connection);
     sendFrame(server, { type: 'challenge', nonce });
@@ -417,9 +435,10 @@ export class RoomRelay extends DurableObject<Env> {
    * If the alarm fires early (activity was recorded since it was set), it is
    * re-armed for the right instant instead.
    *
-   * @remarks On purge: tells every open connection `ROOM_EXPIRED`, closes it
-   *   with `CLOSE_CODE_ROOM_EXPIRED`, then deletes the whole database, which
-   *   also clears the alarm.
+   * @remarks On purge: tells the server-view subscribers `room.purged`, tells
+   *   every open connection `ROOM_EXPIRED`, closes it with
+   *   `CLOSE_CODE_ROOM_EXPIRED`, then deletes the whole database, which also
+   *   clears the alarm.
    */
   override async alarm(): Promise<void> {
     this.ensureSchema();
@@ -432,6 +451,7 @@ export class RoomRelay extends DurableObject<Env> {
       return;
     }
 
+    this.emitServerViewEvent({ kind: 'room.purged' }, now);
     for (const ws of this.ctx.getWebSockets()) {
       sendFrame(ws, {
         type: 'error',
@@ -460,7 +480,8 @@ export class RoomRelay extends DurableObject<Env> {
    *
    * @param now - Current time, Unix milliseconds.
    * @remarks Writes `room_meta` and the alarm, at most once per
-   *   `ACTIVITY_WRITE_INTERVAL_MS` for a given instance.
+   *   `ACTIVITY_WRITE_INTERVAL_MS` for a given instance, and reports the write
+   *   to the server-view subscribers.
    */
   private async recordActivity(now: number): Promise<void> {
     if (now - this.activityWrittenAt < ACTIVITY_WRITE_INTERVAL_MS) {
@@ -474,6 +495,7 @@ export class RoomRelay extends DurableObject<Env> {
     );
     await this.ctx.storage.setAlarm(now + ROOM_INACTIVITY_TTL_MS);
     this.activityWrittenAt = now;
+    this.emitServerViewEvent({ kind: 'room.activity', lastActivityAt: now }, now);
   }
 
   /**
@@ -502,7 +524,7 @@ export class RoomRelay extends DurableObject<Env> {
         this.handleRegister(ws, connection, frame, now);
         return;
       case 'auth':
-        this.handleAuth(ws, connection, frame);
+        this.handleAuth(ws, connection, frame, now);
         return;
       default:
         break;
@@ -515,22 +537,22 @@ export class RoomRelay extends DurableObject<Env> {
     }
     switch (frame.type) {
       case 'prekeys.add':
-        this.handlePrekeysAdd(ws, pseudo, frame.oneTimePrekeys);
+        this.handlePrekeysAdd(ws, pseudo, frame.oneTimePrekeys, now);
         return;
       case 'bundle.request':
-        this.handleBundleRequest(ws, frame.pseudo);
+        this.handleBundleRequest(ws, pseudo, frame.pseudo, now);
         return;
       case 'envelope.send':
         this.handleEnvelopeSend(ws, pseudo, frame, now);
         return;
       case 'envelope.ack':
-        // Deleting nothing is fine: a repeated or foreign acknowledgement is
-        // a no-op, and only the recipient can delete an envelope.
-        this.ctx.storage.sql.exec(
-          'DELETE FROM envelopes WHERE id = ? AND recipient = ?',
-          frame.id,
-          pseudo,
-        );
+        this.handleEnvelopeAck(pseudo, frame.id, now);
+        return;
+      case 'serverview.subscribe':
+        this.handleServerViewSubscribe(ws, now);
+        return;
+      case 'serverview.unsubscribe':
+        this.setServerViewSeq(ws, null);
         return;
     }
   }
@@ -550,7 +572,8 @@ export class RoomRelay extends DurableObject<Env> {
    * @remarks Answers `registered`, or an error: `ALREADY_AUTHENTICATED`,
    *   `INVALID_CHALLENGE_SIGNATURE`, `INVALID_PREKEY_SIGNATURE`,
    *   `PSEUDO_TAKEN` (bound to another key; nothing is replaced), `ROOM_FULL`.
-   *   Writes `participants` and `one_time_prekeys`.
+   *   Writes `participants` and `one_time_prekeys`, and reports the stored
+   *   row to the server-view subscribers.
    */
   private handleRegister(
     ws: WebSocket,
@@ -592,28 +615,44 @@ export class RoomRelay extends DurableObject<Env> {
     }
 
     const { sql } = this.ctx.storage;
-    this.ctx.storage.transactionSync(() => {
-      sql.exec(
-        `INSERT INTO participants
-           (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
-            registered_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (pseudo) DO UPDATE SET
-           signed_prekey_id = excluded.signed_prekey_id,
-           signed_prekey = excluded.signed_prekey,
-           signed_prekey_signature = excluded.signed_prekey_signature`,
-        frame.pseudo,
-        frame.identityKey,
-        frame.signedPrekey.id,
-        frame.signedPrekey.publicKey,
-        frame.signedPrekey.signature,
-        now,
-      );
+    const stored = this.ctx.storage.transactionSync(() => {
+      const row = sql
+        .exec<ServerViewParticipantRow>(
+          `INSERT INTO participants
+             (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
+              registered_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (pseudo) DO UPDATE SET
+             signed_prekey_id = excluded.signed_prekey_id,
+             signed_prekey = excluded.signed_prekey,
+             signed_prekey_signature = excluded.signed_prekey_signature
+           RETURNING pseudo, role, identity_key, signed_prekey_id, signed_prekey,
+             signed_prekey_signature, registered_at`,
+          frame.pseudo,
+          frame.identityKey,
+          frame.signedPrekey.id,
+          frame.signedPrekey.publicKey,
+          frame.signedPrekey.signature,
+          now,
+        )
+        .one();
       sql.exec('DELETE FROM one_time_prekeys WHERE pseudo = ?', frame.pseudo);
-      this.insertOneTimePrekeys(frame.pseudo, frame.oneTimePrekeys);
+      return {
+        row,
+        oneTimePrekeyIds: this.insertOneTimePrekeys(frame.pseudo, frame.oneTimePrekeys),
+      };
     });
+    // Built from the row the statement returned, not from the frame: a
+    // registration repeated with the same key keeps its first `registered_at`.
+    this.emitServerViewEvent(
+      {
+        kind: 'participant.registered',
+        participant: toServerViewParticipant(stored.row, stored.oneTimePrekeyIds),
+      },
+      now,
+    );
 
-    this.authenticate(ws, connection, frame.pseudo, 'registered');
+    this.authenticate(ws, connection, frame.pseudo, 'registered', now);
   }
 
   /**
@@ -622,10 +661,16 @@ export class RoomRelay extends DurableObject<Env> {
    * @param ws - Socket to authenticate.
    * @param connection - State of that socket.
    * @param frame - Validated `auth` frame.
+   * @param now - Current time, Unix milliseconds.
    * @remarks Answers `authenticated`, or an error: `ALREADY_AUTHENTICATED`,
    *   `UNKNOWN_PARTICIPANT`, `INVALID_CHALLENGE_SIGNATURE`.
    */
-  private handleAuth(ws: WebSocket, connection: ConnectionState, frame: AuthFrame): void {
+  private handleAuth(
+    ws: WebSocket,
+    connection: ConnectionState,
+    frame: AuthFrame,
+    now: number,
+  ): void {
     if (connection.pseudo !== null) {
       sendError(ws, 'ALREADY_AUTHENTICATED', 'This connection is already authenticated.');
       return;
@@ -646,7 +691,7 @@ export class RoomRelay extends DurableObject<Env> {
       sendError(ws, 'INVALID_CHALLENGE_SIGNATURE', 'The challenge signature does not verify.');
       return;
     }
-    this.authenticate(ws, connection, frame.pseudo, 'authenticated');
+    this.authenticate(ws, connection, frame.pseudo, 'authenticated', now);
   }
 
   /**
@@ -679,30 +724,38 @@ export class RoomRelay extends DurableObject<Env> {
    * @param connection - State of that socket; its `pseudo` is set.
    * @param pseudo - Authenticated pseudo.
    * @param confirmation - Type of the confirmation frame to send.
+   * @param now - Current time, Unix milliseconds.
    * @remarks Closes any older connection of the same pseudo with
    *   `SESSION_REPLACED`, sends the confirmation, delivers the pending
-   *   envelopes in arrival order, then broadcasts presence.
+   *   envelopes in arrival order, then broadcasts presence. Reports the
+   *   replaced and the new connection to the server-view subscribers.
    */
   private authenticate(
     ws: WebSocket,
     connection: ConnectionState,
     pseudo: string,
     confirmation: 'registered' | 'authenticated',
+    now: number,
   ): void {
     for (const other of this.ctx.getWebSockets()) {
       const state = readConnection(other);
       if (state?.pseudo !== pseudo) {
         continue;
       }
-      // Cleared first so the replaced socket no longer counts as this pseudo
-      // while it closes.
-      other.serializeAttachment({ ...state, pseudo: null } satisfies ConnectionState);
+      // Cleared first so the replaced socket no longer counts as this pseudo,
+      // nor as a server-view subscriber, while it closes.
+      other.serializeAttachment({
+        ...state,
+        pseudo: null,
+        serverViewSeq: null,
+      } satisfies ConnectionState);
       sendFrame(other, {
         type: 'error',
         code: 'SESSION_REPLACED',
         message: 'This pseudo authenticated on a newer connection.',
       });
       other.close(CLOSE_CODE_SESSION_REPLACED, 'Session replaced');
+      this.emitServerViewEvent({ kind: 'connection.closed', pseudo }, now);
     }
 
     connection.pseudo = pseudo;
@@ -712,6 +765,14 @@ export class RoomRelay extends DurableObject<Env> {
       pseudo,
       oneTimePrekeyCount: this.count('one_time_prekeys', pseudo),
     });
+    this.emitServerViewEvent(
+      {
+        kind: 'connection.opened',
+        pseudo,
+        step: confirmation === 'registered' ? 'register' : 'auth',
+      },
+      now,
+    );
 
     const pending = this.ctx.storage.sql
       .exec<EnvelopeRow>(
@@ -721,7 +782,7 @@ export class RoomRelay extends DurableObject<Env> {
       )
       .toArray();
     for (const envelope of pending) {
-      this.deliver(envelope);
+      this.deliver(envelope, now);
     }
     this.broadcastPresence();
   }
@@ -733,22 +794,32 @@ export class RoomRelay extends DurableObject<Env> {
    * @param pseudo - Authenticated sender.
    * @param oneTimePrekeys - Keys to add; an identifier already in stock is
    *   ignored.
+   * @param now - Current time, Unix milliseconds.
    * @remarks Answers `prekeys.added`, or `PREKEY_LIMIT` (nothing is stored)
    *   when the stock would exceed `MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT`.
+   *   Reports the identifiers actually stored to the server-view subscribers.
    */
-  private handlePrekeysAdd(ws: WebSocket, pseudo: string, oneTimePrekeys: OneTimePrekey[]): void {
+  private handlePrekeysAdd(
+    ws: WebSocket,
+    pseudo: string,
+    oneTimePrekeys: OneTimePrekey[],
+    now: number,
+  ): void {
     const stored = this.count('one_time_prekeys', pseudo);
     if (stored + oneTimePrekeys.length > MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT) {
       sendError(ws, 'PREKEY_LIMIT', 'Too many one-time prekeys in stock for this pseudo.');
       return;
     }
-    this.ctx.storage.transactionSync(() => {
-      this.insertOneTimePrekeys(pseudo, oneTimePrekeys);
-    });
+    const oneTimePrekeyIds = this.ctx.storage.transactionSync(() =>
+      this.insertOneTimePrekeys(pseudo, oneTimePrekeys),
+    );
     sendFrame(ws, {
       type: 'prekeys.added',
       oneTimePrekeyCount: this.count('one_time_prekeys', pseudo),
     });
+    if (oneTimePrekeyIds.length > 0) {
+      this.emitServerViewEvent({ kind: 'prekeys.added', pseudo, oneTimePrekeyIds }, now);
+    }
   }
 
   /**
@@ -756,11 +827,14 @@ export class RoomRelay extends DurableObject<Env> {
    * prekey, oldest first.
    *
    * @param ws - Requester's socket.
+   * @param requester - Authenticated pseudo asking for the bundle.
    * @param target - Pseudo whose bundle is requested.
+   * @param now - Current time, Unix milliseconds.
    * @remarks Answers `bundle.response`: `bundle: null` for an unknown pseudo,
-   *   `oneTimePrekey: null` when the stock is empty. Deletes the served key.
+   *   `oneTimePrekey: null` when the stock is empty. Deletes the served key
+   *   and reports the served bundle to the server-view subscribers.
    */
-  private handleBundleRequest(ws: WebSocket, target: string): void {
+  private handleBundleRequest(ws: WebSocket, requester: string, target: string, now: number): void {
     const participant = this.findParticipant(target);
     if (participant === undefined) {
       sendFrame(ws, { type: 'bundle.response', pseudo: target, bundle: null });
@@ -788,6 +862,10 @@ export class RoomRelay extends DurableObject<Env> {
           served === undefined ? null : { id: served.key_id, publicKey: served.public_key },
       },
     });
+    this.emitServerViewEvent(
+      { kind: 'bundle.served', requester, target, oneTimePrekeyId: served?.key_id ?? null },
+      now,
+    );
   }
 
   /**
@@ -800,7 +878,8 @@ export class RoomRelay extends DurableObject<Env> {
    * @remarks Answers `envelope.accepted`. A `clientId` this sender already
    *   has in the queue is answered with the existing identifier and
    *   `duplicate: true`, without storing or delivering again. Errors:
-   *   `UNKNOWN_PARTICIPANT`, `QUEUE_FULL`. Writes `envelopes`.
+   *   `UNKNOWN_PARTICIPANT`, `QUEUE_FULL`. Writes `envelopes` and reports the
+   *   stored row to the server-view subscribers.
    */
   private handleEnvelopeSend(
     ws: WebSocket,
@@ -860,7 +939,34 @@ export class RoomRelay extends DurableObject<Env> {
       clientId: frame.clientId,
       duplicate: false,
     });
-    this.deliver(envelope);
+    this.emitServerViewEvent(
+      { kind: 'envelope.stored', envelope: toServerViewEnvelope(envelope) },
+      now,
+    );
+    this.deliver(envelope, now);
+  }
+
+  /**
+   * Deletes an envelope its recipient acknowledged.
+   *
+   * Deleting nothing is fine: a repeated or foreign acknowledgement is a
+   * no-op, and only the recipient can delete an envelope.
+   *
+   * @param recipient - Authenticated pseudo sending the acknowledgement.
+   * @param id - Relay-assigned identifier of the envelope.
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Deletes from `envelopes`; when a row was deleted, reports it to
+   *   the server-view subscribers. Sends no answer.
+   */
+  private handleEnvelopeAck(recipient: string, id: string, now: number): void {
+    const deleted = this.ctx.storage.sql
+      .exec<{
+        id: string;
+      }>('DELETE FROM envelopes WHERE id = ? AND recipient = ? RETURNING id', id, recipient)
+      .toArray();
+    if (deleted.length > 0) {
+      this.emitServerViewEvent({ kind: 'envelope.acknowledged', id, recipient }, now);
+    }
   }
 
   /**
@@ -868,24 +974,159 @@ export class RoomRelay extends DurableObject<Env> {
    * stays in the queue until the recipient acknowledges it.
    *
    * @param envelope - Stored envelope.
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Reports the delivery to the server-view subscribers when the
+   *   envelope was written to at least one socket.
    */
-  private deliver(envelope: EnvelopeRow): void {
+  private deliver(envelope: EnvelopeRow, now: number): void {
+    let delivered = false;
     for (const ws of this.ctx.getWebSockets()) {
       if (readConnection(ws)?.pseudo !== envelope.recipient) {
         continue;
       }
-      sendFrame(ws, {
+      const sent = sendFrame(ws, {
         type: 'envelope.deliver',
         id: envelope.id,
         sender: envelope.sender,
         payload: envelope.payload,
         receivedAt: envelope.received_at,
       });
+      delivered ||= sent;
+    }
+    if (delivered) {
+      this.emitServerViewEvent(
+        { kind: 'envelope.delivered', id: envelope.id, recipient: envelope.recipient },
+        now,
+      );
     }
   }
 
   /**
-   * Broadcasts presence after an authenticated socket closed or failed.
+   * Subscribes a connection to the server view, or refreshes its snapshot
+   * when it is already subscribed.
+   *
+   * @param ws - Authenticated socket asking for the view.
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Answers `serverview.snapshot`, read from the tables at this
+   *   instant. Writes nothing to the database: the subscription lives in the
+   *   connection attachment.
+   */
+  private handleServerViewSubscribe(ws: WebSocket, now: number): void {
+    // Read from the attachment, not from the state the frame started with:
+    // an event sent while this frame was handled already advanced the count.
+    const seq = readConnection(ws)?.serverViewSeq ?? 0;
+    this.setServerViewSeq(ws, seq);
+    sendFrame(ws, this.readServerViewSnapshot(seq, now));
+  }
+
+  /**
+   * Stores the server-view position of a connection in its attachment.
+   *
+   * @param ws - Socket to update.
+   * @param serverViewSeq - Sequence number of the last event sent to it, or
+   *   `null` to end its subscription.
+   */
+  private setServerViewSeq(ws: WebSocket, serverViewSeq: number | null): void {
+    const state = readConnection(ws);
+    if (state !== null) {
+      ws.serializeAttachment({ ...state, serverViewSeq } satisfies ConnectionState);
+    }
+  }
+
+  /**
+   * Reads what the tables hold right now, for the server view.
+   *
+   * @param seq - Sequence number of the last event sent to the subscriber.
+   * @param now - Current time, Unix milliseconds.
+   * @returns The snapshot frame: the room row, every participant with the
+   *   identifiers of its unused one-time prekeys, and the
+   *   `SERVER_VIEW_MAX_ENVELOPES` most recent pending envelopes with their
+   *   real total. Bounded so that it never exceeds `MAX_FRAME_BYTES`.
+   * @throws {Error} When the room row is missing, which cannot happen on a
+   *   connection the relay accepted.
+   */
+  private readServerViewSnapshot(seq: number, now: number): ServerViewSnapshotFrame {
+    const { sql } = this.ctx.storage;
+    const room = sql
+      .exec<{
+        created_at: number;
+        last_activity_at: number;
+      }>('SELECT created_at, last_activity_at FROM room_meta WHERE id = 1')
+      .one();
+    const oneTimePrekeyIds = new Map<string, number[]>();
+    for (const { pseudo, key_id: keyId } of sql.exec<{ pseudo: string; key_id: number }>(
+      'SELECT pseudo, key_id FROM one_time_prekeys ORDER BY rowid',
+    )) {
+      oneTimePrekeyIds.set(pseudo, [...(oneTimePrekeyIds.get(pseudo) ?? []), keyId]);
+    }
+    const participants = sql
+      .exec<ServerViewParticipantRow>(
+        `SELECT pseudo, role, identity_key, signed_prekey_id, signed_prekey,
+           signed_prekey_signature, registered_at
+         FROM participants ORDER BY registered_at, pseudo`,
+      )
+      .toArray()
+      .map((row) => toServerViewParticipant(row, oneTimePrekeyIds.get(row.pseudo) ?? []));
+    const envelopes = sql
+      .exec<EnvelopeRow>(
+        `SELECT id, sender, recipient, payload, received_at FROM envelopes
+         ORDER BY seq DESC LIMIT ?`,
+        SERVER_VIEW_MAX_ENVELOPES,
+      )
+      .toArray()
+      .reverse()
+      .map(toServerViewEnvelope);
+    const envelopeTotal = this.count('envelopes');
+    return {
+      type: 'serverview.snapshot',
+      seq,
+      at: now,
+      room: { createdAt: room.created_at, lastActivityAt: room.last_activity_at },
+      participants,
+      envelopes,
+      envelopeTotal,
+      envelopesTruncated: envelopeTotal > envelopes.length,
+    };
+  }
+
+  /**
+   * Tells every server-view subscriber what the relay just did.
+   *
+   * A subscriber is an authenticated connection whose attachment holds a
+   * sequence number. Each one gets the event under its own next number, so a
+   * client detects a missed event, and the count survives hibernation.
+   *
+   * @param event - The action, described with the values it wrote, deleted
+   *   or forwarded.
+   * @param now - Relay clock of the action, Unix milliseconds.
+   * @param departedConnectionId - Connection to leave out: a closing socket
+   *   may still be listed by the runtime.
+   * @remarks Sends frames and updates attachments. Writes nothing to the
+   *   database: events are not stored.
+   */
+  private emitServerViewEvent(
+    event: ServerViewEvent,
+    now: number,
+    departedConnectionId?: string,
+  ): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = readConnection(ws);
+      if (
+        typeof state?.pseudo !== 'string' ||
+        state.serverViewSeq === null ||
+        state.connectionId === departedConnectionId
+      ) {
+        continue;
+      }
+      const seq = state.serverViewSeq + 1;
+      ws.serializeAttachment({ ...state, serverViewSeq: seq } satisfies ConnectionState);
+      sendFrame(ws, { type: 'serverview.event', seq, at: now, event });
+    }
+  }
+
+  /**
+   * Broadcasts presence after an authenticated socket closed or failed, and
+   * reports the closed connection to the server-view subscribers.
    *
    * @param ws - Socket that is gone.
    */
@@ -896,6 +1137,11 @@ export class RoomRelay extends DurableObject<Env> {
     if (!this.schemaReady || typeof connection?.pseudo !== 'string') {
       return;
     }
+    this.emitServerViewEvent(
+      { kind: 'connection.closed', pseudo: connection.pseudo },
+      Date.now(),
+      connection.connectionId,
+    );
     this.broadcastPresence(connection.connectionId);
   }
 
@@ -966,15 +1212,22 @@ export class RoomRelay extends DurableObject<Env> {
    *
    * @param pseudo - Owner of the keys.
    * @param oneTimePrekeys - Keys to insert.
+   * @returns The identifiers actually inserted, in insertion order.
    */
-  private insertOneTimePrekeys(pseudo: string, oneTimePrekeys: OneTimePrekey[]): void {
+  private insertOneTimePrekeys(pseudo: string, oneTimePrekeys: OneTimePrekey[]): number[] {
+    const inserted: number[] = [];
     for (const prekey of oneTimePrekeys) {
-      this.ctx.storage.sql.exec(
-        'INSERT OR IGNORE INTO one_time_prekeys (pseudo, key_id, public_key) VALUES (?, ?, ?)',
-        pseudo,
-        prekey.id,
-        prekey.publicKey,
-      );
+      const rows = this.ctx.storage.sql
+        .exec<{ key_id: number }>(
+          `INSERT OR IGNORE INTO one_time_prekeys (pseudo, key_id, public_key) VALUES (?, ?, ?)
+           RETURNING key_id`,
+          pseudo,
+          prekey.id,
+          prekey.publicKey,
+        )
+        .toArray();
+      inserted.push(...rows.map((row) => row.key_id));
     }
+    return inserted;
   }
 }

@@ -24,6 +24,8 @@ import {
   PSEUDO_PATTERN,
   PUBLIC_KEY_BYTES,
   ROOM_ID_PATTERN,
+  SERVER_VIEW_MAX_ENVELOPES,
+  SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
   SIGNATURE_BYTES,
 } from './limits.ts';
 
@@ -149,6 +151,20 @@ export const envelopeAckFrameSchema = z.strictObject({
   id: envelopeIdSchema,
 });
 
+/**
+ * Subscribes the connection to the server view: the relay answers with a
+ * `serverview.snapshot`, then sends a `serverview.event` for each thing it
+ * does. Sent again on a subscribed connection, it asks for a fresh snapshot.
+ */
+export const serverViewSubscribeFrameSchema = z.strictObject({
+  type: z.literal('serverview.subscribe'),
+});
+
+/** Stops the server-view events of the connection. The relay sends no answer. */
+export const serverViewUnsubscribeFrameSchema = z.strictObject({
+  type: z.literal('serverview.unsubscribe'),
+});
+
 /** Any frame a client may send to the relay. */
 export const clientFrameSchema = z.discriminatedUnion('type', [
   helloFrameSchema,
@@ -158,6 +174,8 @@ export const clientFrameSchema = z.discriminatedUnion('type', [
   bundleRequestFrameSchema,
   envelopeSendFrameSchema,
   envelopeAckFrameSchema,
+  serverViewSubscribeFrameSchema,
+  serverViewUnsubscribeFrameSchema,
 ]);
 
 // --- Relay to client -------------------------------------------------------
@@ -286,6 +304,173 @@ export const errorFrameSchema = z.object({
   clientId: clientEnvelopeIdSchema.optional(),
 });
 
+// --- Relay to client: server view -------------------------------------------
+
+/** Role of a participant in the room, as stored by the relay. */
+export const participantRoleSchema = z.enum(['member', 'intruder']);
+
+/**
+ * One row of the relay's `participants` table, with the identifiers of the
+ * one-time prekeys the relay still holds for that pseudo. Public values only.
+ */
+export const serverViewParticipantSchema = z.object({
+  pseudo: pseudoSchema,
+  role: participantRoleSchema,
+  /** Ed25519 identity public key the pseudo is bound to. */
+  identityKey: publicKeySchema,
+  signedPrekey: signedPrekeySchema,
+  /** Number of unused one-time prekeys; always the length of the list below. */
+  oneTimePrekeyCount: z.int().min(0),
+  /** Identifiers of the unused one-time prekeys, in the order they are served. */
+  oneTimePrekeyIds: z.array(prekeyIdSchema),
+  /** Relay clock when the pseudo was first registered, in Unix milliseconds. */
+  registeredAt: z.int().min(0),
+});
+
+/**
+ * One row of the relay's `envelopes` table: an envelope waiting for its
+ * recipient's acknowledgement.
+ */
+export const serverViewEnvelopeSchema = z.object({
+  id: envelopeIdSchema,
+  sender: pseudoSchema,
+  recipient: pseudoSchema,
+  /** Size of the opaque payload (header and ciphertext), in bytes. */
+  payloadBytes: z.int().min(0),
+  /** Relay clock when the envelope was stored, in Unix milliseconds. */
+  receivedAt: z.int().min(0),
+  /**
+   * Beginning of the opaque payload, base64url: at most
+   * `SERVER_VIEW_PAYLOAD_PREVIEW_CHARS` characters, the whole payload when it
+   * is shorter.
+   */
+  payloadPreview: z
+    .string()
+    .max(SERVER_VIEW_PAYLOAD_PREVIEW_CHARS)
+    .regex(/^[A-Za-z0-9_-]*$/),
+  /** `true` when the payload is longer than its preview. */
+  payloadTruncated: z.boolean(),
+});
+
+/**
+ * Answer to `serverview.subscribe`: what the relay's tables hold at that
+ * instant, read from its database.
+ */
+export const serverViewSnapshotFrameSchema = z.object({
+  type: z.literal('serverview.snapshot'),
+  /**
+   * Sequence number of the last `serverview.event` sent on this connection
+   * (0 when none was): the next event carries `seq + 1`.
+   */
+  seq: z.int().min(0),
+  /** Relay clock when the tables were read, in Unix milliseconds. */
+  at: z.int().min(0),
+  /** The relay's `room_meta` row. */
+  room: z.object({
+    /** Relay clock when the room was first used, in Unix milliseconds. */
+    createdAt: z.int().min(0),
+    /**
+     * Last activity the relay recorded, in Unix milliseconds; written at most
+     * once a minute. The room is purged `ROOM_INACTIVITY_TTL_MS` after it.
+     */
+    lastActivityAt: z.int().min(0),
+  }),
+  /** Every registered participant, oldest registration first. */
+  participants: z.array(serverViewParticipantSchema),
+  /**
+   * Pending envelopes, oldest first: all of them, or the
+   * `SERVER_VIEW_MAX_ENVELOPES` most recent when there are more.
+   */
+  envelopes: z.array(serverViewEnvelopeSchema).max(SERVER_VIEW_MAX_ENVELOPES),
+  /** Number of pending envelopes the relay really holds. */
+  envelopeTotal: z.int().min(0),
+  /** `true` when `envelopes` lists fewer envelopes than `envelopeTotal`. */
+  envelopesTruncated: z.boolean(),
+});
+
+/**
+ * What the relay just did, as told by a `serverview.event` frame. Each kind
+ * carries the values the relay wrote, deleted or forwarded, and nothing else.
+ */
+export const serverViewEventSchema = z.discriminatedUnion('kind', [
+  /** A pseudo was registered, or registered again with the same identity key. */
+  z.object({
+    kind: z.literal('participant.registered'),
+    /** The stored row and its fresh stock of one-time prekeys. */
+    participant: serverViewParticipantSchema,
+  }),
+  /** One-time prekeys were added to a participant's stock. */
+  z.object({
+    kind: z.literal('prekeys.added'),
+    pseudo: pseudoSchema,
+    /** Identifiers actually stored, in the order they will be served. */
+    oneTimePrekeyIds: z.array(prekeyIdSchema),
+  }),
+  /** A participant's public bundle was handed to another participant. */
+  z.object({
+    kind: z.literal('bundle.served'),
+    /** Who asked for the bundle. */
+    requester: pseudoSchema,
+    /** Whose bundle was served. */
+    target: pseudoSchema,
+    /** One-time prekey served and deleted, `null` when the stock was empty. */
+    oneTimePrekeyId: prekeyIdSchema.nullable(),
+  }),
+  /** An envelope was received from its sender and stored. */
+  z.object({
+    kind: z.literal('envelope.stored'),
+    envelope: serverViewEnvelopeSchema,
+  }),
+  /** A stored envelope was sent to its connected recipient; it stays stored. */
+  z.object({
+    kind: z.literal('envelope.delivered'),
+    id: envelopeIdSchema,
+    recipient: pseudoSchema,
+  }),
+  /** The recipient acknowledged an envelope and the relay deleted it. */
+  z.object({
+    kind: z.literal('envelope.acknowledged'),
+    id: envelopeIdSchema,
+    recipient: pseudoSchema,
+  }),
+  /** A connection proved it holds the identity key of a pseudo. */
+  z.object({
+    kind: z.literal('connection.opened'),
+    pseudo: pseudoSchema,
+    /** `register` for a first registration, `auth` for a reconnection. */
+    step: z.enum(['register', 'auth']),
+  }),
+  /** The authenticated connection of a pseudo closed or was replaced. */
+  z.object({
+    kind: z.literal('connection.closed'),
+    pseudo: pseudoSchema,
+  }),
+  /** The relay wrote the room's last activity, which pushes the purge back. */
+  z.object({
+    kind: z.literal('room.activity'),
+    /** New value of `room.lastActivityAt`, in Unix milliseconds. */
+    lastActivityAt: z.int().min(0),
+  }),
+  /** The room is being purged: every table is deleted, every socket closed. */
+  z.object({ kind: z.literal('room.purged') }),
+]);
+
+/**
+ * Live journal entry of the server view, sent to subscribed connections at
+ * the moment the relay acts. Events are not stored by the relay.
+ */
+export const serverViewEventFrameSchema = z.object({
+  type: z.literal('serverview.event'),
+  /**
+   * Position of the event on this connection, starting at 1 and increasing
+   * by exactly 1: any other step means an event was missed.
+   */
+  seq: z.int().min(1),
+  /** Relay clock when the action happened, in Unix milliseconds. */
+  at: z.int().min(0),
+  event: serverViewEventSchema,
+});
+
 /** Any frame the relay may send to a client. */
 export const relayFrameSchema = z.discriminatedUnion('type', [
   challengeFrameSchema,
@@ -298,6 +483,8 @@ export const relayFrameSchema = z.discriminatedUnion('type', [
   envelopeDeliverFrameSchema,
   envelopeAcceptedFrameSchema,
   errorFrameSchema,
+  serverViewSnapshotFrameSchema,
+  serverViewEventFrameSchema,
 ]);
 
 // --- Inferred types --------------------------------------------------------
@@ -320,3 +507,15 @@ export type SignedPrekey = z.infer<typeof signedPrekeySchema>;
 export type OneTimePrekey = z.infer<typeof oneTimePrekeySchema>;
 /** Public key bundle served by `bundle.response`. */
 export type PrekeyBundle = z.infer<typeof prekeyBundleSchema>;
+/** Role of a participant in the room. */
+export type ParticipantRole = z.infer<typeof participantRoleSchema>;
+/** Participant row of the server view. */
+export type ServerViewParticipant = z.infer<typeof serverViewParticipantSchema>;
+/** Pending envelope row of the server view. */
+export type ServerViewEnvelope = z.infer<typeof serverViewEnvelopeSchema>;
+/** `serverview.snapshot` frame. */
+export type ServerViewSnapshotFrame = z.infer<typeof serverViewSnapshotFrameSchema>;
+/** One relay action reported by the server view. */
+export type ServerViewEvent = z.infer<typeof serverViewEventSchema>;
+/** `serverview.event` frame. */
+export type ServerViewEventFrame = z.infer<typeof serverViewEventFrameSchema>;

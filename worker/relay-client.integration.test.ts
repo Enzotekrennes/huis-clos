@@ -4,6 +4,10 @@
  * request, envelope send, delivery, acknowledgement and re-authentication,
  * with real Ed25519 signatures the relay verifies.
  *
+ * A second test puts a `ServerViewStore` on each client: the view a store
+ * builds from one snapshot and the relay's events equals the next snapshot
+ * the relay sends, also after the connection was lost and restored.
+ *
  * The client's socket factory is replaced by one that upgrades through the
  * Worker's own `fetch` handler; everything else is the production client.
  */
@@ -12,6 +16,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { RECONNECT_BASE_DELAY_MS } from '../src/features/relay-client/constants.ts';
 import { RelayClient } from '../src/features/relay-client/relay-client.ts';
 import type {
   DeliveredEnvelope,
@@ -21,6 +26,8 @@ import type {
   RelaySocket,
   RelaySocketHandlers,
 } from '../src/features/relay-client/types.ts';
+import { ServerViewStore } from '../src/features/server-view/store.ts';
+import type { ServerViewState } from '../src/features/server-view/types.ts';
 import { encodeBase64Url } from '../src/shared/base64url.ts';
 import { ROOM_ID_BYTES } from '../src/shared/limits.ts';
 import type { RoomRelay } from './room-relay.ts';
@@ -195,6 +202,76 @@ function countStoredEnvelopes(roomId: string): Promise<number> {
   );
 }
 
+/**
+ * Delay after which a test stops waiting for a server-view store, in
+ * milliseconds: the client's first reconnection delay, which one wait sits
+ * through, plus the usual delay granted to the relay.
+ */
+const VIEW_TIMEOUT_MS = RECONNECT_BASE_DELAY_MS + WAIT_TIMEOUT_MS;
+
+/**
+ * Waits for a server-view store to reach a state.
+ *
+ * @param store - Store to watch.
+ * @param isReached - Tells whether a state is the awaited one.
+ * @returns The first state that satisfies `isReached`.
+ * @throws {Error} When no such state is reached within `VIEW_TIMEOUT_MS`.
+ */
+function waitForView(
+  store: ServerViewStore,
+  isReached: (state: ServerViewState) => boolean,
+): Promise<ServerViewState> {
+  return new Promise((resolve, reject) => {
+    if (isReached(store.getState())) {
+      resolve(store.getState());
+      return;
+    }
+    const timeout = setTimeout(() => {
+      unsubscribe();
+      reject(new Error(`The server view stayed "${store.getState().status}"`));
+    }, VIEW_TIMEOUT_MS);
+    const unsubscribe = store.subscribe(() => {
+      if (isReached(store.getState())) {
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(store.getState());
+      }
+    });
+  });
+}
+
+/**
+ * Lists the kinds of the events in a store's journal.
+ *
+ * @param state - State to inspect.
+ * @returns The kinds, oldest first.
+ */
+function journalKinds(state: ServerViewState): string[] {
+  return state.journal.map((entry) => entry.event.kind);
+}
+
+/**
+ * Closes, from the relay side, the connection of one pseudo.
+ *
+ * @param roomId - Room of the connection.
+ * @param pseudo - Authenticated pseudo whose socket is closed.
+ */
+async function dropConnectionOf(roomId: string, pseudo: string): Promise<void> {
+  await runInDurableObject(env.ROOM_RELAY.getByName(roomId), (_relay: RoomRelay, state) => {
+    for (const ws of state.getWebSockets()) {
+      const attachment: unknown = ws.deserializeAttachment();
+      if (
+        typeof attachment === 'object' &&
+        attachment !== null &&
+        'pseudo' in attachment &&
+        attachment.pseudo === pseudo
+      ) {
+        ws.close(1011, 'Dropped by the test');
+      }
+    }
+  });
+}
+
 describe('RelayClient against RoomRelay', () => {
   it('registers, sends, receives, acknowledges and re-authenticates', async () => {
     const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
@@ -265,5 +342,76 @@ describe('RelayClient against RoomRelay', () => {
       reason: { kind: 'rejected', code: 'INVALID_CHALLENGE_SIGNATURE', step: 'auth' },
     });
     expect(alice.client.getState().status).toBe('online');
+  });
+
+  it('feeds a server view that equals the relay tables through a conversation and a reconnection', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    const alice = createParticipant(roomId, 'alice');
+    const aliceView = new ServerViewStore(alice.client);
+    alice.client.connect();
+    aliceView.start();
+    const first = await waitForView(aliceView, (state) => state.status === 'ready');
+    expect(first.snapshot?.participants.map(({ pseudo }) => pseudo)).toEqual(['alice']);
+
+    // A conversation: Bob registers, Alice opens a session and writes, Bob
+    // acknowledges. Alice's store only sees the relay's events.
+    const bob = createParticipant(roomId, 'bob');
+    bob.client.connect();
+    await waitForStatus(bob.client, 'online');
+    await alice.client.requestBundle('bob');
+    const accepted = await alice.client.sendEnvelope('bob', 'b3BhcXVl', 'client-1');
+    const pending = await waitForView(aliceView, (state) =>
+      journalKinds(state).includes('envelope.delivered'),
+    );
+    expect(pending.snapshot).toMatchObject({
+      envelopes: [
+        { id: accepted.id, sender: 'alice', recipient: 'bob', payloadPreview: 'b3BhcXVl' },
+      ],
+      envelopeTotal: 1,
+    });
+    expect(bob.client.ackEnvelope(accepted.id)).toBe(true);
+    const acknowledged = await waitForView(aliceView, (state) =>
+      journalKinds(state).includes('envelope.acknowledged'),
+    );
+    expect(acknowledged.status).toBe('ready');
+    expect(journalKinds(acknowledged)).toEqual([
+      'participant.registered',
+      'connection.opened',
+      'bundle.served',
+      'envelope.stored',
+      'envelope.delivered',
+      'envelope.acknowledged',
+    ]);
+
+    // Bob asks the relay for its view now: Alice's reduction must equal it.
+    const bobView = new ServerViewStore(bob.client);
+    bobView.start();
+    const relayView = await waitForView(bobView, (state) => state.status === 'ready');
+    expect(acknowledged.snapshot).toEqual(relayView.snapshot);
+    expect(relayView.snapshot).toMatchObject({ envelopes: [], envelopeTotal: 0 });
+    expect(await countStoredEnvelopes(roomId)).toBe(0);
+
+    // The relay drops Alice. While she is away Bob writes to her.
+    await dropConnectionOf(roomId, 'alice');
+    await waitForView(aliceView, (state) => state.status === 'error');
+    expect(aliceView.getState()).toMatchObject({ status: 'error', reason: 'relay-unreachable' });
+    const queued = await bob.client.sendEnvelope('alice', 'b3BhcXVl', 'client-2');
+
+    // Alice's client reconnects and subscribes again by itself: her store
+    // gets a fresh snapshot, which Bob's store reached through events.
+    const restored = await waitForView(aliceView, (state) => state.status === 'ready');
+    expect(restored.snapshot?.envelopes.map(({ id }) => id)).toEqual([queued.id]);
+    const followed = await waitForView(
+      bobView,
+      (state) => journalKinds(state).at(-1) === 'envelope.delivered',
+    );
+    expect(journalKinds(followed)).toEqual([
+      'connection.closed',
+      'envelope.stored',
+      'connection.opened',
+      'envelope.delivered',
+    ]);
+    expect(followed.snapshot).toEqual(restored.snapshot);
+    expect(await countStoredEnvelopes(roomId)).toBe(1);
   });
 });

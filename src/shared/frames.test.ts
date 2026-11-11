@@ -12,8 +12,18 @@ import {
   type RelayFrame,
   relayFrameSchema,
   roomIdSchema,
+  type ServerViewEnvelope,
+  type ServerViewEvent,
+  type ServerViewParticipant,
+  type ServerViewSnapshotFrame,
 } from './frames.ts';
-import { MAX_FRAME_BYTES, MAX_ONE_TIME_PREKEYS_PER_FRAME, MAX_PREKEY_ID } from './limits.ts';
+import {
+  MAX_FRAME_BYTES,
+  MAX_ONE_TIME_PREKEYS_PER_FRAME,
+  MAX_PREKEY_ID,
+  SERVER_VIEW_MAX_ENVELOPES,
+  SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
+} from './limits.ts';
 
 const KEY = encodeBase64Url(new Uint8Array(32).fill(1));
 const SIGNATURE = encodeBase64Url(new Uint8Array(64).fill(2));
@@ -36,6 +46,53 @@ const CLIENT_FRAMES: ClientFrame[] = [
   { type: 'bundle.request', pseudo: 'bob' },
   { type: 'envelope.send', recipient: 'bob', payload: 'AAEC', clientId: 'msg-1' },
   { type: 'envelope.ack', id: ENVELOPE_ID },
+  { type: 'serverview.subscribe' },
+  { type: 'serverview.unsubscribe' },
+];
+
+const VIEW_PARTICIPANT: ServerViewParticipant = {
+  pseudo: 'alice',
+  role: 'member',
+  identityKey: KEY,
+  signedPrekey: { id: 1, publicKey: KEY, signature: SIGNATURE },
+  oneTimePrekeyCount: 2,
+  oneTimePrekeyIds: [1, 2],
+  registeredAt: 10,
+};
+
+const VIEW_ENVELOPE: ServerViewEnvelope = {
+  id: ENVELOPE_ID,
+  sender: 'alice',
+  recipient: 'bob',
+  payloadBytes: 3,
+  receivedAt: 20,
+  payloadPreview: 'AAEC',
+  payloadTruncated: false,
+};
+
+const VIEW_SNAPSHOT: ServerViewSnapshotFrame = {
+  type: 'serverview.snapshot',
+  seq: 0,
+  at: 30,
+  room: { createdAt: 5, lastActivityAt: 25 },
+  participants: [VIEW_PARTICIPANT],
+  envelopes: [VIEW_ENVELOPE],
+  envelopeTotal: 1,
+  envelopesTruncated: false,
+};
+
+const VIEW_EVENTS: ServerViewEvent[] = [
+  { kind: 'participant.registered', participant: VIEW_PARTICIPANT },
+  { kind: 'prekeys.added', pseudo: 'alice', oneTimePrekeyIds: [3] },
+  { kind: 'bundle.served', requester: 'bob', target: 'alice', oneTimePrekeyId: 1 },
+  { kind: 'bundle.served', requester: 'bob', target: 'alice', oneTimePrekeyId: null },
+  { kind: 'envelope.stored', envelope: VIEW_ENVELOPE },
+  { kind: 'envelope.delivered', id: ENVELOPE_ID, recipient: 'bob' },
+  { kind: 'envelope.acknowledged', id: ENVELOPE_ID, recipient: 'bob' },
+  { kind: 'connection.opened', pseudo: 'alice', step: 'register' },
+  { kind: 'connection.closed', pseudo: 'alice' },
+  { kind: 'room.activity', lastActivityAt: 40 },
+  { kind: 'room.purged' },
 ];
 
 const RELAY_FRAMES: RelayFrame[] = [
@@ -59,6 +116,13 @@ const RELAY_FRAMES: RelayFrame[] = [
   { type: 'envelope.accepted', id: ENVELOPE_ID, clientId: 'msg-1', duplicate: false },
   { type: 'error', code: 'ROOM_FULL', message: 'Full.' },
   { type: 'error', code: 'QUEUE_FULL', message: 'Full.', clientId: 'msg-1' },
+  VIEW_SNAPSHOT,
+  ...VIEW_EVENTS.map((event, index): RelayFrame => ({
+    type: 'serverview.event',
+    seq: index + 1,
+    at: 50,
+    event,
+  })),
 ];
 
 describe('clientFrameSchema', () => {
@@ -155,6 +219,12 @@ describe('clientFrameSchema', () => {
     expect(clientFrameSchema.safeParse({ ...send, clientId: 'a'.repeat(65) }).success).toBe(false);
     expect(clientFrameSchema.safeParse({ type: 'envelope.ack', id: '42' }).success).toBe(false);
   });
+
+  it('rejects a server-view subscription that carries anything else', () => {
+    const frame = { type: 'serverview.subscribe', pseudo: 'bob' };
+
+    expect(clientFrameSchema.safeParse(frame).success).toBe(false);
+  });
 });
 
 describe('relayFrameSchema', () => {
@@ -178,6 +248,46 @@ describe('relayFrameSchema', () => {
     const frame = { type: 'hello.ack', pseudo: 'alice', registered: true, role: 'member' };
 
     expect(relayFrameSchema.safeParse(frame).success).toBe(true);
+  });
+
+  it('bounds the envelopes of a server-view snapshot', () => {
+    const envelopes = Array.from({ length: SERVER_VIEW_MAX_ENVELOPES + 1 }, () => VIEW_ENVELOPE);
+
+    expect(relayFrameSchema.safeParse({ ...VIEW_SNAPSHOT, envelopes }).success).toBe(false);
+  });
+
+  it('bounds the payload preview of a server-view envelope', () => {
+    const atLimit = {
+      ...VIEW_ENVELOPE,
+      payloadPreview: 'A'.repeat(SERVER_VIEW_PAYLOAD_PREVIEW_CHARS),
+    };
+    const overLimit = { ...VIEW_ENVELOPE, payloadPreview: `${atLimit.payloadPreview}A` };
+
+    expect(relayFrameSchema.safeParse({ ...VIEW_SNAPSHOT, envelopes: [atLimit] }).success).toBe(
+      true,
+    );
+    expect(relayFrameSchema.safeParse({ ...VIEW_SNAPSHOT, envelopes: [overLimit] }).success).toBe(
+      false,
+    );
+  });
+
+  it('rejects a server-view event of an unknown kind, without a sequence number or at 0', () => {
+    const frame = { type: 'serverview.event', seq: 1, at: 50, event: { kind: 'room.purged' } };
+
+    expect(relayFrameSchema.safeParse(frame).success).toBe(true);
+    expect(relayFrameSchema.safeParse({ ...frame, event: { kind: 'table.dump' } }).success).toBe(
+      false,
+    );
+    expect(relayFrameSchema.safeParse({ ...frame, seq: undefined }).success).toBe(false);
+    expect(relayFrameSchema.safeParse({ ...frame, seq: 0 }).success).toBe(false);
+  });
+
+  it('rejects a server-view participant whose key is not a 32-byte public key', () => {
+    const participant = { ...VIEW_PARTICIPANT, identityKey: SIGNATURE };
+
+    expect(
+      relayFrameSchema.safeParse({ ...VIEW_SNAPSHOT, participants: [participant] }).success,
+    ).toBe(false);
   });
 });
 
