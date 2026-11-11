@@ -4,7 +4,9 @@
  *
  * Exposes `ConversationScreen` and its props. Reads the host snapshot (engine
  * state, correspondent shown, unseen messages, leave progress) and calls the
- * host's actions; it never touches the protocol. The work area is the grid
+ * host's actions; it never touches the protocol. Keeps one draft per
+ * correspondent, and pins the conversation as soon as the visitor writes in
+ * it, so an incoming message from someone else can never retarget the field. The work area is the grid
  * that will hold the server view (T14): beside the thread from 1024 px,
  * docked under it from 640 to 1023 px. Until that panel exists the thread
  * takes the whole area rather than showing an empty placeholder.
@@ -52,6 +54,8 @@ export function ConversationScreen({
 }: ConversationScreenProps) {
   const strings = useStrings().room;
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // One draft per correspondent: switching never carries text to someone else.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const menuToggleRef = useRef<HTMLButtonElement>(null);
 
   const { state, peer, leave: leaveState } = snapshot;
@@ -137,12 +141,29 @@ export function ConversationScreen({
           </h1>
           <ConnectionAnnouncer connection={state?.connection ?? null} />
           <MessageThread
-            key={peer?.pseudo ?? ''}
+            key={`thread/${peer?.pseudo ?? ''}`}
             roomId={identity.roomId}
             peer={peer}
             messages={messages}
           />
-          <Composer peer={peer?.pseudo ?? null} onSend={host.sendMessage} />
+          <Composer
+            key={`composer/${peer?.pseudo ?? ''}`}
+            peer={peer?.pseudo ?? null}
+            onSend={host.sendMessage}
+            text={peer === null ? '' : (drafts[peer.pseudo] ?? '')}
+            onTextChange={(update) => {
+              if (peer === null) {
+                return;
+              }
+              const pseudo = peer.pseudo;
+              const next = update(drafts[pseudo] ?? '');
+              // Writing pins the conversation: no incoming message may move it.
+              if (next.trim() !== '') {
+                host.pinPeer(pseudo);
+              }
+              setDrafts((current) => ({ ...current, [pseudo]: update(current[pseudo] ?? '') }));
+            }}
+          />
         </main>
       </div>
       <Dialog

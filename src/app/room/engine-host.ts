@@ -98,7 +98,12 @@ export class EngineHost {
   private engine: EngineHandle | null = null;
   private snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
-  /** Pseudo the visitor picked in this tab, or `null` to let the rules decide. */
+  /**
+   * Correspondent pinned in this tab, or `null` to let the rules decide.
+   * Pinned as soon as the visitor uses a conversation: picks it, writes in
+   * it or sends to it. From then on, a message from someone else never moves
+   * the thread or the recipient of the field; it is announced instead.
+   */
   private chosen: string | null = null;
   /** Live messages already counted, as `peer`, direction and identifier. */
   private readonly knownMessages = new Set<string>();
@@ -185,9 +190,13 @@ export class EngineHost {
    * @returns The message identifier once it is stored.
    * @throws {ConversationError} What `ConversationEngine.sendMessage` throws.
    * @throws {Error} When no engine is attached (the screen is unmounting).
+   * @remarks Pins the correspondent (see `pinPeer`).
    */
-  sendMessage = (peer: string, text: string): Promise<string> =>
-    this.requireEngine().sendMessage(peer, text);
+  sendMessage = (peer: string, text: string): Promise<string> => {
+    const engine = this.requireEngine();
+    this.pinPeer(peer);
+    return engine.sendMessage(peer, text);
+  };
 
   /**
    * Leaves the room: the engine erases keys, sessions and history.
@@ -208,16 +217,30 @@ export class EngineHost {
   };
 
   /**
-   * Shows the conversation with a correspondent, by the visitor's choice; it
-   * stays shown as long as that correspondent is in the room.
+   * Pins the conversation with a correspondent: the visitor picked it, writes
+   * in it or sent to it. It stays shown as long as that correspondent is in
+   * the room.
    *
    * @param pseudo - Pseudo of the correspondent.
    */
-  choosePeer = (pseudo: string): void => {
+  pinPeer = (pseudo: string): void => {
+    if (this.chosen === pseudo) {
+      return;
+    }
     this.chosen = pseudo;
     if (this.snapshot.state !== null) {
       this.receive(this.snapshot.state);
     }
+  };
+
+  /**
+   * Shows the conversation with a correspondent picked by the visitor
+   * (picker, "Show the conversation"), and pins it.
+   *
+   * @param pseudo - Pseudo of the correspondent.
+   */
+  choosePeer = (pseudo: string): void => {
+    this.pinPeer(pseudo);
   };
 
   /** Forgets the background error once the visitor has dismissed it. */

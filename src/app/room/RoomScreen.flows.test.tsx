@@ -119,6 +119,156 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('pinned correspondent', () => {
+  /**
+   * Puts Alice online with Bob and Carol, both online, Bob holding the
+   * latest live message so he is shown first.
+   *
+   * @param engine - Alice's engine.
+   */
+  function roomOfThree(engine: FakeEngine): void {
+    engine.publish({
+      connection: { status: 'online' },
+      participants: [
+        participant('Alice', true, true),
+        participant('Bob', true),
+        participant('Carol', true),
+      ],
+      conversations: {
+        Bob: conversationOf('Bob', [message({ id: 'b1', text: 'Salut Alice', trace: LIVE_TRACE })]),
+      },
+    });
+  }
+
+  /**
+   * Delivers a live message from Carol.
+   *
+   * @param engine - Alice's engine.
+   */
+  function carolWrites(engine: FakeEngine): void {
+    engine.publish({
+      conversations: {
+        ...engine.getState().conversations,
+        Carol: conversationOf('Carol', [
+          message({ id: 'c1', peer: 'Carol', text: 'Message de Carol', trace: LIVE_TRACE }),
+        ]),
+      },
+    });
+  }
+
+  it('keeps the thread and the recipient while text is being typed, and announces the other message', async () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    roomOfThree(engine);
+    const field = screen.getByRole('textbox', { name: 'Message pour Bob' });
+    fireEvent.change(field, { target: { value: 'Réponse pour Bob' } });
+
+    carolWrites(engine);
+
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob');
+    expect(screen.getByText('Nouveau message de Carol')).toBeInTheDocument();
+    expect(screen.queryByText('Message de Carol')).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message pour Bob' }), { key: 'Enter' });
+    await vi.waitFor(() => {
+      expect(engine.sent).toEqual([{ peer: 'Bob', text: 'Réponse pour Bob' }]);
+    });
+  });
+
+  it('stays on the correspondent after a message was sent, field empty', async () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    roomOfThree(engine);
+    const field = screen.getByRole('textbox', { name: 'Message pour Bob' });
+    fireEvent.change(field, { target: { value: 'Premier' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await vi.waitFor(() => {
+      expect(field).toHaveValue('');
+    });
+
+    carolWrites(engine);
+
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob');
+    expect(screen.getByText('Nouveau message de Carol')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message pour Bob' }), {
+      target: { value: 'Second' },
+    });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message pour Bob' }), { key: 'Enter' });
+    await vi.waitFor(() => {
+      expect(engine.sent).toEqual([
+        { peer: 'Bob', text: 'Premier' },
+        { peer: 'Bob', text: 'Second' },
+      ]);
+    });
+  });
+
+  it('before any interaction, follows the conversation that receives a message', () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    roomOfThree(engine);
+
+    carolWrites(engine);
+
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Carol');
+    expect(screen.getByText('Message de Carol')).toBeInTheDocument();
+    expect(screen.queryByText(/Nouveau message de/)).not.toBeInTheDocument();
+  });
+
+  it('keeps a draft per correspondent when the visitor switches', () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    roomOfThree(engine);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message pour Bob' }), {
+      target: { value: 'Brouillon pour Bob' },
+    });
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Correspondant' }), {
+      target: { value: 'Carol' },
+    });
+    expect(screen.getByRole('textbox', { name: 'Message pour Carol' })).toHaveValue('');
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Correspondant' }), {
+      target: { value: 'Bob' },
+    });
+    expect(screen.getByRole('textbox', { name: 'Message pour Bob' })).toHaveValue(
+      'Brouillon pour Bob',
+    );
+    expect(engine.sent).toEqual([]);
+  });
+
+  it('after writing to Bob, Bob2 coming back is announced and shown on demand', async () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    engine.publish({
+      connection: { status: 'online' },
+      participants: [participant('Alice', true, true), participant('Bob', true)],
+    });
+    const field = screen.getByRole('textbox', { name: 'Message pour Bob' });
+    fireEvent.change(field, { target: { value: 'Tu es là ?' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await vi.waitFor(() => {
+      expect(engine.sent).toHaveLength(1);
+    });
+
+    engine.publish({
+      participants: [
+        participant('Alice', true, true),
+        participant('Bob', false),
+        participant('Bob2', true),
+      ],
+      conversations: {
+        Bob2: conversationOf('Bob2', [
+          message({ id: 'n', peer: 'Bob2', text: 'C’est Bob2', trace: LIVE_TRACE }),
+        ]),
+      },
+    });
+
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob');
+    fireEvent.click(screen.getByRole('button', { name: 'Afficher la conversation' }));
+    expect(screen.getByText('C’est Bob2')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message pour Bob2' })).toBeInTheDocument();
+  });
+});
+
 describe('several correspondents', () => {
   it('shows the message of a correspondent who joined after an offline one', () => {
     const { engines } = renderAlice();

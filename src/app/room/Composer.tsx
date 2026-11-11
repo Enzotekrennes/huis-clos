@@ -3,10 +3,12 @@
  * `Shift + Enter` starts a new line, the size limit is announced and checked
  * before anything is encrypted.
  *
- * Exposes `Composer` and its props. Hands the text to `onSend` (the engine
- * encrypts and queues it) and shows the engine's refusal under the field,
- * keeping the text so nothing typed is lost. Without a correspondent the
- * field is disabled and says why.
+ * Exposes `Composer` and its props. The text is a draft owned by the caller,
+ * one per correspondent, so switching correspondent never carries a text to
+ * someone else. Hands the text to `onSend` (the engine encrypts and queues
+ * it) and shows the engine's refusal under the field, keeping the text so
+ * nothing typed is lost. Without a correspondent the field is disabled and
+ * says why.
  */
 import { useId, useState } from 'react';
 import type { SubmitEvent, KeyboardEvent } from 'react';
@@ -29,6 +31,15 @@ export interface ComposerProps {
    * @returns Resolves once the message is stored; rejects with the engine's error.
    */
   readonly onSend: (peer: string, text: string) => Promise<unknown>;
+  /** Text in the field: the draft kept for this correspondent by the caller. */
+  readonly text: string;
+  /**
+   * Changes the draft of this correspondent.
+   *
+   * @param update - Computes the new text from the current one, so a send that
+   *   completes later clears only what it sent, in the right draft.
+   */
+  readonly onTextChange: (update: (current: string) => string) => void;
 }
 
 /** Engine error codes the composer explains with their own sentence. */
@@ -59,10 +70,9 @@ function isExplained(code: string): code is ExplainedError {
  *
  * @returns The composer form.
  */
-export function Composer({ peer, onSend }: ComposerProps) {
+export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
   const strings = useStrings().room.composer;
   const number = new Intl.NumberFormat(useLanguage().language);
-  const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const fieldId = useId();
@@ -87,7 +97,7 @@ export function Composer({ peer, onSend }: ComposerProps) {
       await onSend(peer, message);
       // Only clear what was sent: text typed while the first message waited
       // for the correspondent's keys stays in the field.
-      setText((current) => (current.trim() === message ? '' : current));
+      onTextChange((current) => (current.trim() === message ? '' : current));
     } catch (cause) {
       const code = cause instanceof ConversationError ? cause.code : 'INTERNAL_ERROR';
       setSendError(isExplained(code) ? strings.errors[code] : strings.errors.generic);
@@ -136,7 +146,8 @@ export function Composer({ peer, onSend }: ComposerProps) {
           aria-describedby={`${hintId} ${errorId}`}
           aria-invalid={error !== null || undefined}
           onChange={(event) => {
-            setText(event.target.value);
+            const value = event.target.value;
+            onTextChange(() => value);
             setSendError(null);
           }}
           onKeyDown={handleKeyDown}
