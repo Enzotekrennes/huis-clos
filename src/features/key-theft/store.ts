@@ -36,6 +36,7 @@ import {
   decodePlaintext,
   type ConversationEngineState,
   type ConversationMessage,
+  type ConversationState,
 } from '../conversation/index.ts';
 import type {
   KeyTheftCounts,
@@ -87,6 +88,27 @@ function messageKey(message: Pick<ConversationMessage, 'id' | 'direction'>): str
 }
 
 /**
+ * Returns what the engine state shows of the conversation with a
+ * correspondent. A pseudo is chosen by a third party and may be the name of a
+ * property that every object inherits (`constructor`, `toString`,
+ * `__proto__`…): only an own entry of the record counts, whatever the record
+ * inherits and whether it has a prototype or not.
+ *
+ * @param engineState - Snapshot of the engine.
+ * @param peer - Pseudo of the correspondent.
+ * @returns The conversation, or `undefined` when the record has no entry
+ *   under that pseudo.
+ */
+function conversationWith(
+  engineState: ConversationEngineState,
+  peer: string,
+): ConversationState | undefined {
+  return Object.hasOwn(engineState.conversations, peer)
+    ? engineState.conversations[peer]
+    : undefined;
+}
+
+/**
  * Tells whether the engine runs a session with a correspondent: it is not
  * closed and its state shows a session for that conversation. A connection
  * being re-established counts as running. This is the one rule that says
@@ -100,7 +122,7 @@ function messageKey(message: Pick<ConversationMessage, 'id' | 'direction'>): str
 function runsSessionWith(engineState: ConversationEngineState, peer: string): boolean {
   return (
     engineState.connection.status !== 'closed' &&
-    engineState.conversations[peer]?.hasSession === true
+    conversationWith(engineState, peer)?.hasSession === true
   );
 }
 
@@ -315,7 +337,7 @@ export class KeyTheftStore {
       stolenAt: this.now(),
       stolenSessionState,
       attacker,
-      knownAtTheft: new Set((engineState.conversations[peer]?.messages ?? []).map(messageKey)),
+      knownAtTheft: new Set((conversationWith(engineState, peer)?.messages ?? []).map(messageKey)),
       evaluated: new Map(),
       unsubscribe: this.source.subscribe((next) => {
         this.follow(next);
@@ -385,7 +407,7 @@ export class KeyTheftStore {
    * @returns One entry per message, in conversation order.
    */
   private evaluate(theft: Theft, engineState: ConversationEngineState): KeyTheftMessage[] {
-    const conversation = engineState.conversations[theft.peer]?.messages ?? [];
+    const conversation = conversationWith(engineState, theft.peer)?.messages ?? [];
     return conversation.map((message) => this.entryOf(theft, message));
   }
 

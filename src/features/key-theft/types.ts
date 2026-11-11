@@ -20,7 +20,12 @@ import type { ConversationEngineState } from '../conversation/index.ts';
  * `ConversationEngine` satisfies it as is.
  */
 export interface KeyTheftSource {
-  /** Returns the current state snapshot of the tab. */
+  /**
+   * Returns the current state snapshot of the tab. The store takes a
+   * conversation from its `conversations` record only when the pseudo is an
+   * entry of the record itself, never a property the record inherits: a
+   * pseudo may be `constructor`, `toString` or `__proto__`.
+   */
   getState(): ConversationEngineState;
   /**
    * Subscribes to state changes.

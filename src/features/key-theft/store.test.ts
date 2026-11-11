@@ -31,10 +31,12 @@ import {
 import {
   createConversationEngine,
   encodePayload,
+  encodePlaintext,
   localOpeningWins,
   type ConversationEngine,
   type ConversationEngineState,
   type ConversationMessage,
+  type ConversationState,
   type EngineCloseReason,
   type EngineConnection,
 } from '../conversation/index.ts';
@@ -70,9 +72,25 @@ vi.setConfig({ testTimeout: SCENARIO_TIMEOUT_MS });
 /** Room of every test. */
 const ROOM_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
 
+/**
+ * Pseudos that the shared pattern accepts and that are also names of
+ * properties every plain object inherits. Indexing a plain record with one of
+ * them reads a function or the prototype instead of `undefined`, and
+ * assigning to `__proto__` adds no entry.
+ */
+const INHERITED_NAMES = [
+  'constructor',
+  'toString',
+  '__proto__',
+  'hasOwnProperty',
+  'valueOf',
+] as const;
+
 /** One tab under test: its engine and everything that outlives a reload. */
 interface Tab {
   readonly pseudo: string;
+  /** Pseudo of the one tab this tab talks to. */
+  readonly correspondent: string;
   readonly engine: ConversationEngine;
   /** IndexedDB of the tab's browser; reuse it to simulate a reload. */
   readonly indexedDb: IDBFactory;
@@ -88,10 +106,15 @@ interface Room {
    * Opens a tab, starts its engine and waits for it to be online.
    *
    * @param pseudo - Pseudo of the tab.
+   * @param correspondent - Pseudo of the tab it will talk to.
    * @param reuse - Tab whose browser storage is reused, to simulate a reload.
    * @returns The started tab.
    */
-  open(pseudo: string, reuse?: Pick<Tab, 'indexedDb' | 'tabStorage'>): Promise<Tab>;
+  open(
+    pseudo: string,
+    correspondent: string,
+    reuse?: Pick<Tab, 'indexedDb' | 'tabStorage'>,
+  ): Promise<Tab>;
 }
 
 /** Engines started by the current test, stopped after it. */
@@ -132,7 +155,7 @@ function createRoom(): Room {
   return {
     clock,
     relay,
-    open: async (pseudo, reuse) => {
+    open: async (pseudo, correspondent, reuse) => {
       const indexedDb = reuse?.indexedDb ?? new IDBFactory();
       const tabStorage = reuse?.tabStorage ?? new Map<string, string>();
       const engine = createConversationEngine({
@@ -148,7 +171,7 @@ function createRoom(): Room {
       await vi.waitFor(() => {
         expect(engine.getState().connection.status).toBe('online');
       });
-      return { pseudo, engine, indexedDb, tabStorage };
+      return { pseudo, correspondent, engine, indexedDb, tabStorage };
     },
   };
 }
@@ -168,10 +191,11 @@ async function settle(...tabs: Tab[]): Promise<void> {
   }
 }
 
-/** Alice, Bob, and the helpers of a test conversation. */
+/** Alice, her correspondent, and the helpers of a test conversation. */
 interface Conversation {
   readonly room: Room;
   readonly alice: Tab;
+  /** The tab Alice talks to: Bob, unless the test gave it another pseudo. */
   readonly bob: Tab;
   /**
    * Has a tab send a text to the other one, one second after the previous
@@ -185,24 +209,15 @@ interface Conversation {
 }
 
 /**
- * Names the correspondent of a tab: Alice and Bob only talk to each other.
+ * Opens Alice and her correspondent in a fresh room.
  *
- * @param tab - Alice's tab or Bob's.
- * @returns The pseudo of the other one.
- */
-function correspondentOf(tab: Tab): string {
-  return tab.pseudo === 'Alice' ? 'Bob' : 'Alice';
-}
-
-/**
- * Opens Alice and Bob in a fresh room.
- *
+ * @param peerPseudo - Pseudo of the correspondent.
  * @returns The tabs and a function that sends a message between them.
  */
-async function openConversation(): Promise<Conversation> {
+async function openConversation(peerPseudo = 'Bob'): Promise<Conversation> {
   const room = createRoom();
-  const alice = await room.open('Alice');
-  const bob = await room.open('Bob');
+  const alice = await room.open('Alice', peerPseudo);
+  const bob = await room.open(peerPseudo, 'Alice');
   await settle(alice, bob);
   return {
     room,
@@ -211,7 +226,7 @@ async function openConversation(): Promise<Conversation> {
     say: async (from, text) => {
       // Both tabs stay within the frame budget of the relay client.
       room.clock.advance(SECOND_MS);
-      const id = await from.engine.sendMessage(correspondentOf(from), text);
+      const id = await from.engine.sendMessage(from.correspondent, text);
       await settle(alice, bob);
       return id;
     },
@@ -296,13 +311,28 @@ function stolen(store: KeyTheftStore): Extract<KeyTheftState, { status: 'stolen'
 }
 
 /**
+ * Returns what the engine of a tab shows of the conversation with its
+ * correspondent. Only an own entry of the record counts: a pseudo may be the
+ * name of a property that every object inherits.
+ *
+ * @param tab - Tab to read.
+ * @returns The conversation, or `undefined` when the engine lists none.
+ */
+function conversationOf(tab: Tab): ConversationState | undefined {
+  const { conversations } = tab.engine.getState();
+  return Object.hasOwn(conversations, tab.correspondent)
+    ? conversations[tab.correspondent]
+    : undefined;
+}
+
+/**
  * Returns the messages of the victim's conversation with its correspondent.
  *
  * @param tab - Victim: Alice in most tests.
  * @returns The messages, in conversation order.
  */
 function messagesOf(tab: Tab): readonly ConversationMessage[] {
-  return tab.engine.getState().conversations[correspondentOf(tab)]?.messages ?? [];
+  return conversationOf(tab)?.messages ?? [];
 }
 
 /**
@@ -520,7 +550,7 @@ describe('stealing a session state', () => {
       }
     }
     // The real conversation was never disturbed: Bob received everything.
-    const onBobSide = bob.engine.getState().conversations.Alice?.messages ?? [];
+    const onBobSide = messagesOf(bob);
     expect(onBobSide.map((message) => message.status)).not.toContain('rejected');
     expect(onBobSide.map((message) => message.text).sort()).toEqual(
       messagesOf(alice)
@@ -925,7 +955,7 @@ describe('what the simulation leaves untouched', () => {
     expect(stolen(store).counts.readable).toBe(1);
 
     await alice.engine.stop();
-    const aliceAgain = await room.open('Alice', alice);
+    const aliceAgain = await room.open('Alice', 'Bob', alice);
     await settle(aliceAgain, bob);
     const storeAgain = theftStoreOf(room, aliceAgain);
 
@@ -1064,9 +1094,8 @@ describe('the end of the simulation with the engine', () => {
 
     // The victim's engine is open and still has a session with its
     // correspondent, but another one: the session that was copied is gone.
-    const engineState = victim.engine.getState();
-    expect(engineState.connection.status).toBe('online');
-    expect(engineState.conversations[peer.pseudo]).toMatchObject({
+    expect(victim.engine.getState().connection.status).toBe('online');
+    expect(conversationOf(victim)).toMatchObject({
       hasSession: true,
       sessionRole: 'responder',
     });
@@ -1137,7 +1166,7 @@ describe('whether a theft can be simulated', () => {
     await alice.engine.stop();
 
     // The stopped engine kept its data: this field alone would say yes.
-    expect(alice.engine.getState().conversations.Bob?.hasSession).toBe(true);
+    expect(conversationOf(alice)?.hasSession).toBe(true);
     expect(store.canSteal('Bob')).toBe(false);
     expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
   });
@@ -1240,12 +1269,13 @@ function handMadeSession(): HandMadeSession {
  *
  * @param id - Identifier of the entry.
  * @param payload - Payload kept with the entry.
+ * @param peer - Pseudo of the correspondent.
  * @returns The entry.
  */
-function listedEntry(id: string, payload: string): ConversationMessage {
+function listedEntry(id: string, payload: string, peer = 'Bob'): ConversationMessage {
   return {
     id,
-    peer: 'Bob',
+    peer,
     direction: 'sent',
     status: 'sent',
     text: null,
@@ -1256,18 +1286,50 @@ function listedEntry(id: string, payload: string): ConversationMessage {
   };
 }
 
+/**
+ * Has the victim of a hand-made session write a message: encrypts it in the
+ * session, as the engine does for a sent message.
+ *
+ * @param session - Session before the message.
+ * @param id - Identifier of the entry.
+ * @param text - Text of the message.
+ * @param peer - Pseudo of the correspondent.
+ * @returns The entry a source lists for it, and the session after it.
+ */
+function handWritten(
+  session: HandMadeSession,
+  id: string,
+  text: string,
+  peer = 'Bob',
+): { readonly entry: ConversationMessage; readonly session: HandMadeSession } {
+  const { state, message } = encrypt(
+    session.state,
+    encodePlaintext({ sentAt: SECOND_MS, text }),
+    session.associatedData,
+  );
+  return {
+    entry: { ...listedEntry(id, encodePayload({ kind: 'normal', message }), peer), text },
+    session: { ...session, state },
+  };
+}
+
+/** What a hand-made source shows of one conversation. */
+interface HandMadeConversation {
+  /** Whether a session is held with the correspondent. */
+  readonly hasSession: boolean;
+  /** Entries of the conversation. */
+  readonly messages: readonly ConversationMessage[];
+}
+
 /** What a hand-made source shows of the tab at one instant. */
 interface HandMadeSnapshot {
   /** Connection status; online when omitted. */
   readonly connection?: EngineConnection;
   /**
-   * Conversation with Bob: whether a session is held, and its entries;
-   * `null` when the tab knows no conversation with Bob.
+   * Conversation with the correspondent; `null` when the tab knows no
+   * conversation with it.
    */
-  readonly conversation: {
-    readonly hasSession: boolean;
-    readonly messages: readonly ConversationMessage[];
-  } | null;
+  readonly conversation: HandMadeConversation | null;
 }
 
 /** A source made by hand, with the means to change what it shows. */
@@ -1284,52 +1346,64 @@ interface HandMadeSource {
 }
 
 /**
+ * Builds the state of one conversation as an engine publishes it.
+ *
+ * @param peer - Pseudo of the correspondent.
+ * @param conversation - Whether a session is held, and the entries.
+ * @returns The conversation state.
+ */
+function handMadeConversation(peer: string, conversation: HandMadeConversation): ConversationState {
+  return {
+    peer,
+    hasSession: conversation.hasSession,
+    sessionRole: conversation.hasSession ? 'initiator' : null,
+    peerIdentityKey: null,
+    verification: conversation.hasSession ? 'unverified' : null,
+    identityKeyChanged: false,
+    messages: conversation.messages,
+  };
+}
+
+/**
  * Builds the engine state a hand-made source shows.
  *
  * @param snapshot - Connection and conversation to show.
- * @returns The state, as Alice's engine would publish it.
+ * @param peer - Pseudo of the correspondent.
+ * @returns The state, as Alice's engine would publish it. The conversation is
+ *   an own entry of the record whatever the pseudo, `__proto__` included.
  */
-function handMadeState(snapshot: HandMadeSnapshot): ConversationEngineState {
+function handMadeState(snapshot: HandMadeSnapshot, peer = 'Bob'): ConversationEngineState {
   const { conversation } = snapshot;
   return {
     identity: { roomId: ROOM_ID, pseudo: 'Alice' },
     connection: snapshot.connection ?? { status: 'online' },
     localIdentityKey: null,
     participants: [],
-    conversations:
-      conversation === null
-        ? {}
-        : {
-            Bob: {
-              peer: 'Bob',
-              hasSession: conversation.hasSession,
-              sessionRole: conversation.hasSession ? 'initiator' : null,
-              peerIdentityKey: null,
-              verification: conversation.hasSession ? 'unverified' : null,
-              identityKeyChanged: false,
-              messages: conversation.messages,
-            },
-          },
+    conversations: Object.fromEntries(
+      conversation === null ? [] : [[peer, handMadeConversation(peer, conversation)]],
+    ),
     capriciousNetwork: { enabled: false, held: [] },
   };
 }
 
 /**
- * Builds a source that shows a conversation with Bob on a hand-made session,
- * for situations the conversation engine does not produce on its own. Like a
+ * Builds a source that shows one conversation on a hand-made session, for
+ * situations the conversation engine does not produce on its own. Like a
  * closed engine, it goes on handing out the session whatever it shows.
  *
- * @param session - Session the source hands out for Bob.
+ * @param session - Session the source hands out for the correspondent.
  * @param messages - Entries of the conversation shown at first, online and
  *   with a session.
+ * @param peer - Pseudo of the correspondent.
  * @returns The source and its controls.
  */
 function handMadeSource(
   session: HandMadeSession,
   messages: readonly ConversationMessage[],
+  peer = 'Bob',
 ): HandMadeSource {
   const listeners = new Set<(state: ConversationEngineState) => void>();
-  let engineState = handMadeState({ conversation: { hasSession: true, messages } });
+  let engineState = handMadeState({ conversation: { hasSession: true, messages } }, peer);
   return {
     source: {
       getState: () => engineState,
@@ -1343,7 +1417,7 @@ function handMadeSource(
       getSessionAssociatedData: () => session.associatedData,
     },
     show: (snapshot) => {
-      engineState = handMadeState(snapshot);
+      engineState = handMadeState(snapshot, peer);
       for (const listener of [...listeners]) {
         listener(engineState);
       }
@@ -1495,5 +1569,162 @@ describe('on a source made by hand', () => {
     expect(store.canSteal('Bob')).toBe(false);
     expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
     expect(handMade.activeSubscriptions()).toBe(0);
+  });
+});
+
+describe('pseudos and identifiers named like inherited properties', () => {
+  it('says no without a session, and does not throw', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    const store = theftStoreOf(room, alice);
+    const expectNoTheft = (pseudo: string): void => {
+      expect(store.canSteal(pseudo)).toBe(false);
+      expect(store.steal(pseudo)).toEqual({ ok: false, reason: 'NO_SESSION' });
+    };
+
+    // While the engine lists no conversation at all.
+    INHERITED_NAMES.forEach(expectNoTheft);
+
+    // Next to a real session with Bob.
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    INHERITED_NAMES.forEach(expectNoTheft);
+
+    // With a participant of that name in the room, to whom nothing was written.
+    const third = await room.open('toString', 'Alice');
+    await settle(alice, bob, third);
+    expect(alice.engine.getState().participants.map((participant) => participant.pseudo)).toContain(
+      'toString',
+    );
+    INHERITED_NAMES.forEach(expectNoTheft);
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(store.canSteal('Bob')).toBe(true);
+  });
+
+  it.each(['Bob', 'constructor', 'toString', '__proto__'])(
+    'steals and evaluates a real session with a participant named %s',
+    async (peerPseudo) => {
+      const conversation = await openConversation(peerPseudo);
+      const { room, alice, bob: peer, say } = conversation;
+      await say(alice, 'bonjour');
+      await say(peer, 'salut');
+      const store = theftStoreOf(room, alice);
+
+      // The engine lists the conversation as an entry of its record whatever
+      // the pseudo: the store reads nothing else.
+      expect(Object.hasOwn(alice.engine.getState().conversations, peerPseudo)).toBe(true);
+      expect(store.canSteal(peerPseudo)).toBe(true);
+      expect(store.steal(peerPseudo)).toEqual({ ok: true });
+      await say(alice, 'lisible');
+      await say(peer, 'lisible aussi');
+      await say(alice, 'hors de portée');
+
+      // The same verdicts whatever the pseudo of the correspondent.
+      expect(stolen(store).peer).toBe(peerPseudo);
+      expect(verdicts(alice, store)).toEqual([
+        '> bonjour: CHAIN_CLOSED_BEFORE_THEFT',
+        '< salut: MESSAGE_KEY_ERASED',
+        '> lisible: read "lisible"',
+        '< lisible aussi: read "lisible aussi"',
+        '> hors de portée: RATCHET_KEY_AFTER_THEFT',
+      ]);
+      expect(stolen(store).counts).toMatchObject({
+        total: 5,
+        readable: 2,
+        unreadable: 3,
+        notEvaluated: 0,
+      });
+
+      await alice.engine.stop();
+      expect(store.getState()).toEqual({ status: 'idle' });
+      expect(store.canSteal(peerPseudo)).toBe(false);
+    },
+  );
+
+  it.each(INHERITED_NAMES)(
+    'steals and evaluates a session the source lists under the pseudo %s',
+    (peer) => {
+      // The victim wrote once before the theft; its state has moved on since.
+      const past = handWritten(handMadeSession(), 'past', 'avant le vol', peer);
+      const handMade = handMadeSource(past.session, [past.entry], peer);
+      const store = new KeyTheftStore(handMade.source);
+
+      expect(store.canSteal(peer)).toBe(true);
+      expect(store.steal(peer)).toEqual({ ok: true });
+      expect(stolen(store).peer).toBe(peer);
+      const next = handWritten(past.session, 'next', 'après le vol', peer);
+      handMade.show({ conversation: { hasSession: true, messages: [past.entry, next.entry] } });
+
+      expect(
+        stolen(store).messages.map((entry) => [entry.id, entry.period, verdictLine(entry)]),
+      ).toEqual([
+        ['past', 'before-theft', 'MESSAGE_KEY_ERASED'],
+        ['next', 'after-theft', 'read "après le vol"'],
+      ]);
+      expect(stolen(store).counts).toMatchObject({
+        total: 2,
+        readable: 1,
+        unreadable: 1,
+        notEvaluated: 0,
+      });
+
+      handMade.show({ conversation: null });
+      expect(store.getState()).toEqual({ status: 'idle' });
+      expect(store.canSteal(peer)).toBe(false);
+    },
+  );
+
+  it('does not take what the record inherits for a conversation', () => {
+    // A plain record after the conversation with `__proto__` was assigned to
+    // it: no entry is added, the conversation becomes the prototype of the
+    // record, and each of its fields shows through as if it were a pseudo.
+    const peer = '__proto__';
+    const record: Record<string, ConversationState> = {};
+    record[peer] = handMadeConversation(peer, { hasSession: true, messages: [] });
+    expect(Object.keys(record)).toEqual([]);
+    const handMade = handMadeSource(handMadeSession(), [], peer);
+    const store = new KeyTheftStore({
+      ...handMade.source,
+      getState: () => ({ ...handMadeState({ conversation: null }, peer), conversations: record }),
+    });
+
+    for (const pseudo of [peer, 'peer', 'hasSession', 'messages', ...INHERITED_NAMES]) {
+      expect(store.canSteal(pseudo)).toBe(false);
+      expect(store.steal(pseudo)).toEqual({ ok: false, reason: 'NO_SESSION' });
+    }
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+  });
+
+  it('keeps apart the messages whose identifiers are inherited names', () => {
+    const atTheft = handMadeSession();
+    let session = atTheft;
+    const entries = INHERITED_NAMES.map((id) => {
+      const written = handWritten(session, id, `message ${id}`);
+      session = written.session;
+      return written.entry;
+    });
+    const handMade = handMadeSource(atTheft, []);
+    const store = new KeyTheftStore(handMade.source);
+    store.steal('Bob');
+    handMade.show({ conversation: { hasSession: true, messages: entries } });
+
+    // Each message has its own entry, under its own identifier.
+    expect(
+      stolen(store).messages.map((entry) => [entry.id, entry.period, verdictLine(entry)]),
+    ).toEqual(INHERITED_NAMES.map((id) => [id, 'after-theft', `read "message ${id}"`]));
+
+    // Shown again, each message finds the entry it already has: nothing is
+    // tried a second time and no new state is published.
+    const published = store.getState();
+    handMade.show({ conversation: { hasSession: true, messages: [...entries] } });
+    expect(store.getState()).toBe(published);
+
+    // And each is recognized as already there when the state is stolen again.
+    store.steal('Bob');
+    expect(stolen(store).messages.map((entry) => [entry.id, entry.period])).toEqual(
+      INHERITED_NAMES.map((id) => [id, 'before-theft']),
+    );
   });
 });

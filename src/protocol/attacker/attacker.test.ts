@@ -53,6 +53,13 @@ const ORDER_SEED = 20_261_117;
  */
 const MAX_ATTEMPTS_PER_ORDER = 40;
 
+/**
+ * Time allowed for the order property, in milliseconds. Its failed attempts
+ * cost curve multiplications: it takes a few seconds on an idle machine and
+ * has exceeded the default five seconds on a busy one.
+ */
+const ORDER_TIMEOUT_MS = 60_000;
+
 /** The two parties of a scripted conversation: Alice opens it. */
 type PeerName = 'alice' | 'bob';
 
@@ -347,25 +354,29 @@ describe('order and repetition of the attempts', () => {
     );
   });
 
-  it('gives the same verdict for a message in any order, however often it is shown', () => {
-    const { script, attacker } = playReferenceConversation();
-    const allNames = script.names();
+  it(
+    'gives the same verdict for a message in any order, however often it is shown',
+    () => {
+      const { script, attacker } = playReferenceConversation();
+      const allNames = script.names();
 
-    fc.assert(
-      fc.property(
-        fc.array(fc.constantFrom(...allNames), {
-          minLength: 1,
-          maxLength: MAX_ATTEMPTS_PER_ORDER,
-        }),
-        (names) => {
-          expect(readInOrder(script, attacker, names).verdicts).toEqual(
-            names.map((name) => REFERENCE_VERDICTS[name]),
-          );
-        },
-      ),
-      { seed: ORDER_SEED, numRuns: ORDER_RUNS },
-    );
-  });
+      fc.assert(
+        fc.property(
+          fc.array(fc.constantFrom(...allNames), {
+            minLength: 1,
+            maxLength: MAX_ATTEMPTS_PER_ORDER,
+          }),
+          (names) => {
+            expect(readInOrder(script, attacker, names).verdicts).toEqual(
+              names.map((name) => REFERENCE_VERDICTS[name]),
+            );
+          },
+        ),
+        { seed: ORDER_SEED, numRuns: ORDER_RUNS },
+      );
+    },
+    ORDER_TIMEOUT_MS,
+  );
 
   it('reads the messages of the stolen sending chain shown out of order', () => {
     const script = startScript();
@@ -470,6 +481,30 @@ describe('rejected attempts', () => {
       expect.objectContaining({ code: 'INVALID_STATE' }),
     );
   });
+
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+    'refuses a state text carrying a field named %s, and inherits nothing from it',
+    (name) => {
+      const { script } = playReferenceConversation();
+      const genuine = serializeState(script.peers.alice.state);
+      const planted = '{"rootKey":"planted","planted":true}';
+      // Written in the text itself: once parsed, the field is an entry of the
+      // object, also when it is called `__proto__`.
+      const text = genuine.replace('{', `{${JSON.stringify(name)}:${planted},`);
+      const parsed: unknown = JSON.parse(text);
+      expect(typeof parsed === 'object' && parsed !== null && Object.hasOwn(parsed, name)).toBe(
+        true,
+      );
+
+      expect(() => stealState(text, ASSOCIATED_DATA)).toThrow(
+        expect.objectContaining({ code: 'INVALID_STATE' }),
+      );
+      expect('planted' in {}).toBe(false);
+      // The genuine text is still accepted, and reads as before.
+      const attacker = stealState(genuine, ASSOCIATED_DATA);
+      expect(serializeState(attacker.stolen)).toBe(genuine);
+    },
+  );
 });
 
 describe('what an attempt never modifies', () => {
