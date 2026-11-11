@@ -9,6 +9,13 @@
  * declaration of the intruder of the interception demo, when the caller's
  * registration material holds one.
  *
+ * Reconnection is bounded. After `MAX_RECONNECT_ATTEMPTS` failed automatic
+ * attempts the client pauses until it is woken up. After each attempt that
+ * failed before the socket opened it asks the health check why, and it
+ * pauses at once, until the daily reset, when the answer is an exhausted
+ * free quota. The diagnosis and the pause are part of the `reconnecting`
+ * state; `reconnectNow()` asks for an attempt without waiting.
+ *
  * It carries no protocol logic and no React: payloads are opaque, keys are
  * public and in wire form, and the only secret operation, signing the
  * challenge, is delegated to the caller's `sign` function. Delivery by the
@@ -26,17 +33,25 @@ import type {
   ServerViewEventFrame,
   ServerViewSnapshotFrame,
 } from '../../shared/frames.ts';
-import { CLOSE_CODE_ROOM_EXPIRED, CLOSE_CODE_SESSION_REPLACED } from '../../shared/limits.ts';
+import { nextQuotaResetAt } from '../../shared/health.ts';
+import {
+  CLOSE_CODE_QUOTA_EXCEEDED,
+  CLOSE_CODE_ROOM_EXPIRED,
+  CLOSE_CODE_SESSION_REPLACED,
+} from '../../shared/limits.ts';
 import { encodeChallengeMessage } from '../../shared/relay-auth.ts';
 import { reconnectDelay } from './backoff.ts';
 import { decodeRelayFrame, encodeClientFrame } from './codec.ts';
 import {
   CLOSE_CODE_NORMAL,
   HANDSHAKE_TIMEOUT_MS,
+  MAX_RECONNECT_ATTEMPTS,
+  QUOTA_RESUME_MARGIN_MS,
   REQUEST_TIMEOUT_MS,
   SEND_BUDGET_FRAMES,
 } from './constants.ts';
 import { RelayClientError } from './errors.ts';
+import { diagnoseRelayOutage } from './health.ts';
 import { sendDelay } from './pacing.ts';
 import type {
   AcceptedEnvelope,
@@ -46,6 +61,7 @@ import type {
   RelayCloseReason,
   RelayConnectionState,
   RelayDisconnectCause,
+  RelayOutageDiagnosis,
   RelayParticipant,
   RelaySocket,
 } from './types.ts';
@@ -132,8 +148,25 @@ export class RelayClient {
   private nonce: Uint8Array | null = null;
   /** Authentication frame sent on the current socket, if any. */
   private step: RelayAuthStep | null = null;
-  /** Reconnection attempts since the last authenticated connection. */
+  /**
+   * Failed attempts of the current series: since the last authenticated
+   * connection, or since the last pause ended.
+   */
   private attempt = 0;
+  /** Why the last attempt or connection ended; republished with the state. */
+  private lastCause: RelayDisconnectCause = 'connect-failed';
+  /** What is established about the current outage. */
+  private diagnosis: RelayOutageDiagnosis = 'unknown';
+  /**
+   * Pause of the automatic attempts, with the instant the relay is expected
+   * back (quota pause) or `null` (attempt cap reached); `null` while the
+   * client is not paused.
+   */
+  private pause: { resumesAt: number | null } | null = null;
+  /** Clock time of the next automatic attempt; `null` when none is planned. */
+  private retryAt: number | null = null;
+  /** Whether the planned attempt came due while the health check was pending. */
+  private attemptDue = false;
 
   /** Frames waiting for the send budget, oldest first. */
   private outbox: QueuedFrame[] = [];
@@ -142,7 +175,12 @@ export class RelayClient {
 
   private cancelFlush: (() => void) | null = null;
   private cancelHandshakeTimeout: (() => void) | null = null;
+  /** Cancels the timer of the next automatic attempt. */
   private cancelReconnect: (() => void) | null = null;
+  /** Cancels the health check in flight; `null` when none is pending. */
+  private cancelHealthCheck: (() => void) | null = null;
+  /** Stops listening to the wake-up signals; `null` while not listening. */
+  private cancelWake: (() => void) | null = null;
 
   /** Pending `bundle.request`, by requested pseudo. */
   private readonly pendingBundles = new Map<string, PendingRequest<PrekeyBundle | null>>();
@@ -305,6 +343,28 @@ export class RelayClient {
       return;
     }
     this.openSocket();
+  }
+
+  /**
+   * Asks for a connection attempt right now, instead of waiting for the next
+   * automatic one. Meant for an explicit request of the person ("retry"); it
+   * is the one way to try during a quota pause before the daily reset.
+   *
+   * Has an effect only in the `reconnecting` state. From a pause it starts a
+   * new series of attempts (the count and the backoff start over); otherwise
+   * it brings the planned attempt forward and the count goes on.
+   *
+   * @returns `true` when an attempt was started; `false` when the client is
+   *   not `reconnecting` (idle, already connecting or online, or closed).
+   * @remarks Opens a socket; cancels the planned attempt and the health
+   *   check in flight, whose verdict the new attempt makes pointless.
+   */
+  reconnectNow(): boolean {
+    if (this.state.status !== 'reconnecting') {
+      return false;
+    }
+    this.startAttempt();
+    return true;
   }
 
   /**
@@ -492,7 +552,7 @@ export class RelayClient {
     const isCurrent = (): boolean => generation === this.generation;
     this.cancelHandshakeTimeout = this.config.clock.schedule(() => {
       this.cancelHandshakeTimeout = null;
-      this.retry(this.opened ? 'handshake-failed' : 'connect-failed');
+      this.handleFailure(this.opened ? 'handshake-failed' : 'connect-failed');
     }, HANDSHAKE_TIMEOUT_MS);
     try {
       this.socket = this.config.createSocket(this.config.url, {
@@ -515,7 +575,7 @@ export class RelayClient {
     } catch {
       // The factory refused to create the socket: for the caller this is a
       // connection attempt that failed, retried like any other.
-      this.retry('connect-failed');
+      this.handleFailure('connect-failed');
       return;
     }
     this.setState({ status: 'connecting', attempt: this.attempt });
@@ -526,7 +586,8 @@ export class RelayClient {
    *
    * @param code - WebSocket close code.
    * @remarks Stops for good on `CLOSE_CODE_SESSION_REPLACED` and
-   *   `CLOSE_CODE_ROOM_EXPIRED`; schedules a reconnection otherwise.
+   *   `CLOSE_CODE_ROOM_EXPIRED`; pauses until the daily reset on
+   *   `CLOSE_CODE_QUOTA_EXCEEDED`; plans a reconnection otherwise.
    */
   private handleClose(code: number): void {
     // Already closed by the other side: nothing left to close.
@@ -539,11 +600,13 @@ export class RelayClient {
       this.terminate({ kind: 'room-expired' });
       return;
     }
-    if (this.state.status === 'online') {
-      this.retry('connection-lost');
-      return;
-    }
-    this.retry(this.opened ? 'handshake-failed' : 'connect-failed');
+    const cause: RelayDisconnectCause =
+      this.state.status === 'online'
+        ? 'connection-lost'
+        : this.opened
+          ? 'handshake-failed'
+          : 'connect-failed';
+    this.handleFailure(cause, code === CLOSE_CODE_QUOTA_EXCEEDED);
   }
 
   /**
@@ -630,6 +693,7 @@ export class RelayClient {
         this.cancelHandshakeTimeout?.();
         this.cancelHandshakeTimeout = null;
         this.attempt = 0;
+        this.diagnosis = 'unknown';
         if (this.serverViewWanted) {
           // The subscription belonged to the previous connection: ask again,
           // which also brings a fresh snapshot. The frame is written at once,
@@ -783,7 +847,7 @@ export class RelayClient {
         this.terminate({ kind: 'rejected', code: frame.code, step: this.step });
         return;
       }
-      this.retry('handshake-failed');
+      this.handleFailure('handshake-failed');
       this.emitError(error);
       return;
     }
@@ -934,13 +998,22 @@ export class RelayClient {
   }
 
   /**
-   * Gives up on the current socket and schedules a reconnection.
+   * Gives up on the current socket and decides what comes next: another
+   * attempt after the backoff delay, or a pause.
    *
    * @param cause - Why the attempt or the connection ended.
-   * @remarks Rejects pending requests with `CONNECTION_LOST`, arms the
-   *   backoff timer and moves to `reconnecting`.
+   * @param quotaSignalled - `true` when the relay itself said that a free
+   *   daily quota is used up (close code `CLOSE_CODE_QUOTA_EXCEEDED`).
+   * @remarks Rejects pending requests with `CONNECTION_LOST` and moves to
+   *   `reconnecting`. Pauses until the daily reset when the quota was
+   *   signalled, pauses without a resume time once
+   *   `MAX_RECONNECT_ATTEMPTS` automatic attempts have failed, and arms the
+   *   backoff timer otherwise. Unless the quota was signalled, an attempt
+   *   that failed before the socket opened also starts the health check. A
+   *   socket that opened proves the relay reachable: the diagnosis of such a
+   *   failure is `unknown` and no check is made.
    */
-  private retry(cause: RelayDisconnectCause): void {
+  private handleFailure(cause: RelayDisconnectCause, quotaSignalled = false): void {
     this.releaseConnection();
     this.rejectPending(
       new RelayClientError(
@@ -949,25 +1022,197 @@ export class RelayClient {
       ),
     );
     this.attempt += 1;
-    const retryInMs = reconnectDelay(this.attempt, this.config.random());
+    this.lastCause = cause;
+    if (quotaSignalled) {
+      this.diagnosis = 'quota-exceeded';
+      this.pauseAttempts(nextQuotaResetAt(this.config.clock.now()));
+    } else {
+      if (cause !== 'connect-failed') {
+        this.diagnosis = 'unknown';
+      }
+      if (this.attempt > MAX_RECONNECT_ATTEMPTS) {
+        this.pauseAttempts(null);
+      } else {
+        this.planAttempt(reconnectDelay(this.attempt, this.config.random()));
+      }
+      if (cause === 'connect-failed') {
+        this.startHealthCheck();
+      }
+    }
+    this.publishReconnecting();
+  }
+
+  /**
+   * Arms the timer of the next automatic attempt.
+   *
+   * @param delayMs - Delay before the attempt, in milliseconds.
+   * @remarks When the timer fires while the health check of the last failure
+   *   is still pending, the attempt waits for the verdict (at most
+   *   `HEALTH_TIMEOUT_MS`): an exhausted quota must stop it.
+   */
+  private planAttempt(delayMs: number): void {
+    this.retryAt = this.config.clock.now() + delayMs;
     this.cancelReconnect = this.config.clock.schedule(() => {
       this.cancelReconnect = null;
-      this.openSocket();
-    }, retryInMs);
-    this.setState({ status: 'reconnecting', attempt: this.attempt, retryInMs, cause });
+      if (this.cancelHealthCheck !== null) {
+        this.attemptDue = true;
+        return;
+      }
+      this.startAttempt();
+    }, delayMs);
+  }
+
+  /**
+   * Stops the automatic attempts until the client is woken up.
+   *
+   * @param resumesAt - Instant the relay is expected back, in Unix
+   *   milliseconds (daily quota reset), or `null` when nothing says when
+   *   (attempt cap reached).
+   * @remarks Cancels the planned attempt. With a resume time, arms a timer
+   *   for `QUOTA_RESUME_MARGIN_MS` after it. Starts listening to the wake-up
+   *   signals, when the caller provided a source.
+   */
+  private pauseAttempts(resumesAt: number | null): void {
+    this.cancelReconnect?.();
+    this.cancelReconnect = null;
+    this.attemptDue = false;
+    this.pause = { resumesAt };
+    this.retryAt = resumesAt === null ? null : resumesAt + QUOTA_RESUME_MARGIN_MS;
+    if (this.retryAt !== null) {
+      this.cancelReconnect = this.config.clock.schedule(
+        () => {
+          this.cancelReconnect = null;
+          this.startAttempt();
+        },
+        Math.max(0, this.retryAt - this.config.clock.now()),
+      );
+    }
+    this.cancelWake ??=
+      this.config.wakeSource?.(() => {
+        this.handleWake();
+      }) ?? null;
+  }
+
+  /**
+   * Reacts to a wake-up signal (tab back to the foreground, network back).
+   *
+   * @remarks Starts a new series of attempts when the client is paused,
+   *   except during a quota pause whose resume time has not come: nothing is
+   *   tried before the daily reset unless the person asks. Past that time
+   *   the signal does count, which covers a resume timer that fired late on
+   *   a device that slept.
+   */
+  private handleWake(): void {
+    if (this.pause === null) {
+      return;
+    }
+    if (this.retryAt !== null && this.config.clock.now() < this.retryAt) {
+      return;
+    }
+    this.startAttempt();
+  }
+
+  /**
+   * Opens a new attempt now, whatever the client was waiting for.
+   *
+   * @remarks Leaving a pause starts a new series: the attempt count and the
+   *   backoff start over, and a quota diagnosis is forgotten until a new
+   *   signal confirms it. Cancels the planned attempt, the health check in
+   *   flight and the wake-up subscription.
+   */
+  private startAttempt(): void {
+    if (this.pause !== null) {
+      this.attempt = 0;
+      if (this.pause.resumesAt !== null) {
+        this.diagnosis = 'unknown';
+      }
+    }
+    this.cancelWaiting();
+    this.openSocket();
+  }
+
+  /**
+   * Asks the health check why the connection failed, when the caller
+   * provided one.
+   *
+   * @remarks Sends one HTTP request, bounded by `HEALTH_TIMEOUT_MS`; its
+   *   verdict comes back through `handleVerdict`.
+   */
+  private startHealthCheck(): void {
+    const { fetchHealth } = this.config;
+    if (fetchHealth === undefined) {
+      return;
+    }
+    this.cancelHealthCheck = diagnoseRelayOutage(fetchHealth, this.config.clock, (verdict) => {
+      this.cancelHealthCheck = null;
+      this.handleVerdict(verdict);
+    });
+  }
+
+  /**
+   * Applies the verdict of the health check. Only called in the
+   * `reconnecting` state: every transition out of it cancels the check.
+   *
+   * @param verdict - What the health check established.
+   * @remarks `quota-exceeded` pauses the client until the daily reset. Any
+   *   other verdict updates the published diagnosis and, when the planned
+   *   attempt was waiting for it, starts that attempt.
+   */
+  private handleVerdict(verdict: RelayOutageDiagnosis): void {
+    this.diagnosis = verdict;
+    if (verdict === 'quota-exceeded') {
+      this.pauseAttempts(nextQuotaResetAt(this.config.clock.now()));
+    } else if (this.attemptDue) {
+      this.startAttempt();
+      return;
+    }
+    this.publishReconnecting();
+  }
+
+  /**
+   * Cancels everything a disconnected client waits for: the planned attempt,
+   * the health check in flight, the wake-up signals and the pause itself.
+   */
+  private cancelWaiting(): void {
+    this.cancelReconnect?.();
+    this.cancelReconnect = null;
+    this.cancelHealthCheck?.();
+    this.cancelHealthCheck = null;
+    this.cancelWake?.();
+    this.cancelWake = null;
+    this.pause = null;
+    this.retryAt = null;
+    this.attemptDue = false;
+  }
+
+  /** Publishes the `reconnecting` state from what the client currently knows. */
+  private publishReconnecting(): void {
+    this.setState({
+      status: 'reconnecting',
+      attempt: this.attempt,
+      retryInMs:
+        this.retryAt === null
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, this.retryAt - this.config.clock.now()),
+      cause: this.lastCause,
+      diagnosis: this.diagnosis,
+      paused: this.pause !== null,
+      resumesAt: this.pause?.resumesAt ?? null,
+      canRetryNow: true,
+    });
   }
 
   /**
    * Stops the client for good.
    *
    * @param reason - Why; becomes the reason of the `closed` state.
-   * @remarks Closes the socket, cancels every timer and rejects pending
-   *   requests (`CLIENT_CLOSED` after `close()`, `CONNECTION_LOST` otherwise).
+   * @remarks Closes the socket, cancels every timer, the health check in
+   *   flight and the wake-up subscription, and rejects pending requests
+   *   (`CLIENT_CLOSED` after `close()`, `CONNECTION_LOST` otherwise).
    */
   private terminate(reason: RelayCloseReason): void {
     this.releaseConnection();
-    this.cancelReconnect?.();
-    this.cancelReconnect = null;
+    this.cancelWaiting();
     this.rejectPending(
       reason.kind === 'client-closed'
         ? new RelayClientError('CLIENT_CLOSED', 'The relay client was closed by its owner.')

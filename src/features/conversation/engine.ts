@@ -217,12 +217,13 @@ function createBareRecord<Value>(): Record<string, Value> {
 
 /**
  * Builds what the engine hands out of its relay client for the server view:
- * an object limited to the connection state, the server-view frames and the
- * subscription. The client itself is not handed out, so nothing else of it
- * (envelopes, key bundles, registration) can be reached through the result.
+ * an object limited to the connection state, the server-view frames, the
+ * subscription and the request for an immediate connection attempt. The
+ * client itself is not handed out, so nothing else of it (envelopes, key
+ * bundles, registration) can be reached through the result.
  *
  * @param relay - Relay client of the engine.
- * @returns A frozen object whose six functions call the client's.
+ * @returns A frozen object whose seven functions call the client's.
  */
 function toServerViewRelay(relay: RelayClient): EngineServerViewRelay {
   return Object.freeze<EngineServerViewRelay>({
@@ -232,6 +233,7 @@ function toServerViewRelay(relay: RelayClient): EngineServerViewRelay {
     onServerViewEvent: (listener) => relay.onServerViewEvent(listener),
     subscribeServerView: (onSent) => relay.subscribeServerView(onSent),
     unsubscribeServerView: () => relay.unsubscribeServerView(),
+    reconnectNow: () => relay.reconnectNow(),
   });
 }
 
@@ -685,6 +687,29 @@ export class ConversationEngine {
     return session === null ? null : Uint8Array.from(session.associatedData);
   }
 
+  // --- Connection ----------------------------------------------------------
+
+  /**
+   * Asks for a connection attempt to the relay right now, instead of waiting
+   * for the next automatic one. Meant for an explicit request of the visitor
+   * (a "retry" button): it is the way out of a pause, and the one way to try
+   * during a quota pause before the daily reset.
+   *
+   * Has an effect only while the connection is `reconnecting`, which is when
+   * the state says `canRetryNow`. From a pause, a new series of automatic
+   * attempts starts; otherwise the planned attempt is brought forward.
+   *
+   * @returns `true` when an attempt was started; `false` in any other state
+   *   (not started, connecting, online or closed).
+   * @remarks Opens a WebSocket.
+   */
+  reconnectNow(): boolean {
+    if (this.closed || this.relay === null) {
+      return false;
+    }
+    return this.relay.reconnectNow();
+  }
+
   // --- Server view ---------------------------------------------------------
 
   /**
@@ -693,8 +718,9 @@ export class ConversationEngine {
    * instead of opening a second one: `new ServerViewStore(relay)`.
    *
    * Read-only access to the connection state and to the server-view frames,
-   * plus the subscription itself; envelopes, key bundles, registration and
-   * keys are out of reach through it.
+   * plus the subscription itself and the request for an immediate connection
+   * attempt (`reconnectNow`); envelopes, key bundles, registration and keys
+   * are out of reach through it.
    *
    * It is `null` until `start()` has restored the local state and created
    * the relay client, which happens just before the state `connecting`
@@ -943,6 +969,8 @@ export class ConversationEngine {
       ...(this.options.createSocket === undefined
         ? {}
         : { createSocket: this.options.createSocket }),
+      ...(this.options.fetchHealth === undefined ? {} : { fetchHealth: this.options.fetchHealth }),
+      ...(this.options.wakeSource === undefined ? {} : { wakeSource: this.options.wakeSource }),
     });
     this.relay = relay;
     this.serverViewRelay = toServerViewRelay(relay);
@@ -1000,7 +1028,9 @@ export class ConversationEngine {
    *
    * @param state - New state of the relay client.
    * @remarks Once online, resends pending messages and tops up the one-time
-   *   prekeys; a refusal by the relay closes the engine.
+   *   prekeys; a refusal by the relay closes the engine. While reconnecting,
+   *   the diagnosis of the outage, the pause and the resume time are
+   *   published as the client gives them.
    */
   private handleRelayState(state: RelayConnectionState): void {
     if (this.closed) {
@@ -1028,6 +1058,10 @@ export class ConversationEngine {
           attempt: state.attempt,
           retryInMs: state.retryInMs,
           cause: state.cause,
+          diagnosis: state.diagnosis ?? 'unknown',
+          paused: state.paused ?? false,
+          resumesAt: state.resumesAt ?? null,
+          canRetryNow: state.canRetryNow ?? true,
         });
         return;
       case 'closed':
@@ -2002,9 +2036,10 @@ export class ConversationEngine {
  * Creates the conversation engine of a tab identity, idle until `start()`.
  *
  * @param options - Room and pseudo of the tab; optionally an IndexedDB
- *   implementation, a tab storage, a clock, a random source, the relay URL
- *   and a socket factory, which all default to the browser's, and the
- *   declaration that makes the tab the intruder of the interception demo.
+ *   implementation, a tab storage, a clock, a random source, the relay URL,
+ *   a socket factory, a health check and a source of wake-up signals, which
+ *   all default to the browser's, and the declaration that makes the tab the
+ *   intruder of the interception demo.
  * @returns The engine.
  */
 export function createConversationEngine(options: ConversationEngineOptions): ConversationEngine {

@@ -1,6 +1,8 @@
 /**
  * Timing constants of the relay client: answer and handshake timeouts,
- * reconnection backoff, and the client-side send budget.
+ * reconnection backoff and its cap, the health check made after a failed
+ * connection, the wait for the daily quota reset, and the client-side send
+ * budget.
  *
  * Exposes named constants only. The protocol limits they derive from (frame
  * rate, frame size) live in `src/shared/limits.ts`.
@@ -33,10 +35,51 @@ export const RECONNECT_BASE_DELAY_MS = 1_000;
 /**
  * Upper bound of the delay between two reconnection attempts, in
  * milliseconds, before jitter. Each failed attempt costs the relay one
- * request of its daily quota: 30 s keeps an abandoned tab under 3 000
- * attempts a day.
+ * request of its daily quota, so the last attempts of a series are spaced
+ * out; `MAX_RECONNECT_ATTEMPTS` bounds their number.
  */
 export const RECONNECT_MAX_DELAY_MS = 30_000;
+
+/**
+ * Number of automatic reconnection attempts after a failure, before the
+ * client stops trying by itself and waits to be woken up (a request of the
+ * person, the tab coming back to the foreground, the network coming back, or
+ * the daily quota reset).
+ *
+ * With the delays above, 8 attempts spread over about two minutes
+ * (1 + 2 + 4 + 8 + 16 + 30 + 30 + 30 s before jitter): enough to ride out a
+ * deployment, a change of network or a laptop waking up. Past that the
+ * outage is not a blip, and each further attempt would only spend the free
+ * daily quota: without a cap, a tab left open on an unreachable relay made
+ * about 2 900 attempts a day.
+ */
+export const MAX_RECONNECT_ATTEMPTS = 8;
+
+/**
+ * Delay granted to the health check made after a failed connection, in
+ * milliseconds, from the request to the end of its body. The check is one
+ * small same-origin GET answered from the edge; 5 s covers a slow mobile
+ * link, and stays short because the next reconnection attempt waits for its
+ * verdict. Past it the relay is reported unreachable.
+ */
+export const HEALTH_TIMEOUT_MS = 5_000;
+
+/**
+ * Number of characters of a health check answer that are searched for the
+ * hosting platform's quota error page. Such a page states its error code in
+ * its title and first heading; 64 KiB is several times its size and bounds
+ * the work spent on an unexpected, large answer.
+ */
+export const HEALTH_BODY_SCAN_CHARS = 64 * 1024;
+
+/**
+ * Delay after the daily quota reset (00:00 UTC) before the client tries
+ * again by itself, in milliseconds. The reset is computed on the device's
+ * clock: one minute absorbs a clock that runs slightly ahead of the hosting
+ * platform's, which would otherwise try just before the reset, be refused,
+ * and wait a whole day more.
+ */
+export const QUOTA_RESUME_MARGIN_MS = 60_000;
 
 /**
  * Share of a reconnection delay that jitter may remove, between 0 and 1.

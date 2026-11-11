@@ -1,15 +1,19 @@
 /**
  * Tests of `ServerViewStore` on a real `RelayClient` wired to an in-memory
  * relay and a manual clock: snapshot and events, journal bound, sequence
- * gaps, reconnection, error states, retry, a request delayed by the
- * client's send budget, and participants named like members of
- * `Object.prototype`. No network, no real timer.
+ * gaps, reconnection, error states, retry (which asks the client for an
+ * immediate connection attempt when the relay is unreachable), a request
+ * delayed by the client's send budget, and participants named like members
+ * of `Object.prototype`. No network, no real timer.
  */
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_RECONNECT_ATTEMPTS,
   RECONNECT_BASE_DELAY_MS,
+  RECONNECT_MAX_DELAY_MS,
   RelayClient,
+  type RelaySocketFactory,
   SEND_BUDGET_FRAMES,
   SEND_WINDOW_MS,
 } from '../relay-client/index.ts';
@@ -25,7 +29,7 @@ import type {
 import { CLOSE_CODE_SESSION_REPLACED, SERVER_VIEW_MAX_ENVELOPES } from '../../shared/limits.ts';
 import { SERVER_VIEW_JOURNAL_LIMIT, SERVER_VIEW_SNAPSHOT_TIMEOUT_MS } from './constants.ts';
 import { ServerViewStore } from './store.ts';
-import type { ServerViewState } from './types.ts';
+import type { ServerViewRelay, ServerViewState } from './types.ts';
 
 const ROOM_ID = 'AAECAwQFBgcICQoLDA0ODw';
 const PSEUDO = 'alice';
@@ -122,9 +126,11 @@ function subscribeCount(socket: FakeSocket): number {
  * Creates a relay client on a fake relay and a store on that client, with a
  * recorder of every state the store went through.
  *
+ * @param wrapSocketFactory - Replaces the socket factory of the fake relay
+ *   by one built on it, to make opening a socket fail on demand.
  * @returns The store, its client and the fakes.
  */
-function setup() {
+function setup(wrapSocketFactory?: (createSocket: RelaySocketFactory) => RelaySocketFactory) {
   const clock = new ManualClock();
   const relay = new FakeRelay(clock);
   const client = new RelayClient({
@@ -137,7 +143,7 @@ function setup() {
       signedPrekey: { id: 1, publicKey: KEY, signature: SIGNATURE },
       oneTimePrekeys: [],
     }),
-    createSocket: relay.createSocket,
+    createSocket: wrapSocketFactory?.(relay.createSocket) ?? relay.createSocket,
     clock,
     // No jitter: the first reconnection waits exactly RECONNECT_BASE_DELAY_MS.
     random: () => 0,
@@ -494,6 +500,119 @@ describe('errors and retry', () => {
     relay.lastSocket().drop();
 
     expect(store.getState()).toMatchObject({ status: 'error', reason: 'relay-unreachable' });
+  });
+
+  it('makes the relay client try at once on retry, without waiting for its next attempt', () => {
+    const { client, clock, relay, store } = setup();
+    client.connect();
+    relay.lastSocket().drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    relay.lastSocket().drop();
+    store.start();
+    // The next automatic attempt is two seconds away.
+    expect(client.getState()).toMatchObject({ status: 'reconnecting', attempt: 2 });
+    expect(relay.sockets).toHaveLength(2);
+
+    store.retry();
+
+    expect(relay.sockets).toHaveLength(3);
+    expect(client.getState()).toEqual({ status: 'connecting', attempt: 2 });
+    expect(store.getState().status).toBe('loading');
+
+    authenticate(relay.lastSocket(), false);
+    relay.lastSocket().receive(snapshotFrame());
+    expect(store.getState().status).toBe('ready');
+    expect(subscribeCount(relay.lastSocket())).toBe(1);
+    // The attempt the client had planned does not come on top.
+    clock.advance(RECONNECT_MAX_DELAY_MS);
+    expect(relay.sockets).toHaveLength(3);
+  });
+
+  it('brings back a relay client that stopped trying by itself', () => {
+    const { client, clock, relay, store } = setup();
+    client.connect();
+    store.start();
+    for (let failure = 0; failure <= MAX_RECONNECT_ATTEMPTS; failure += 1) {
+      relay.lastSocket().drop();
+      const state = client.getState();
+      if (state.status === 'reconnecting' && state.paused !== true) {
+        clock.advance(state.retryInMs);
+      }
+    }
+    expect(client.getState()).toMatchObject({ status: 'reconnecting', paused: true });
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'relay-unreachable' });
+    const sockets = relay.sockets.length;
+    // Left alone, nothing would ever be tried again.
+    clock.advance(10 * RECONNECT_MAX_DELAY_MS);
+    expect(relay.sockets).toHaveLength(sockets);
+
+    store.retry();
+
+    expect(relay.sockets).toHaveLength(sockets + 1);
+    authenticate(relay.lastSocket(), false);
+    relay.lastSocket().receive(snapshotFrame());
+    expect(store.getState().status).toBe('ready');
+  });
+
+  it('ends in error, not in an endless loading, when the immediate attempt fails at once', () => {
+    const refusing = { value: false };
+    const { client, relay, store } = setup((createSocket) => (url, handlers) => {
+      if (refusing.value) {
+        throw new Error('Sockets are refused');
+      }
+      return createSocket(url, handlers);
+    });
+    client.connect();
+    relay.lastSocket().drop();
+    store.start();
+    refusing.value = true;
+
+    store.retry();
+
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'relay-unreachable' });
+    expect(client.getState()).toMatchObject({ status: 'reconnecting', attempt: 2 });
+  });
+
+  it('asks no connection attempt when the error is a late snapshot', () => {
+    const { client, clock, relay, store } = setup();
+    client.connect();
+    authenticate(relay.lastSocket(), false);
+    store.start();
+    clock.advance(SERVER_VIEW_SNAPSHOT_TIMEOUT_MS);
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'snapshot-timeout' });
+
+    store.retry();
+
+    expect(relay.sockets).toHaveLength(1);
+    expect(client.getState()).toMatchObject({ status: 'online' });
+  });
+
+  it('still retries on a relay that cannot be asked for an immediate attempt', () => {
+    const { client, clock, relay } = setup();
+    // A relay as it was before `reconnectNow` existed.
+    const withoutReconnectNow: ServerViewRelay = {
+      getState: () => client.getState(),
+      onState: (listener) => client.onState(listener),
+      onServerViewSnapshot: (listener) => client.onServerViewSnapshot(listener),
+      onServerViewEvent: (listener) => client.onServerViewEvent(listener),
+      subscribeServerView: (onSent) => client.subscribeServerView(onSent),
+      unsubscribeServerView: () => client.unsubscribeServerView(),
+    };
+    const store = new ServerViewStore(withoutReconnectNow, {
+      schedule: (callback, delayMs) => clock.schedule(callback, delayMs),
+    });
+    client.connect();
+    relay.lastSocket().drop();
+    store.start();
+
+    store.retry();
+
+    expect(store.getState().status).toBe('loading');
+    expect(relay.sockets).toHaveLength(1);
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    authenticate(relay.lastSocket(), false);
+    relay.lastSocket().receive(snapshotFrame());
+    expect(store.getState().status).toBe('ready');
   });
 
   it('recovers by itself when the relay comes back, without a retry', () => {

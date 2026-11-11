@@ -19,6 +19,11 @@
  * target (rule in `src/shared/impersonation.ts`). The mode is written in the
  * room's own tables and every swap is reported to the server view.
  *
+ * When a free daily quota of the hosting platform stops it from serving a
+ * connection, it closes that connection with `CLOSE_CODE_QUOTA_EXCEEDED`,
+ * the one signal a browser can read, instead of answering an internal error
+ * the client would retry.
+ *
  * The relay holds no private key and never decodes an envelope payload. It
  * logs event names and error codes only: no payload, key, pseudo, room
  * identifier or network address.
@@ -42,6 +47,7 @@ import {
 } from '../src/shared/frames.ts';
 import {
   CHALLENGE_NONCE_BYTES,
+  CLOSE_CODE_QUOTA_EXCEEDED,
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
   MAX_CONNECTIONS_PER_ROOM,
@@ -55,6 +61,7 @@ import {
 } from '../src/shared/limits.ts';
 import { actualCounterpart, type Impersonation } from '../src/shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
+import { isQuotaError } from './quota.ts';
 import { consumeRateLimit } from './rate-limit.ts';
 import {
   type ServerViewParticipantRow,
@@ -338,7 +345,11 @@ export class RoomRelay extends DurableObject<Env> {
    * @param request - Upgrade request on `/ws/<roomId>`.
    * @returns 101 with the client socket; 426 when the request is not an
    *   upgrade, 400 for a malformed room identifier, 429 when the room already
-   *   has `MAX_CONNECTIONS_PER_ROOM` open connections.
+   *   has `MAX_CONNECTIONS_PER_ROOM` open connections. When a free daily
+   *   quota stops the relay from preparing the room, still 101, but the
+   *   socket gets no challenge and is closed at once with
+   *   `CLOSE_CODE_QUOTA_EXCEEDED`.
+   * @throws {Error} Any other storage failure; the Worker answers it.
    * @remarks Records room activity and re-arms the purge alarm.
    */
   override async fetch(request: Request): Promise<Response> {
@@ -352,7 +363,6 @@ export class RoomRelay extends DurableObject<Env> {
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS_PER_ROOM) {
       return new Response('Too many connections on this room', { status: 429 });
     }
-    this.ensureSchema();
 
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -370,8 +380,19 @@ export class RoomRelay extends DurableObject<Env> {
       serverViewSeq: null,
     };
     server.serializeAttachment(connection);
+    try {
+      this.ensureSchema();
+      await this.recordActivity(Date.now());
+    } catch (error) {
+      if (!isQuotaError(error)) {
+        throw error;
+      }
+      // The upgrade is accepted only to be closed: a close code is the one
+      // thing a browser can read when a WebSocket connection is refused.
+      this.refuseForQuota(server, 'connect');
+      return new Response(null, { status: 101, webSocket: client });
+    }
     sendFrame(server, { type: 'challenge', nonce });
-    await this.recordActivity(Date.now());
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -380,7 +401,10 @@ export class RoomRelay extends DurableObject<Env> {
    * Handles one incoming frame: rate limit, validation, then dispatch.
    *
    * Every refusal is answered with an `error` frame; the connection is never
-   * closed for an invalid frame.
+   * closed for an invalid frame. The one failure that closes it is a free
+   * daily quota used up while the frame was handled: no later frame could be
+   * served either, so the socket is closed with `CLOSE_CODE_QUOTA_EXCEEDED`
+   * and the client waits for the daily reset.
    *
    * @param ws - Socket the frame arrived on.
    * @param message - Raw message; only JSON text is accepted.
@@ -415,6 +439,10 @@ export class RoomRelay extends DurableObject<Env> {
       await this.recordActivity(now);
       this.dispatch(ws, connection, parsed.frame, now);
     } catch (error) {
+      if (isQuotaError(error)) {
+        this.refuseForQuota(ws, parsed.frame.type);
+        return;
+      }
       logEvent('error', 'frame_failed', {
         frameType: parsed.frame.type,
         errorName: error instanceof Error ? error.name : 'unknown',
@@ -478,6 +506,21 @@ export class RoomRelay extends DurableObject<Env> {
     this.schemaReady = false;
     this.activityWrittenAt = 0;
     logEvent('info', 'room_purged');
+  }
+
+  /**
+   * Closes a socket the relay cannot serve because a free daily quota is
+   * used up, with the close code that tells the client to wait for the daily
+   * reset instead of reconnecting.
+   *
+   * @param ws - Socket to close.
+   * @param stage - What the relay was doing: `connect`, or the type of the
+   *   frame being handled. Logged, never sent.
+   * @remarks Writes one log line without any detail of the error.
+   */
+  private refuseForQuota(ws: WebSocket, stage: string): void {
+    logEvent('warn', 'quota_exceeded', { stage });
+    ws.close(CLOSE_CODE_QUOTA_EXCEEDED, 'Daily quota reached');
   }
 
   /** Creates the tables unless this instance already did since the last purge. */

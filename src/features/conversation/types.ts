@@ -16,7 +16,10 @@ import type {
   RelayClientErrorCode,
   RelayClock,
   RelayDisconnectCause,
+  RelayHealthFetch,
+  RelayOutageDiagnosis,
   RelaySocketFactory,
+  RelayWakeSource,
 } from '../relay-client/index.ts';
 import type { ConversationError } from './errors.ts';
 import type { MessageTrace } from './trace.ts';
@@ -44,6 +47,20 @@ export interface ConversationEngineOptions {
   readonly relayUrl?: string;
   /** Socket factory of the relay client; defaults to the browser WebSocket. */
   readonly createSocket?: RelaySocketFactory;
+  /**
+   * Health check the relay client sends after a failed connection, to tell
+   * an exhausted daily quota from an unreachable relay. Defaults to a
+   * `fetch` of `/api/health` on the relay's host, but only when
+   * `createSocket` is left out: with an injected socket and no health check,
+   * none is made and the diagnosis of an outage stays `unknown`.
+   */
+  readonly fetchHealth?: RelayHealthFetch;
+  /**
+   * Signals that wake up a relay client whose reconnection attempts are
+   * paused; defaults to the browser's (tab back to the foreground, network
+   * back).
+   */
+  readonly wakeSource?: RelayWakeSource;
   /**
    * Lock manager that keeps two tabs of one browser from running the same
    * identity at once (they share IndexedDB). One lock manager stands for one
@@ -84,6 +101,11 @@ export interface ConversationEngineOptions {
  * connection state, the server-view frames and the subscription, and nothing
  * else. It gives no access to envelopes, key bundles, registration or keys.
  *
+ * One thing more comes with it: `reconnectNow`, the request for an immediate
+ * connection attempt, so the "retry" of the server view does not wait for
+ * the next automatic attempt. The engine always provides it; it is optional
+ * in the type only so that an object written before it existed still fits.
+ *
  * It has the shape the server-view store expects of a relay
  * (`ServerViewRelay`), so it can be passed to `new ServerViewStore(…)` as
  * is. The type is derived from the relay client, not from the server view:
@@ -97,7 +119,8 @@ export type EngineServerViewRelay = Pick<
   | 'onServerViewEvent'
   | 'subscribeServerView'
   | 'unsubscribeServerView'
->;
+> &
+  Partial<Pick<RelayClient, 'reconnectNow'>>;
 
 /**
  * Why the engine stopped for good. A new engine is needed afterwards.
@@ -133,13 +156,22 @@ export type EngineCloseReason =
  *
  * `idle` → `starting` (local keys and history) → `connecting` → `online`; a
  * drop leads to `reconnecting`, then `connecting` again. `closed` is terminal.
+ *
+ * `reconnecting` covers the whole time the tab is disconnected and not
+ * trying: waiting for the next automatic attempt, or `paused` once the
+ * engine stopped trying by itself. Its `diagnosis` says what to tell the
+ * visitor: daily quota used up (with `resumesAt`), relay unreachable, or
+ * nothing established.
  */
 export type EngineConnection =
   | { readonly status: 'idle' }
   | { readonly status: 'starting' }
   | {
       readonly status: 'connecting';
-      /** 0 for the first connection, then the number of the retry. */
+      /**
+       * 0 for the first connection of a series (the very first one, or the
+       * first after a pause), then the number of the retry.
+       */
       readonly attempt: number;
     }
   | { readonly status: 'online' }
@@ -147,10 +179,48 @@ export type EngineConnection =
       readonly status: 'reconnecting';
       /** Number of the retry being waited for, starting at 1. */
       readonly attempt: number;
-      /** Delay before that retry, in milliseconds. */
+      /**
+       * Delay before the next automatic attempt, in milliseconds, counted
+       * from the moment the state was published. During a quota pause it
+       * runs until one minute after the daily reset. `Infinity` when no
+       * automatic attempt is planned: paused without a resume time.
+       */
       readonly retryInMs: number;
       /** Why the previous attempt or connection ended. */
       readonly cause: RelayDisconnectCause;
+      /**
+       * What is established about the outage. `quota-exceeded`: a free daily
+       * quota of the hosting platform is used up, said only on a recognised
+       * signal. `relay-unreachable`: the health check got no usable answer
+       * (network down, server stopped, anything doubtful). `unknown`:
+       * nothing established (check pending, or the relay answers although
+       * the connection failed).
+       *
+       * The engine always sets this field and the three below. They are
+       * optional only so that a state described without them, as before
+       * they existed, is still valid, and reads as `unknown`, not paused, no
+       * resume time, immediate attempt possible.
+       */
+      readonly diagnosis?: RelayOutageDiagnosis;
+      /**
+       * `true` once the engine stopped trying by itself: the automatic
+       * attempts are used up, or the diagnosis is `quota-exceeded`. A pause
+       * ends with `reconnectNow()`, or by itself: when the tab comes back
+       * to the foreground or the network comes back (not during a quota
+       * pause), and at `resumesAt` for a quota pause.
+       */
+      readonly paused?: boolean;
+      /**
+       * When the relay is expected back, in Unix milliseconds: the next
+       * 00:00 UTC when the diagnosis is `quota-exceeded`, `null` otherwise.
+       * To display in the visitor's time zone.
+       */
+      readonly resumesAt?: number | null;
+      /**
+       * Whether `reconnectNow()` would start a connection attempt at once:
+       * `true` in this state, also during a quota pause.
+       */
+      readonly canRetryNow?: boolean;
     }
   | { readonly status: 'closed'; readonly reason: EngineCloseReason };
 

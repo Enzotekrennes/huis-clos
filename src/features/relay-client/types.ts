@@ -1,7 +1,8 @@
 /**
  * Types of the relay client: what the caller injects (signature, public
- * registration material, socket factory, clock), the observable connection
- * state, and the values handed back by events and requests.
+ * registration material, socket factory, clock, health check, wake-up
+ * signals), the observable connection state with the diagnosis of an outage,
+ * and the values handed back by events and requests.
  *
  * Types only. Binary values keep their wire form (unpadded base64url text),
  * as in the shared frame schemas; only the challenge message and its
@@ -64,7 +65,10 @@ export type RelaySocketFactory = (url: string, handlers: RelaySocketHandlers) =>
 
 /** Source of time and timers. Injected so tests control every delay. */
 export interface RelayClock {
-  /** Current time in milliseconds; only differences are used. */
+  /**
+   * Current time, in Unix milliseconds. Differences time the delays; the
+   * absolute value dates the daily quota reset (00:00 UTC).
+   */
   now(): number;
   /**
    * Runs a callback once, later.
@@ -75,6 +79,42 @@ export interface RelayClock {
    */
   schedule(callback: () => void, delayMs: number): () => void;
 }
+
+/**
+ * What the client reads of the answer to a health check. A `fetch`
+ * `Response` fits.
+ */
+export interface RelayHealthResponse {
+  /** Whether the HTTP status is in the 200 to 299 range. */
+  readonly ok: boolean;
+  /**
+   * Reads the whole body as text.
+   *
+   * @returns The body; rejects when the connection drops while reading.
+   */
+  text(): Promise<string>;
+}
+
+/**
+ * Sends the health check, `GET /api/health`, to the origin of the relay.
+ * Injected so tests answer it without a network.
+ *
+ * @param signal - Aborted when the client stops waiting for the answer
+ *   (timeout, or the check became pointless).
+ * @returns The answer, whatever its status. Rejects when no answer arrives
+ *   (network error, abort).
+ */
+export type RelayHealthFetch = (signal: AbortSignal) => Promise<RelayHealthResponse>;
+
+/**
+ * Tells a client that paused its reconnection attempts that it is worth
+ * trying again: the tab came back to the foreground, or the device got its
+ * network back. Injected so tests fire the signals by hand.
+ *
+ * @param listener - Called on each such signal.
+ * @returns A function that removes the subscription.
+ */
+export type RelayWakeSource = (listener: () => void) => () => void;
 
 /**
  * Public material published by `register`, in wire form. Public keys and
@@ -95,7 +135,10 @@ export interface RelayRegistration {
   intruder?: IntruderDeclaration;
 }
 
-/** Everything a `RelayClient` needs; nothing is defaulted at this level. */
+/**
+ * Everything a `RelayClient` needs; nothing is defaulted at this level. The
+ * two optional entries are features that are simply off when left out.
+ */
 export interface RelayClientConfig {
   /** Room identifier, bound into the signed challenge. */
   roomId: string;
@@ -127,14 +170,34 @@ export interface RelayClientConfig {
    * @returns A number in `[0, 1)`.
    */
   random: () => number;
+  /**
+   * Health check sent after each connection attempt that failed before the
+   * socket opened, to tell an exhausted daily quota from an unreachable
+   * relay. Left out, no check is made and the diagnosis of such a failure
+   * stays `unknown`.
+   */
+  fetchHealth?: RelayHealthFetch;
+  /**
+   * Wake-up signals listened to while the automatic attempts are paused.
+   * Left out, only `reconnectNow()` and the daily quota reset end a pause.
+   */
+  wakeSource?: RelayWakeSource;
 }
 
-/** Caller-facing options: `RelayClientConfig` with browser defaults. */
+/**
+ * Caller-facing options: `RelayClientConfig` with browser defaults (see
+ * `createRelayClient` for each of them).
+ */
 export type RelayClientOptions = Pick<
   RelayClientConfig,
   'roomId' | 'pseudo' | 'sign' | 'registration'
 > &
-  Partial<Pick<RelayClientConfig, 'url' | 'createSocket' | 'clock' | 'random'>>;
+  Partial<
+    Pick<
+      RelayClientConfig,
+      'url' | 'createSocket' | 'clock' | 'random' | 'fetchHealth' | 'wakeSource'
+    >
+  >;
 
 /** Handshake frame that proved the identity: first registration or reconnection. */
 export type RelayAuthStep = 'register' | 'auth';
@@ -145,13 +208,30 @@ export type RelayAuthStep = 'register' | 'auth';
  *
  * - `connect-failed`: the socket never opened. The relay is unreachable or
  *   refused the upgrade (network down, quota exhausted, too many connections
- *   on the room). A browser does not expose which; a caller that needs to
- *   know can call the health endpoint when it sees this cause.
+ *   on the room). A browser does not expose which, so the client asks the
+ *   health check and publishes its verdict as the `diagnosis` of the state.
  * - `handshake-failed`: the socket opened but authentication did not
  *   complete (closed early, timed out, or answered a transient error).
  * - `connection-lost`: an authenticated connection closed.
  */
 export type RelayDisconnectCause = 'connect-failed' | 'handshake-failed' | 'connection-lost';
+
+/**
+ * What the client could establish about an outage, shown to the visitor.
+ *
+ * - `quota-exceeded`: a free daily quota of the hosting platform is used up.
+ *   Said only on a recognised signal: the health check answered so, the
+ *   hosting platform served its daily-limit error page (code 1027) in place
+ *   of the health check, or the relay closed the socket with
+ *   `CLOSE_CODE_QUOTA_EXCEEDED`. The relay comes back at the next 00:00 UTC.
+ * - `relay-unreachable`: the health check got no usable answer (network
+ *   error, timeout, server error, or anything that is not recognised).
+ *   Every doubtful case lands here, never on `quota-exceeded`.
+ * - `unknown`: nothing is established. The health check has not answered
+ *   yet, was not made (the socket had opened, so the relay is reachable), or
+ *   says the relay is in service although the connection failed.
+ */
+export type RelayOutageDiagnosis = 'quota-exceeded' | 'relay-unreachable' | 'unknown';
 
 /**
  * Why the client stopped for good. No reconnection follows; a new client is
@@ -182,12 +262,19 @@ export type RelayCloseReason =
  *
  * `idle` → `connecting` → `authenticating` → `online`; a drop leads to
  * `reconnecting`, then `connecting` again. `closed` is terminal.
+ *
+ * `reconnecting` covers the whole time the client is disconnected and not
+ * trying: waiting for the next automatic attempt, or `paused` once it
+ * stopped trying by itself (attempt cap reached, or daily quota used up).
  */
 export type RelayConnectionState =
   | { status: 'idle' }
   | {
       status: 'connecting';
-      /** 0 for the first connection, then the number of the retry. */
+      /**
+       * 0 for the first connection of a series (the very first one, or the
+       * first after a pause), then the number of the retry.
+       */
       attempt: number;
     }
   | { status: 'authenticating' }
@@ -202,10 +289,42 @@ export type RelayConnectionState =
       status: 'reconnecting';
       /** Number of the retry being waited for, starting at 1. */
       attempt: number;
-      /** Delay before that retry, in milliseconds. */
+      /**
+       * Delay before the next automatic attempt, in milliseconds, counted
+       * from the moment the state was published. During a quota pause it
+       * runs until shortly after the daily reset (`QUOTA_RESUME_MARGIN_MS`).
+       * `Infinity` when no automatic attempt is planned: paused without a
+       * resume time.
+       */
       retryInMs: number;
       /** Why the previous attempt or connection ended. */
       cause: RelayDisconnectCause;
+      /**
+       * What the client established about the outage. The client always
+       * sets this field and the three below; they are optional only so that
+       * a state described without them, as before they existed, is still
+       * valid, and reads as `unknown`, not paused, no resume time.
+       */
+      diagnosis?: RelayOutageDiagnosis;
+      /**
+       * `true` once the client stopped trying by itself: after
+       * `MAX_RECONNECT_ATTEMPTS` failed automatic attempts, or as soon as
+       * the diagnosis is `quota-exceeded`. A pause ends with
+       * `reconnectNow()`, or by itself: when the tab comes back to the
+       * foreground or the network comes back (not during a quota pause), and
+       * at `resumesAt` for a quota pause.
+       */
+      paused?: boolean;
+      /**
+       * When the relay is expected back, in Unix milliseconds: the next
+       * 00:00 UTC when the diagnosis is `quota-exceeded`, `null` otherwise.
+       */
+      resumesAt?: number | null;
+      /**
+       * Whether `reconnectNow()` would start an attempt at once: always
+       * `true` in this state, also during a quota pause.
+       */
+      canRetryNow?: boolean;
     }
   | { status: 'closed'; reason: RelayCloseReason };
 

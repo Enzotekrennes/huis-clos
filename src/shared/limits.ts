@@ -115,6 +115,15 @@ export const CLOSE_CODE_SESSION_REPLACED = 4001;
 export const CLOSE_CODE_ROOM_EXPIRED = 4002;
 
 /**
+ * WebSocket close code sent to a connection when the relay could not serve it
+ * because a free daily quota of the hosting platform is used up. A browser
+ * cannot read the HTTP answer of a refused WebSocket upgrade, but it does see
+ * a close code: the client must then wait for the daily reset (see
+ * `nextQuotaResetAt` in `health.ts`) instead of reconnecting.
+ */
+export const CLOSE_CODE_QUOTA_EXCEEDED = 4003;
+
+/**
  * Maximum number of pending envelopes listed by one `serverview.snapshot`
  * frame: the most recent ones. With the payload preview below and three
  * participants holding a full stock of one-time prekeys, the largest possible

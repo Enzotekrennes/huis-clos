@@ -4,6 +4,10 @@
  * engine on an in-memory IndexedDB, with its own `sessionStorage`), and the
  * helpers that wait for an exchange to settle and read a conversation.
  *
+ * Every tab gets wake-up signals the test fires by hand (`room.wake()`), and
+ * no health check unless the test asks for the simulated relay's
+ * (`healthCheck`): no HTTP request and no browser event is involved.
+ *
  * A tab gets no lock manager unless the test hands it one, so nothing here
  * depends on what the runtime of the tests happens to provide. Test-only:
  * nothing here may be imported by application code.
@@ -17,6 +21,7 @@ import {
   type TabIdentity,
   type TabIdentityStorage,
 } from '../../keystore/index.ts';
+import type { RelayWakeSource } from '../../relay-client/index.ts';
 import { ManualClock } from '../../relay-client/testing/fake-relay.ts';
 import { createConversationEngine, type ConversationEngine } from '../engine.ts';
 import type { ConversationEvent, ConversationMessage, ConversationState } from '../types.ts';
@@ -58,12 +63,24 @@ export interface TabOptions {
   readonly locks?: IdentityLockManager | null | 'browser';
   /** Makes the tab the intruder of the room, impersonating `target`. */
   readonly intruder?: { readonly target: string };
+  /**
+   * Gives the tab the health check of the simulated relay, which it then
+   * asks after each failed connection. Off by default: a test that jumps
+   * the clock over several attempts at once would otherwise also have to
+   * let each check answer.
+   */
+  readonly healthCheck?: boolean;
 }
 
 /** Shared fixtures of one test. */
 export interface Room {
   readonly clock: ManualClock;
   readonly relay: SimulatedRelay;
+  /**
+   * Fires a wake-up signal in every tab of the room, as the browser does
+   * when a tab comes back to the foreground or the network comes back.
+   */
+  wake(): void;
   /**
    * Builds a tab without starting its engine.
    *
@@ -122,6 +139,13 @@ export function mapStorage(entries: Map<string, string>): TabIdentityStorage {
 export function createRoom(maxParticipants?: number): Room {
   const clock = new ManualClock();
   const relay = new SimulatedRelay(() => clock.now(), maxParticipants);
+  const wakeListeners = new Set<() => void>();
+  const wakeSource: RelayWakeSource = (listener) => {
+    wakeListeners.add(listener);
+    return () => {
+      wakeListeners.delete(listener);
+    };
+  };
   /**
    * Builds a tab and its idle engine.
    *
@@ -140,6 +164,8 @@ export function createRoom(maxParticipants?: number): Room {
       clock: options.clock ?? clock,
       relayUrl: RELAY_URL,
       createSocket: relay.createSocket,
+      wakeSource,
+      ...(options.healthCheck === true ? { fetchHealth: relay.fetchHealth } : {}),
       ...(options.locks === 'browser' ? {} : { locks: options.locks ?? null }),
       ...(options.intruder === undefined ? {} : { intruder: options.intruder }),
     });
@@ -151,6 +177,11 @@ export function createRoom(maxParticipants?: number): Room {
   return {
     clock,
     relay,
+    wake: () => {
+      for (const listener of [...wakeListeners]) {
+        listener();
+      }
+    },
     create,
     open: async (pseudo, options) => {
       const tab = create(pseudo, options);

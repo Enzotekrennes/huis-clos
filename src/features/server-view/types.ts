@@ -36,8 +36,10 @@ export interface ServerViewJournalEntry {
 /**
  * Why the store has no trustworthy view.
  *
- * - `relay-unreachable`: the relay connection dropped or cannot be opened;
- *   the relay client keeps retrying and the view comes back by itself.
+ * - `relay-unreachable`: the relay connection dropped or cannot be opened.
+ *   The relay client retries a bounded number of times, and the view comes
+ *   back by itself if one attempt succeeds; `retry()` asks for an attempt
+ *   at once, also after the client stopped trying by itself.
  * - `relay-closed`: the relay client stopped for good (closed, replaced,
  *   rejected, or the room expired); retrying cannot help.
  * - `snapshot-timeout`: the relay did not send the snapshot that was asked
@@ -122,6 +124,14 @@ export interface ServerViewRelay {
    * @returns Whether the request was queued on the current connection.
    */
   unsubscribeServerView(): boolean;
+  /**
+   * Asks for a connection attempt right now instead of waiting for the next
+   * automatic one. Optional: a relay without it is only waited for.
+   *
+   * @returns Whether an attempt was started (`false` unless the relay is
+   *   waiting to reconnect).
+   */
+  reconnectNow?(): boolean;
 }
 
 /**

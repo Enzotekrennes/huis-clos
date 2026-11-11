@@ -48,6 +48,18 @@ const NONCE = Uint8Array.from({ length: 32 }, (_, index) => index);
 /** Signature returned by the fake `sign`: the right length, never verified here. */
 const SIGNATURE = new Uint8Array(64).fill(7);
 
+/**
+ * What a `reconnecting` state adds while the backoff runs and nothing is
+ * established about the outage. The bounded reconnection, the diagnosis and
+ * the pauses have their own test file (`reconnection.test.ts`).
+ */
+const BACKOFF_RUNNING = {
+  diagnosis: 'unknown',
+  paused: false,
+  resumesAt: null,
+  canRetryNow: true,
+} as const;
+
 const ENVELOPE_ID = '3f2b8c1e-5d4a-4e6b-9c7d-1a2b3c4d5e6f';
 const OTHER_ENVELOPE_ID = '7a1c9e2d-4b3f-4a5e-8d6c-0f1e2d3c4b5a';
 
@@ -288,6 +300,7 @@ describe('authentication', () => {
       attempt: 1,
       retryInMs: RECONNECT_BASE_DELAY_MS,
       cause: 'handshake-failed',
+      ...BACKOFF_RUNNING,
     });
     expect(socket.closeCode).toBe(CLOSE_CODE_NORMAL);
     expect(errors.map((error) => error.code)).toEqual(['UNKNOWN_PARTICIPANT']);
@@ -361,6 +374,7 @@ describe('reconnection', () => {
       attempt: 1,
       retryInMs: RECONNECT_BASE_DELAY_MS,
       cause: 'connect-failed',
+      ...BACKOFF_RUNNING,
     });
   });
 
@@ -384,6 +398,7 @@ describe('reconnection', () => {
       attempt: 1,
       retryInMs: RECONNECT_BASE_DELAY_MS,
       cause: 'connection-lost',
+      ...BACKOFF_RUNNING,
     });
 
     clock.advance(RECONNECT_BASE_DELAY_MS - 1);

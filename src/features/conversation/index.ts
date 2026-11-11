@@ -9,8 +9,8 @@
  * the trace filter that removes secrets, the wire formats of the envelope
  * payload and of the encrypted plaintext, the named limits (the bounds on
  * message timestamps among them), the type of the lock manager the engine
- * can be given, and the typed error. The interface imports from this file
- * only.
+ * can be given, the diagnosis of a relay outage the connection state
+ * carries, and the typed error. The interface imports from this file only.
  *
  * Not here: fingerprint computation, the verification store and the
  * key-theft attacker; the engine only gives them access to identity keys
@@ -24,6 +24,7 @@
  */
 export type { ParticipantRole } from '../../shared/frames.ts';
 export { MAX_MESSAGE_TIMESTAMP_MS, type IdentityLockManager } from '../keystore/index.ts';
+export type { RelayDisconnectCause, RelayOutageDiagnosis } from '../relay-client/index.ts';
 export {
   INITIAL_HEADER_LENGTH,
   MAX_CLOCK_LEAD_MS,

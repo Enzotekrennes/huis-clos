@@ -1,7 +1,8 @@
 /**
- * Helpers of the server-view and intruder tests that run inside the local
- * Workers runtime: a test client over a real WebSocket to the Worker, key
- * material the relay accepts, and direct reads of a room's database.
+ * Helpers of the server-view, intruder and quota tests that run inside the
+ * local Workers runtime: a test client over a real WebSocket to the Worker,
+ * key material the relay accepts, direct reads of a room's database, and a
+ * way to make a relay instance fail on demand.
  *
  * Test-only. The test client keeps the raw text of every frame the relay
  * sent, so a test can inspect exactly what left the relay.
@@ -417,4 +418,48 @@ export function queryRoom(
   return runInDurableObject(env.ROOM_RELAY.getByName(roomId), (_relay: RoomRelay, state) =>
     state.storage.sql.exec(query, ...bindings).toArray(),
   );
+}
+
+/** Part of a relay instance a test can make fail, to simulate an outage. */
+export type RelayOperation = 'fetch' | 'recordActivity' | 'dispatch';
+
+/**
+ * Makes one operation of a relay instance throw, as a storage or platform
+ * failure would. The free daily quotas cannot be used up in a test: this
+ * stands for it, with the error message of the test's choice.
+ *
+ * @param name - Name of the instance: a room identifier, or the name of the
+ *   instance the health check calls.
+ * @param operation - Method of the instance to replace: `fetch` (the call
+ *   from the Worker fails), `recordActivity` (the first write of a
+ *   connection fails) or `dispatch` (handling any frame fails).
+ * @param message - Message of the error thrown.
+ * @remarks The replacement lives on the instance in memory; undo it with
+ *   `repairRelay`, since the instance outlives the test.
+ */
+export async function breakRelay(
+  name: string,
+  operation: RelayOperation,
+  message: string,
+): Promise<void> {
+  await runInDurableObject(env.ROOM_RELAY.getByName(name), (relay: RoomRelay) => {
+    Object.defineProperty(relay, operation, {
+      configurable: true,
+      value: () => {
+        throw new Error(message);
+      },
+    });
+  });
+}
+
+/**
+ * Undoes `breakRelay`: the instance uses its own method again.
+ *
+ * @param name - Name of the instance.
+ * @param operation - Method that was replaced.
+ */
+export async function repairRelay(name: string, operation: RelayOperation): Promise<void> {
+  await runInDurableObject(env.ROOM_RELAY.getByName(name), (relay: RoomRelay) => {
+    Reflect.deleteProperty(relay, operation);
+  });
 }

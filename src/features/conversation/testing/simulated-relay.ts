@@ -11,9 +11,10 @@
  * tested against the real relay.
  *
  * It also offers what a test needs and a real relay does not: inspection of
- * the queue, forced disconnections, lost answers, ignored acknowledgements,
- * injected envelopes, and the hooks a correspondent driven by hand uses in
- * place of a connection. Test-only: nothing here may be imported by
+ * the queue, forced disconnections, an exhausted daily quota, the health
+ * check of the deployment (answered as the Worker would), lost answers,
+ * ignored acknowledgements, injected envelopes, and the hooks a
+ * correspondent driven by hand uses in place of a connection. Test-only: nothing here may be imported by
  * application code, and nothing is exported from the feature's public API.
  */
 import {
@@ -44,6 +45,7 @@ import {
 import { actualCounterpart, type Impersonation } from '../../../shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../../../shared/relay-auth.ts';
 import type {
+  RelayHealthResponse,
   RelayRegistration,
   RelaySocket,
   RelaySocketHandlers,
@@ -110,6 +112,8 @@ export class SimulatedRelay {
   private impersonation: Impersonation | null = null;
   private envelopes: QueuedEnvelope[] = [];
   private reachable = true;
+  private quotaExceeded = false;
+  private healthChecks = 0;
   private ignoringAcknowledgements = false;
   private losingNextAcceptance = false;
   private storedCount = 0;
@@ -145,9 +149,9 @@ export class SimulatedRelay {
       handlers,
       nonce: crypto.getRandomValues(new Uint8Array(CHALLENGE_NONCE_BYTES)),
       pseudo: null,
-      open: this.reachable,
+      open: this.reachable && !this.quotaExceeded,
     };
-    if (!this.reachable) {
+    if (!connection.open) {
       queueMicrotask(() => {
         handlers.onClose(CLOSE_CODE_ABNORMAL);
       });
@@ -233,6 +237,50 @@ export class SimulatedRelay {
   }
 
   // --- Faults and test hooks -----------------------------------------------
+
+  /**
+   * Health check of the simulated deployment, to inject in an engine along
+   * with `createSocket`. It answers as the Worker would: a network error
+   * while the relay is unreachable, 503 `quota-exceeded` while the daily
+   * quota is used up, 200 `ok` otherwise.
+   *
+   * @returns The answer; rejects while the relay is unreachable.
+   */
+  readonly fetchHealth = (): Promise<RelayHealthResponse> => {
+    this.healthChecks += 1;
+    if (!this.reachable) {
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+    const status = this.quotaExceeded ? 'quota-exceeded' : 'ok';
+    return Promise.resolve({
+      ok: !this.quotaExceeded,
+      text: () => Promise.resolve(JSON.stringify({ status })),
+    });
+  };
+
+  /**
+   * Counts the health checks received so far.
+   *
+   * @returns The number of calls to `fetchHealth`.
+   */
+  healthCheckCount(): number {
+    return this.healthChecks;
+  }
+
+  /**
+   * Uses up, or gives back, the daily quota of the simulated deployment.
+   *
+   * @param exceeded - When true, every open socket drops, new sockets fail
+   *   to open and the health check answers `quota-exceeded`.
+   */
+  setQuotaExceeded(exceeded: boolean): void {
+    this.quotaExceeded = exceeded;
+    if (exceeded) {
+      for (const connection of [...this.connections]) {
+        this.drop(connection, CLOSE_CODE_ABNORMAL);
+      }
+    }
+  }
 
   /**
    * Makes the relay unreachable or reachable again.

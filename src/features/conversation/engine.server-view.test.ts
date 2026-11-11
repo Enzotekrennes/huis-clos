@@ -109,7 +109,7 @@ describe('getServerViewRelay', () => {
     expect(refused.engine.getServerViewRelay()).toBeNull();
   });
 
-  it('lets through the connection state and the server view, and nothing else', async () => {
+  it('lets through the connection state, the server view and the retry request, and nothing else', async () => {
     const room = createRoom();
     const alice = await room.open('Alice');
     await online(alice);
@@ -121,6 +121,7 @@ describe('getServerViewRelay', () => {
       'onServerViewEvent',
       'onServerViewSnapshot',
       'onState',
+      'reconnectNow',
       'subscribeServerView',
       'unsubscribeServerView',
     ]);

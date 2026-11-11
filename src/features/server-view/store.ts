@@ -171,9 +171,12 @@ export class ServerViewStore {
    * good.
    *
    * @remarks Moves to `loading` and sends `serverview.subscribe` when the
-   *   relay client is online; when it is not, the request leaves with the
-   *   next authenticated connection, and the state returns to `error` if
-   *   that connection fails.
+   *   relay client is online. When the error was `relay-unreachable`, also
+   *   asks the relay client for a connection attempt right now
+   *   (`reconnectNow`), instead of waiting for its next automatic attempt,
+   *   which may be half a minute away or not planned at all; the request
+   *   leaves with the connection once it is authenticated, and the state
+   *   returns to `error` if the attempt fails.
    */
   retry(): void {
     if (
@@ -183,12 +186,18 @@ export class ServerViewStore {
     ) {
       return;
     }
+    const unreachable = this.state.reason === 'relay-unreachable';
     this.setState({
       status: 'loading',
       snapshot: this.state.snapshot,
       journal: this.state.journal,
     });
     this.requestSnapshot();
+    if (unreachable) {
+      // Last, so that an attempt that fails at once leaves the store in
+      // `error`, not in a `loading` nothing would end.
+      this.relay.reconnectNow?.();
+    }
   }
 
   /**
