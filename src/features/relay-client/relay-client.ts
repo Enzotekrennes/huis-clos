@@ -252,11 +252,14 @@ export class RelayClient {
    * `unsubscribeServerView` ends the view of the other as well.
    *
    * @param onSent - Called once, right after the `serverview.subscribe` frame
-   *   of this call is written to the socket. Like any frame it may first wait
-   *   for the send budget, up to `SEND_WINDOW_MS`: a caller that times the
-   *   relay's answer starts counting here, not at the call. Not called when
-   *   the method returns `false`, nor when the connection drops before the
-   *   frame is written.
+   *   of this call is written to the socket. Like any frame it first waits
+   *   behind every frame already queued, and the queue only empties at
+   *   `SEND_BUDGET_FRAMES` frames per sliding window of `SEND_WINDOW_MS`: the
+   *   wait is not bounded by one window (behind 180 queued frames it lasts
+   *   about nine, close to 100 s). A caller that times the relay's answer
+   *   therefore starts counting here, not at the call. Not called when the
+   *   method returns `false`, nor when the connection drops before the frame
+   *   is written.
    * @returns `true` when the request was queued on the current connection;
    *   `false` when the client is not `online`, in which case the request is
    *   sent as soon as a connection is authenticated (never on a `closed`
