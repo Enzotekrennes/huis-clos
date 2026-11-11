@@ -7,17 +7,19 @@
  * on it has the attacker really try to decrypt every message of the
  * conversation, those already there and those that come later, and publishes
  * for each one what the attacker obtained. Nothing is marked by rule:
- * `readable` means an AEAD decryption by the attacker succeeded, `unreadable`
- * that it really tried and failed or that none of the stolen keys applies,
- * and an entry on which no such thing can be said is `not-evaluated` and
- * counted apart.
+ * `readable` means an AEAD decryption by the attacker succeeded and gave a
+ * text, `unreadable` that it really tried and failed or that none of the
+ * stolen keys applies, and an entry for which there is no verdict to show is
+ * `not-evaluated` and counted apart.
  *
  * Data only: no React, no DOM. It reads the conversation engine and never
  * writes to it; the copy and everything derived from it live in the memory of
  * this object and nowhere else (no key store, no relay), so a reload of the
- * tab ends the simulation. The copy does not outlive the session either: the
- * store returns to `idle` by itself when the engine closes or no longer holds
- * a session with the correspondent.
+ * tab ends the simulation. The store also returns to `idle` by itself when
+ * the engine closes or shows no session any more with the correspondent. It
+ * does not detect a session that the engine replaces by another one while
+ * staying open: the simulation then goes on against the copy of the replaced
+ * session, and the messages of the new one are unreadable for the attacker.
  */
 import {
   stealState,
@@ -87,7 +89,9 @@ function messageKey(message: Pick<ConversationMessage, 'id' | 'direction'>): str
 /**
  * Tells whether the engine runs a session with a correspondent: it is not
  * closed and its state shows a session for that conversation. A connection
- * being re-established counts as running.
+ * being re-established counts as running. This is the one rule that says
+ * whether a theft can be simulated: `canSteal` exposes it, `steal` applies
+ * it, and the simulation ends when it stops holding.
  *
  * @param engineState - Snapshot of the engine.
  * @param peer - Pseudo of the correspondent.
@@ -251,6 +255,33 @@ export class KeyTheftStore {
   }
 
   /**
+   * Tells whether a theft can be simulated right now on the session with a
+   * correspondent: the engine is not closed and its state shows a session
+   * with that correspondent. `steal` applies this very rule before copying
+   * anything; the interface uses it to enable its button, or to say why the
+   * button is disabled.
+   *
+   * The field `hasSession` of the engine state does not answer alone: an
+   * engine closed without erasing its data (stopped, or closed because the
+   * same identity connected elsewhere) goes on showing it `true`.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns `true` while the running engine holds a session with the
+   *   correspondent, a connection being re-established included; `false`
+   *   when no session was opened with this correspondent or when the engine
+   *   is closed. `steal(peer)` answers `NO_SESSION` whenever this is `false`.
+   * @remarks A plain read of the engine's current state snapshot: it
+   *   subscribes to nothing, copies no key, changes nothing in this store
+   *   and notifies no one, so it may be called while rendering. The answer
+   *   follows the engine's state, not this store's: the store does not
+   *   notify when it changes, so a component that shows it must re-render on
+   *   the engine's snapshots.
+   */
+  canSteal(peer: string): boolean {
+    return runsSessionWith(this.source.getState(), peer);
+  }
+
+  /**
    * Copies the state of the session with a correspondent, as it is right
    * now, and starts evaluating the conversation against that copy. A theft
    * already in progress is replaced: its copy and its verdicts are dropped,
@@ -258,8 +289,9 @@ export class KeyTheftStore {
    *
    * @param peer - Pseudo of the correspondent.
    * @returns `{ ok: true }`, or `{ ok: false, reason: 'NO_SESSION' }` when
-   *   the tab runs no session with this correspondent (none was opened, or
-   *   the engine is closed); the state is then left as it was.
+   *   `canSteal(peer)` is `false` (no session was opened, or the engine is
+   *   closed), or when the engine hands out no session although its state
+   *   shows one; the state is then left as it was.
    * @throws {DoubleRatchetError} `INVALID_STATE` when the engine hands out a
    *   session state the Double Ratchet does not accept (never in practice);
    *   a theft already in progress is then left as it was.
@@ -267,14 +299,13 @@ export class KeyTheftStore {
    *   modified, nothing is written to the key store and nothing is sent.
    */
   steal(peer: string): StealOutcome {
+    if (!this.canSteal(peer)) {
+      return { ok: false, reason: 'NO_SESSION' };
+    }
     const engineState = this.source.getState();
     const stolenSessionState = this.source.getSerializedSessionState(peer);
     const associatedData = this.source.getSessionAssociatedData(peer);
-    if (
-      !runsSessionWith(engineState, peer) ||
-      stolenSessionState === null ||
-      associatedData === null
-    ) {
+    if (stolenSessionState === null || associatedData === null) {
       return { ok: false, reason: 'NO_SESSION' };
     }
     const attacker = stealState(stolenSessionState, associatedData, this.random);
@@ -300,8 +331,11 @@ export class KeyTheftStore {
    * dropped, the subscription to the engine is removed and the state returns
    * to `idle`. Does nothing on an idle store.
    *
-   * The store does the same by itself when the engine closes or no longer
-   * holds a session with the correspondent.
+   * The store does the same by itself when the engine closes or shows no
+   * session any more with the correspondent. It does not when the engine
+   * replaces the session by another one while staying open: that is not
+   * detected, and the simulation goes on against the copy of the replaced
+   * session (see `KeyTheftState`).
    */
   reset(): void {
     if (this.theft === null) {
@@ -314,9 +348,9 @@ export class KeyTheftStore {
 
   /**
    * Reacts to a new snapshot of the engine: ends the simulation when the
-   * session it was taken from is gone, otherwise has the attacker try the
-   * messages it has not tried yet and publishes the state when an entry was
-   * added, replaced or moved.
+   * engine is closed or shows no session any more with the correspondent,
+   * otherwise has the attacker try the messages it has not tried yet and
+   * publishes the state when an entry was added, replaced or moved.
    *
    * @param engineState - New snapshot of the engine.
    */
@@ -327,7 +361,8 @@ export class KeyTheftStore {
     }
     if (!runsSessionWith(engineState, theft.peer)) {
       // The engine is closed (stopped, room left, refused) or the session
-      // was erased: a copy of it must not stay in this store.
+      // was erased: a copy of it must not stay in this store. A session
+      // replaced by another one is not seen here: the rule still holds.
       this.reset();
       return;
     }

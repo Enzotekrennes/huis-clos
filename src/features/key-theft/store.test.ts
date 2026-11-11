@@ -1,13 +1,15 @@
 /**
  * Integration tests of the key-theft simulation: two real conversation
- * engines (Alice, the victim, and Bob) with the real protocol, the real key
- * store on an in-memory IndexedDB and the real relay client talking to the
- * simulated relay. The store copies Alice's real session state and the
- * attacker really tries every message of her conversation.
+ * engines (Alice and Bob) with the real protocol, the real key store on an
+ * in-memory IndexedDB and the real relay client talking to the simulated
+ * relay. The store copies the real session state of the victim (Alice, unless
+ * a test says otherwise) and the attacker really tries every message of that
+ * conversation.
  *
  * The last group uses a source made by hand, for what the two real engines
- * do not get into here: entries the engine never lists, a session erased
- * while the engine stays open, and the other reasons an engine closes for.
+ * do not get into here: entries the engine never lists, a session erased or
+ * withheld while the engine stays open, and the other reasons an engine
+ * closes for.
  */
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +31,7 @@ import {
 import {
   createConversationEngine,
   encodePayload,
+  localOpeningWins,
   type ConversationEngine,
   type ConversationEngineState,
   type ConversationMessage,
@@ -165,7 +168,7 @@ async function settle(...tabs: Tab[]): Promise<void> {
   }
 }
 
-/** Alice (the victim), Bob, and the helpers of a test conversation. */
+/** Alice, Bob, and the helpers of a test conversation. */
 interface Conversation {
   readonly room: Room;
   readonly alice: Tab;
@@ -179,6 +182,16 @@ interface Conversation {
    * @returns The identifier of the message on the sender's side.
    */
   readonly say: (from: Tab, text: string) => Promise<string>;
+}
+
+/**
+ * Names the correspondent of a tab: Alice and Bob only talk to each other.
+ *
+ * @param tab - Alice's tab or Bob's.
+ * @returns The pseudo of the other one.
+ */
+function correspondentOf(tab: Tab): string {
+  return tab.pseudo === 'Alice' ? 'Bob' : 'Alice';
 }
 
 /**
@@ -198,7 +211,7 @@ async function openConversation(): Promise<Conversation> {
     say: async (from, text) => {
       // Both tabs stay within the frame budget of the relay client.
       room.clock.advance(SECOND_MS);
-      const id = await from.engine.sendMessage(from === alice ? 'Bob' : 'Alice', text);
+      const id = await from.engine.sendMessage(correspondentOf(from), text);
       await settle(alice, bob);
       return id;
     },
@@ -283,13 +296,13 @@ function stolen(store: KeyTheftStore): Extract<KeyTheftState, { status: 'stolen'
 }
 
 /**
- * Returns the messages of the victim's conversation with Bob.
+ * Returns the messages of the victim's conversation with its correspondent.
  *
- * @param tab - Victim.
+ * @param tab - Victim: Alice in most tests.
  * @returns The messages, in conversation order.
  */
 function messagesOf(tab: Tab): readonly ConversationMessage[] {
-  return tab.engine.getState().conversations.Bob?.messages ?? [];
+  return tab.engine.getState().conversations[correspondentOf(tab)]?.messages ?? [];
 }
 
 /**
@@ -1024,6 +1037,179 @@ describe('the end of the simulation with the engine', () => {
       '< après la reconnexion: read "après la reconnexion"',
     ]);
   });
+
+  it('goes on against the copy when the engine replaces the session without closing', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    // Both sides open a session at the same time. Only one is kept: the side
+    // whose opening loses replaces its session by the other's, in one step
+    // and without closing. That side is the victim here.
+    const aliceWins = localOpeningWins(
+      alice.engine.getLocalIdentityKey(),
+      bob.engine.getLocalIdentityKey(),
+    );
+    const [victim, peer] = aliceWins ? [bob, alice] : [alice, bob];
+    victim.engine.setCapriciousNetwork(true);
+    peer.engine.setCapriciousNetwork(true);
+    await say(victim, 'ouverture perdue');
+    await say(peer, 'ouverture gardée');
+    const store = theftStoreOf(room, victim);
+    expect(store.steal(peer.pseudo)).toEqual({ ok: true });
+    const copy = stolen(store).stolenSessionState;
+    expect(copy).toBe(victim.engine.getSerializedSessionState(peer.pseudo));
+
+    victim.engine.setCapriciousNetwork(false);
+    peer.engine.setCapriciousNetwork(false);
+    await settle(alice, bob);
+
+    // The victim's engine is open and still has a session with its
+    // correspondent, but another one: the session that was copied is gone.
+    const engineState = victim.engine.getState();
+    expect(engineState.connection.status).toBe('online');
+    expect(engineState.conversations[peer.pseudo]).toMatchObject({
+      hasSession: true,
+      sessionRole: 'responder',
+    });
+    expect(victim.engine.getSerializedSessionState(peer.pseudo)).not.toBe(copy);
+    // The store does not notice: it still simulates on the copy it took.
+    expect(stolen(store).stolenSessionState).toBe(copy);
+    expect(store.canSteal(peer.pseudo)).toBe(true);
+
+    await say(victim, 'suite 1');
+    await say(peer, 'suite 2');
+
+    // Nothing of the new session is within reach of the old state.
+    expect(verdicts(victim, store)).toEqual([
+      '> ouverture perdue: MESSAGE_KEY_ERASED',
+      '< ouverture gardée: RATCHET_KEY_AFTER_THEFT',
+      '> suite 1: RATCHET_KEY_AFTER_THEFT',
+      '< suite 2: RATCHET_KEY_AFTER_THEFT',
+    ]);
+    expect(stolen(store).stolenSessionState).toBe(copy);
+    expect(stolen(store).counts).toMatchObject({
+      total: 4,
+      readable: 0,
+      unreadable: 4,
+      notEvaluated: 0,
+    });
+    expect(stolen(store).recovery).toEqual({
+      victimMessageId: entryWithText(victim, store, 'suite 1').id,
+      peerMessageId: entryWithText(victim, store, 'ouverture gardée').id,
+    });
+  });
+});
+
+describe('whether a theft can be simulated', () => {
+  it('says yes only while the running engine holds a session with the correspondent', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    const store = theftStoreOf(room, alice);
+
+    // No session yet: Alice and Bob have not written to each other.
+    expect(store.canSteal('Bob')).toBe(false);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+
+    // A session exists on Alice's side as soon as she has written.
+    await say(alice, 'bonjour');
+    expect(store.canSteal('Bob')).toBe(true);
+    expect(store.canSteal('Nobody')).toBe(false);
+    await say(bob, 'salut');
+    expect(store.canSteal('Bob')).toBe(true);
+
+    // A connection being re-established is not a closed engine.
+    room.relay.disconnect('Alice');
+    await vi.waitFor(() => {
+      expect(alice.engine.getState().connection.status).toBe('reconnecting');
+    });
+    expect(store.canSteal('Bob')).toBe(true);
+    expect(store.steal('Bob')).toEqual({ ok: true });
+    expect(store.canSteal('Bob')).toBe(true);
+  });
+
+  it('says no once the engine is stopped, although its state still shows the session', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const store = theftStoreOf(room, alice);
+    expect(store.canSteal('Bob')).toBe(true);
+
+    await alice.engine.stop();
+
+    // The stopped engine kept its data: this field alone would say yes.
+    expect(alice.engine.getState().conversations.Bob?.hasSession).toBe(true);
+    expect(store.canSteal('Bob')).toBe(false);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+  });
+
+  it('says no once the victim has left the room', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const store = theftStoreOf(room, alice);
+    expect(store.canSteal('Bob')).toBe(true);
+
+    await alice.engine.leave();
+
+    expect(store.canSteal('Bob')).toBe(false);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+  });
+
+  it('only reads the state of the engine, as a component rendering would need', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const { engine } = alice;
+    const source = {
+      getState: vi.fn(() => engine.getState()),
+      subscribe: vi.fn((listener: (state: ConversationEngineState) => void) =>
+        engine.subscribe(listener),
+      ),
+      getSerializedSessionState: vi.fn((peer: string) => engine.getSerializedSessionState(peer)),
+      getSessionAssociatedData: vi.fn((peer: string) => engine.getSessionAssociatedData(peer)),
+    } satisfies KeyTheftSource;
+    const store = new KeyTheftStore(source, { now: () => room.clock.now() });
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+    const sessionBefore = engine.getSerializedSessionState('Bob');
+
+    // On an idle store, asked again and again as renders do.
+    const idle = store.getState();
+    expect([store.canSteal('Bob'), store.canSteal('Bob'), store.canSteal('Nobody')]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(source.getState).toHaveBeenCalledTimes(3);
+    expect(source.subscribe).not.toHaveBeenCalled();
+    expect(source.getSerializedSessionState).not.toHaveBeenCalled();
+    expect(source.getSessionAssociatedData).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(idle);
+    expect(notifications).not.toHaveBeenCalled();
+
+    // And while a theft is in progress.
+    store.steal('Bob');
+    const inProgress = store.getState();
+    for (const spy of [
+      source.getState,
+      source.subscribe,
+      source.getSerializedSessionState,
+      source.getSessionAssociatedData,
+      notifications,
+    ]) {
+      spy.mockClear();
+    }
+    expect(store.canSteal('Bob')).toBe(true);
+    expect(source.getState).toHaveBeenCalledTimes(1);
+    expect(source.subscribe).not.toHaveBeenCalled();
+    expect(source.getSerializedSessionState).not.toHaveBeenCalled();
+    expect(source.getSessionAssociatedData).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(inProgress);
+    expect(notifications).not.toHaveBeenCalled();
+    expect(engine.getSerializedSessionState('Bob')).toBe(sessionBefore);
+  });
 });
 
 /** A victim's session made by hand, for sources that are not a conversation engine. */
@@ -1248,15 +1434,32 @@ describe('on a source made by hand', () => {
     expect(store.getState()).toEqual({ status: 'idle' });
     expect(handMade.activeSubscriptions()).toBe(0);
     expect(notifications).toHaveBeenCalledTimes(2);
+    expect(store.canSteal('Bob')).toBe(false);
     expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
 
     // Likewise when the conversation itself is gone.
     handMade.show({ conversation: { hasSession: true, messages: [] } });
+    expect(store.canSteal('Bob')).toBe(true);
     expect(store.steal('Bob')).toEqual({ ok: true });
     handMade.show({ conversation: null });
 
     expect(store.getState()).toEqual({ status: 'idle' });
     expect(handMade.activeSubscriptions()).toBe(0);
+    expect(store.canSteal('Bob')).toBe(false);
+  });
+
+  it('refuses the theft when the source shows a session it does not hand out', () => {
+    // The one case in which `canSteal` says yes and `steal` still refuses.
+    const handMade = handMadeSource(handMadeSession(), []);
+    const store = new KeyTheftStore({ ...handMade.source, getSerializedSessionState: () => null });
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    expect(store.canSteal('Bob')).toBe(true);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+    expect(notifications).not.toHaveBeenCalled();
   });
 
   it.each<EngineCloseReason>([
@@ -1281,12 +1484,15 @@ describe('on a source made by hand', () => {
       conversation,
     });
     expect(store.getState().status).toBe('stolen');
+    expect(store.canSteal('Bob')).toBe(true);
 
     handMade.show({ connection: { status: 'closed', reason }, conversation });
 
     expect(store.getState()).toEqual({ status: 'idle' });
     expect(handMade.activeSubscriptions()).toBe(0);
-    // The session is still handed out by the closed engine; it is not copied.
+    // The session is still shown and handed out by the closed engine; it is
+    // not copied.
+    expect(store.canSteal('Bob')).toBe(false);
     expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
     expect(handMade.activeSubscriptions()).toBe(0);
   });

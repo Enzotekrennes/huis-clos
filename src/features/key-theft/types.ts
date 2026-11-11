@@ -94,11 +94,13 @@ export type KeyTheftNotEvaluatedReason = 'NO_PAYLOAD' | 'INVALID_PAYLOAD' | 'INV
  * What the simulation says about one message. The status is never set by a
  * rule about the conversation:
  *
- * - `readable`: an AEAD decryption by the attacker succeeded;
+ * - `readable`: an AEAD decryption by the attacker succeeded and the bytes it
+ *   gave decode as a message, so there is a text to show;
  * - `unreadable`: the attacker really tried and failed, or none of the
  *   stolen keys applies to the message;
- * - `not-evaluated`: everything else. The entry says nothing about what the
- *   attacker can or cannot do.
+ * - `not-evaluated`: there is no verdict to show, for one of the reasons of
+ *   `KeyTheftNotEvaluatedReason`. The entry counts neither as readable nor as
+ *   unreadable.
  */
 export type KeyTheftVerdict =
   | {
@@ -131,7 +133,7 @@ export interface KeyTheftMessage {
    * transit at that instant counts as `after-theft`.
    */
   readonly period: ObservedPeriod;
-  /** Result of the attempt, or the absence of one. */
+  /** What the simulation says about the message. */
   readonly verdict: KeyTheftVerdict;
   /**
    * What the attacker tried, step by step; `null` when no attempt was made
@@ -195,10 +197,20 @@ export interface KeyTheftRecovery {
  * Observable state of the simulation.
  *
  * The store leaves `stolen` for `idle` on `reset()`, and by itself as soon as
- * the engine is closed (whatever the reason: stopped, room left, refused or
- * replaced) or holds no session any more with the correspondent: the copy
- * never outlives the session it was taken from in this tab. A reconnection
- * to the relay changes nothing.
+ * the engine is closed (whatever the reason: stopped, room left, refused by
+ * the relay, same identity connected elsewhere) or its state shows no session
+ * any more with the correspondent. A reconnection to the relay changes
+ * nothing.
+ *
+ * A session that the engine replaces by another one while staying open is
+ * not detected: when the correspondent opens a new session (for instance a
+ * simultaneous opening that the local side lost, or a new identity key), the
+ * conversation still has a session, so the store stays `stolen` with the copy
+ * of a session the tab no longer holds. The simulation goes on against that
+ * copy, and the messages of the new session are unreadable for the attacker,
+ * which is what holding the old state gives; their ratchet keys were
+ * generated after the theft, so they locate `recovery` like any other such
+ * message.
  */
 export type KeyTheftState =
   | {
@@ -236,6 +248,7 @@ export type KeyTheftState =
  * - `NO_SESSION`: the tab runs no session with this correspondent, so there
  *   is no state to copy: none was opened yet, or the engine is closed (a
  *   closed engine may still hold a session in memory; it is not stolen from).
+ *   `KeyTheftStore.canSteal` tells it beforehand.
  */
 export type StealOutcome =
   { readonly ok: true } | { readonly ok: false; readonly reason: 'NO_SESSION' };
