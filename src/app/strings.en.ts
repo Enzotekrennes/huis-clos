@@ -48,6 +48,7 @@ const PRIVACY: PrivacyStrings = {
       'The relay is the server that passes messages between the tabs of a room. For each participant, it records:',
     items: [
       'the pseudo chosen on entering the room, and the time of registration;',
+      'their role, participant or intruder, and, for the intruder, the participant it impersonates;',
       'their public keys: identity key, signed prekey and its signature, one-time prekeys;',
       'the encrypted envelopes waiting for their recipient, with the pseudo of the sender, that of the recipient and the time of arrival.',
     ],
@@ -59,10 +60,10 @@ const PRIVACY: PrivacyStrings = {
         'A one-time prekey is deleted as soon as it is handed to a correspondent. An envelope is deleted as soon as its recipient acknowledges it; the relay then keeps nothing of it, not even its identifier.',
       ],
       [
-        'Everything else, pseudos and public keys included, is erased with the room, 24 h after the last activity of a connected participant. An expired room is never served again; if the free daily quota prevents erasing it on time, the erasure is tried again every hour.',
+        'Everything else, pseudos and public keys included, is erased with the room about 24 h after a participant last exchanged with the relay. An expired room is never served again. If a free quota of the host prevents the erasure, it is tried again, but it may then wait for the next visit to the room.',
       ],
       [
-        'The other participants of the room see your pseudo and your public keys in the server view. If one of them takes the intruder role, the relay, in a malicious mode announced to everyone, hands them the encrypted messages meant for their target. Choose a pseudo that does not identify you.',
+        'The other participants of the room receive, in the server view, your pseudo, your public keys, your registration time, whether you are online and, for each encrypted message waiting, its sender, its recipient, its time and the start of its ciphertext. If one of them takes the intruder role, the relay, in a malicious mode announced to everyone, hands them the encrypted messages meant for their target. Choose a pseudo that does not identify you.',
       ],
     ],
   },
@@ -76,7 +77,7 @@ const PRIVACY: PrivacyStrings = {
         'The tab also keeps, until it is closed (sessionStorage), the room and the pseudo it plays, whether teaching mode is on and, for the intruder, its target. The chosen language is kept in localStorage.',
       ],
       [
-        '“Leave the room” erases the keys, sessions and history of that room from this browser. To erase everything, delete the data of this site in the settings of your browser.',
+        '“Leave the room” erases the keys, sessions and history of this pseudo in this room from this browser. To erase everything, delete the data of this site in the settings of your browser.',
       ],
     ],
   },
@@ -87,12 +88,12 @@ const PRIVACY: PrivacyStrings = {
         'The site and the relay are hosted by Cloudflare. As such, Cloudflare processes your IP address and the technical data of the connection.',
       ],
       [
-        'The relay itself does not record your IP address. The lines it writes to its logs hold only event names, error codes and counts: no pseudo, no key, no room identifier. The automatic log of each request is switched off.',
+        'The relay itself does not record your IP address. The lines the code of the relay writes to its logs hold only event names, error codes and counts: no pseudo, no key, no room identifier. The automatic log of each request is switched off.',
       ],
       [
-        'To find out what Cloudflare keeps, where and for how long, see its ',
+        'Cloudflare is an American company: this data may be processed outside the European Union, in particular in the United States. Its ',
         { text: 'privacy policy', href: HOST_PRIVACY_POLICY_URL },
-        '.',
+        ' describes the safeguards it applies to these transfers, and what it keeps, where and for how long.',
       ],
     ],
   },
@@ -116,14 +117,14 @@ const PRIVACY: PrivacyStrings = {
     title: 'Your rights',
     paragraphs: [
       [
-        'You may ask for access to your data, for its correction or its erasure, and object to its processing.',
+        'You may ask for access to your data, for its correction, its erasure or the restriction of its processing, and object to its processing.',
       ],
     ],
     contactIntro: 'To exercise these rights, write to the author.',
     contactLabel: 'Contact:',
     after: [
       [
-        'In practice, the data of the relay erases itself 24 h after the last activity of the room, and the data in your browser is erased from its settings.',
+        'In practice, the data of the relay erases itself about 24 h after a participant last exchanged with the relay, and the data in your browser is erased from its settings.',
       ],
       [
         'You may also lodge a complaint with the ',

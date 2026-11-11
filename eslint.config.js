@@ -5,7 +5,9 @@
  * TypeScript file, React hooks rules on the app, and eslint-plugin-jsdoc to
  * require TSDoc on functions, classes and exported arrow functions without
  * duplicating TypeScript types. Inside `src/`, a feature is imported through
- * its `index.ts` only (`featureBoundary`). Formatting is left to Prettier.
+ * its `index.ts`, and its `testing/` fixtures only from specs, test support
+ * files and other fixtures, so they never enter the bundle
+ * (`featureBoundary`). Formatting is left to Prettier.
  */
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
@@ -18,29 +20,46 @@ import tseslint from 'typescript-eslint';
  * Builds the rule that keeps an import from reaching inside a feature
  * (`src/features/<name>/`): a feature is used through its `index.ts`. The one
  * other door is its `testing/` folder, which holds test fixtures that are
- * deliberately left out of the public API so they are never bundled.
+ * deliberately left out of the public API; it is open to test files only
+ * (`TEST_FILES`), so a fixture never ends up in the bundle.
  *
  * @param feature - Regular expression source matching an import path up to
  *   and including the folder of the feature, as written from the files the
  *   rule applies to.
+ * @param fixtures - Whether the files the rule applies to may import
+ *   `testing/` fixtures.
  * @returns The `rules` entry for one configuration object.
  */
-function featureBoundary(feature) {
-  return {
-    'no-restricted-imports': [
-      'error',
-      {
-        patterns: [
-          {
-            regex: `${feature}(?!index\\.ts$|testing/)`,
-            message:
-              'Import a feature through its index.ts (or its testing/ fixtures, from a spec). Export what is missing from that index.ts.',
-          },
-        ],
-      },
-    ],
-  };
+function featureBoundary(feature, fixtures) {
+  const patterns = fixtures
+    ? [
+        {
+          regex: `${feature}(?!index\\.ts$|testing/)`,
+          message:
+            'Import a feature through its index.ts, or its testing/ fixtures. Export what is missing from that index.ts.',
+        },
+      ]
+    : [
+        {
+          regex: `${feature}(?!index\\.ts$)`,
+          message:
+            'Import a feature through its index.ts. Export what is missing from that index.ts.',
+        },
+        {
+          regex: '(^|/)testing/',
+          message:
+            'Test fixtures (testing/) are imported by specs, test support files and other fixtures only: imported here, they would enter the bundle.',
+        },
+      ];
+  return { 'no-restricted-imports': ['error', { patterns }] };
 }
+
+/** Files that may import test fixtures: specs, test support files, fixtures themselves. */
+const TEST_FILES = [
+  'src/**/*.test.{ts,tsx}',
+  'src/**/test-support.ts',
+  'src/features/*/testing/**',
+];
 
 export default tseslint.config(
   {
@@ -102,22 +121,33 @@ export default tseslint.config(
   // outside the app and import single files of a feature on purpose. An
   // `index.ts` may load React components the Workers runtime cannot take, and
   // the session forged by an end-to-end spec needs internals no public API
-  // exposes.
+  // exposes. Each place has two blocks: shipped code, which may not import a
+  // fixture, and test files (`TEST_FILES`), which may.
   {
     // The app and everything else outside the features.
     files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/features/**', ...TEST_FILES],
+    rules: featureBoundary('/features/[^/]+/', false),
+  },
+  {
+    files: TEST_FILES,
     ignores: ['src/features/**'],
-    rules: featureBoundary('/features/[^/]+/'),
+    rules: featureBoundary('/features/[^/]+/', true),
   },
   {
     // A file at the root of a feature: `../<other feature>/…`.
     files: ['src/features/*/*.{ts,tsx}'],
-    rules: featureBoundary('^\\.\\./[^./][^/]*/'),
+    ignores: TEST_FILES,
+    rules: featureBoundary('^\\.\\./[^./][^/]*/', false),
+  },
+  {
+    files: ['src/features/*/*.test.{ts,tsx}', 'src/features/*/test-support.ts'],
+    rules: featureBoundary('^\\.\\./[^./][^/]*/', true),
   },
   {
     // A fixture in `testing/`: `../../<other feature>/…`.
     files: ['src/features/*/testing/*.{ts,tsx}'],
-    rules: featureBoundary('^\\.\\./\\.\\./[^./][^/]*/'),
+    rules: featureBoundary('^\\.\\./\\.\\./[^./][^/]*/', true),
   },
   {
     files: ['*.config.ts', 'e2e/**/*.ts'],

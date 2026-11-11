@@ -146,6 +146,8 @@ describe('contactText', () => {
   it.each([
     ['mailto:contact@example.org', 'contact@example.org'],
     ['mailto:pr%C3%A9nom@example.org', 'prénom@example.org'],
+    // A malformed escape is shown as written instead of breaking the page.
+    ['mailto:a%E0%A4%A@example.org', 'a%E0%A4%A@example.org'],
     ['https://example.org/', 'example.org'],
     ['https://example.org/contact/', 'example.org/contact'],
     ['https://example.org/form?lang=fr', 'example.org/form?lang=fr'],

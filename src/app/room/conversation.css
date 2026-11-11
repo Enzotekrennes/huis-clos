@@ -138,7 +138,12 @@
   color: var(--color-text);
 }
 
-/* Work area: thread alone today, server view beside or under it later (T14). */
+/*
+ * Work area: the room (thread and composer) and, once the server view is
+ * shown, its panel. One row here; the rules below add the panel as a tab
+ * under 640 px, docked under the thread from 640 to 1023 px, and as a column
+ * on the right from 1024 px.
+ */
 .room-screen__work {
   display: grid;
   grid-template-rows: minmax(0, 1fr);

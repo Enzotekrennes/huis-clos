@@ -897,7 +897,7 @@ test.describe('F8 the text does not contradict the fact sheet', () => {
           ).toBe(true);
         }
       }
-      // What the sheet corrected: the brief's wording must not come back.
+      // What the fact sheet corrected: the retired wordings must not come back.
       const forbidden =
         language === 'fr'
           ? [/relanc/i, /trilogue final/i, /échec/i, /dérogation relancée/i]

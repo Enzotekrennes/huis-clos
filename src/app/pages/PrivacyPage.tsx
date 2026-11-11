@@ -5,7 +5,8 @@
  *
  * Exposes `PrivacyPage`, its props and `contactText`. The text lives in the
  * app dictionaries (`privacy`), one complete text per language. The contact
- * line comes from the build setting `VITE_CONTACT_URL` (`src/env.ts`): a
+ * line comes from the build setting `VITE_CONTACT_URL` (`src/env.ts`, rule in
+ * `src/contact-url.ts`): a
  * build without it shows the page without that line, never a dead link.
  *
  * What each section states, and where the code makes it true:
@@ -51,13 +52,19 @@ export interface PrivacyPageProps {
  * Text of the contact link: what a reader would write down.
  *
  * @param url - A contact address accepted by `parseContactUrl`.
- * @returns The email address of a `mailto:` link; the host and path of a web
- *   address, without protocol or trailing slash.
+ * @returns The email address of a `mailto:` link, its escapes decoded (left
+ *   as written when one is malformed, so the page still renders); the host
+ *   and path of a web address, without protocol or trailing slash.
  */
 export function contactText(url: string): string {
   const parsed = new URL(url);
   if (parsed.protocol === 'mailto:') {
-    return decodeURIComponent(parsed.pathname);
+    try {
+      return decodeURIComponent(parsed.pathname);
+    } catch {
+      // A malformed escape (`%E0%A4%A`) cannot be decoded: the address as written still reads.
+      return parsed.pathname;
+    }
   }
   const path = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
   return `${parsed.host}${path}${parsed.search}`;

@@ -100,6 +100,7 @@ const PRIVACY: PrivacyStrings = {
     intro: `Le relais est le serveur qui fait passer les messages entre les onglets d’une salle. Pour chaque participant, il enregistre${NBSP}:`,
     items: [
       `le pseudo choisi à l’entrée de la salle et l’heure de l’inscription${NBSP};`,
+      `son rôle, participant ou intrus, et, pour l’intrus, le participant qu’il imite${NBSP};`,
       `ses clés publiques${NBSP}: clé d’identité, pré-clé signée et sa signature, clés à usage unique${NBSP};`,
       'les enveloppes chiffrées qui attendent leur destinataire, avec le pseudo de l’expéditeur, celui du destinataire et l’heure d’arrivée.',
     ],
@@ -111,10 +112,10 @@ const PRIVACY: PrivacyStrings = {
         `Une clé à usage unique est supprimée dès qu’elle est remise à un correspondant. Une enveloppe est supprimée dès que son destinataire en accuse réception${NBSP}; le relais ne garde alors rien d’elle, pas même son identifiant.`,
       ],
       [
-        `Tout le reste, pseudos et clés publiques compris, est effacé avec la salle, 24${NBSP}h après la dernière activité d’un participant connecté. Une salle expirée n’est plus jamais servie${NBSP}; si le quota gratuit du jour empêche de l’effacer à l’heure prévue, l’effacement est retenté toutes les heures.`,
+        `Tout le reste, pseudos et clés publiques compris, est effacé avec la salle environ 24${NBSP}h après le dernier échange d’un participant avec le relais. Une salle expirée n’est plus jamais servie. Si un quota gratuit de l’hébergeur empêche l’effacement, il est retenté, mais il peut alors attendre la prochaine visite de la salle.`,
       ],
       [
-        'Les autres participants de la salle voient votre pseudo et vos clés publiques dans la vue serveur. Si l’un d’eux prend le rôle d’intrus, le relais, dans un mode malveillant annoncé à tous, lui remet les messages chiffrés destinés à sa cible. Choisissez un pseudo qui ne vous identifie pas.',
+        'Les autres participants de la salle reçoivent, dans la vue serveur, votre pseudo, vos clés publiques, votre heure d’inscription, votre présence en ligne et, pour chaque message chiffré en attente, son expéditeur, son destinataire, son heure et le début du texte chiffré. Si l’un d’eux prend le rôle d’intrus, le relais, dans un mode malveillant annoncé à tous, lui remet les messages chiffrés destinés à sa cible. Choisissez un pseudo qui ne vous identifie pas.',
       ],
     ],
   },
@@ -128,7 +129,7 @@ const PRIVACY: PrivacyStrings = {
         'L’onglet retient aussi, jusqu’à sa fermeture (sessionStorage), la salle et le pseudo qu’il joue, l’état du mode pédagogique et, pour l’intrus, sa cible. La langue choisie est gardée dans localStorage.',
       ],
       [
-        `«${NBSP}Quitter la salle${NBSP}» efface de ce navigateur les clés, les sessions et l’historique de cette salle. Pour tout effacer, supprimez les données de ce site dans les réglages de votre navigateur.`,
+        `«${NBSP}Quitter la salle${NBSP}» efface de ce navigateur les clés, les sessions et l’historique de ce pseudo dans cette salle. Pour tout effacer, supprimez les données de ce site dans les réglages de votre navigateur.`,
       ],
     ],
   },
@@ -139,12 +140,12 @@ const PRIVACY: PrivacyStrings = {
         'Le site et le relais sont hébergés par Cloudflare. À ce titre, Cloudflare traite votre adresse IP et les données techniques de la connexion.',
       ],
       [
-        `Le relais lui-même n’enregistre pas votre adresse IP. Les lignes qu’il écrit dans ses journaux ne contiennent que des noms d’événements, des codes d’erreur et des comptes${NBSP}: ni pseudo, ni clé, ni identifiant de salle. Le journal automatique de chaque requête est désactivé.`,
+        `Le relais lui-même n’enregistre pas votre adresse IP. Les lignes que le code du relais écrit dans ses journaux ne contiennent que des noms d’événements, des codes d’erreur et des comptes${NBSP}: ni pseudo, ni clé, ni identifiant de salle. Le journal automatique de chaque requête est désactivé.`,
       ],
       [
-        'Pour savoir ce que Cloudflare conserve, où et combien de temps, consultez sa ',
+        `Cloudflare est une société américaine${NBSP}: ces données peuvent être traitées hors de l’Union européenne, notamment aux États-Unis. Sa `,
         { text: 'politique de confidentialité', href: HOST_PRIVACY_POLICY_URL },
-        '.',
+        ' décrit les garanties qu’elle applique à ces transferts, et ce qu’elle conserve, où et combien de temps.',
       ],
     ],
   },
@@ -168,14 +169,14 @@ const PRIVACY: PrivacyStrings = {
     title: 'Vos droits',
     paragraphs: [
       [
-        'Vous pouvez demander l’accès à vos données, leur rectification ou leur effacement, et vous opposer à leur traitement.',
+        'Vous pouvez demander l’accès à vos données, leur rectification, leur effacement ou la limitation de leur traitement, et vous opposer à leur traitement.',
       ],
     ],
     contactIntro: 'Pour exercer ces droits, écrivez à l’auteur.',
     contactLabel: `Contact${NBSP}:`,
     after: [
       [
-        `En pratique, les données du relais s’effacent d’elles-mêmes 24${NBSP}h après la dernière activité de la salle, et celles de votre navigateur s’effacent depuis ses réglages.`,
+        `En pratique, les données du relais s’effacent d’elles-mêmes environ 24${NBSP}h après le dernier échange d’un participant avec le relais, et celles de votre navigateur s’effacent depuis ses réglages.`,
       ],
       [
         'Vous pouvez aussi adresser une réclamation à la ',

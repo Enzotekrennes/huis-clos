@@ -20,7 +20,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "types:worker": "wrangler types",
-    "assets:readme": "node --experimental-strip-types scripts/readme-demo.ts"
+    "assets:readme": "node --experimental-strip-types scripts/readme-demo.ts",
+    "check:deploy": "node --experimental-strip-types scripts/check-deploy-env.ts"
   },
   "dependencies": {
     "@fontsource/atkinson-hyperlegible-mono": "5.3.0",

@@ -6,6 +6,9 @@
  * Object in the local Workers runtime during `vite dev` and `vite preview`, on
  * the same origin as the page. Unit tests have their own `vitest.config.ts`.
  *
+ * Build settings. `VITE_CONTACT_URL` is checked before anything is built
+ * (`contactUrlSetting`): an invalid value stops the build.
+ *
  * Security headers. In a build, a preview and a deployment, the static files
  * get them from `public/_headers`, which the Cloudflare plugin only reads
  * then. The development server does not read that file, so a small plugin
@@ -17,8 +20,9 @@ import { randomBytes } from 'node:crypto';
 
 import { cloudflare } from '@cloudflare/vite-plugin';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 
+import { CONTACT_URL_SETTING, parseContactUrl } from './src/contact-url.ts';
 import {
   CONTENT_SECURITY_POLICY_DIRECTIVES,
   type ContentSecurityPolicyDirective,
@@ -98,6 +102,27 @@ function devSecurityHeaders(): Plugin {
   };
 }
 
+/**
+ * Refuses to build (or serve) with an invalid contact address, so that a
+ * typing error in `VITE_CONTACT_URL` stops the build instead of the deployed
+ * page. Applies the rule of `src/contact-url.ts`, the one the page applies
+ * again when it loads; an absent value is accepted (local builds, end-to-end
+ * tests), a deployment requires one (`scripts/check-deploy-env.ts`).
+ *
+ * @returns A Vite plugin that only reads the settings, from the `.env` files
+ *   of the mode and from the environment, as Vite does for the page.
+ * @throws {Error} From its `config` hook, when the value is set but is not an
+ *   `https:` or `mailto:` address; Vite then stops with that message.
+ */
+function contactUrlSetting(): Plugin {
+  return {
+    name: 'huis-clos:contact-url-setting',
+    config(_config, { mode }) {
+      parseContactUrl(loadEnv(mode, process.cwd(), 'VITE_')[CONTACT_URL_SETTING]);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), cloudflare(), devSecurityHeaders()],
+  plugins: [contactUrlSetting(), react(), cloudflare(), devSecurityHeaders()],
 });
