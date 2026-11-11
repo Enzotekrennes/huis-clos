@@ -493,6 +493,21 @@ export class ConversationEngine {
     return session === null ? null : serializedRatchetState(session);
   }
 
+  /**
+   * Returns the associated data of the session with a correspondent: the
+   * bytes X3DH derived from the two identity public keys, which every message
+   * of the session authenticates. The key-theft simulation needs them to
+   * attempt decryptions with a copied session state.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns A copy of the associated data, or `null` without a session.
+   *   Public information: it holds no secret.
+   */
+  getSessionAssociatedData(peer: string): Uint8Array | null {
+    const session = this.conversations.get(peer)?.session ?? null;
+    return session === null ? null : Uint8Array.from(session.associatedData);
+  }
+
   // --- Capricious network --------------------------------------------------
 
   /**

@@ -11,8 +11,8 @@
  * error. The interface imports from this file only.
  *
  * Not here: fingerprint computation, the intruder role and the key-theft
- * attacker; the engine only gives them access to identity keys and to the
- * serialized session state.
+ * attacker; the engine only gives them access to identity keys, to the
+ * serialized session state and to the associated data of a session.
  *
  * @packageDocumentation
  */

@@ -7,6 +7,11 @@
  * state serialization, the limits on skipped keys and the typed errors. The
  * initial shared secret comes from X3DH; transport and storage are the
  * caller's. The rest of the code base imports from this file only.
+ *
+ * Also exposed, for code that holds a chain key or a message key without
+ * holding a session (the stolen-state attacker of the key-theft simulation):
+ * the two symmetric derivations `kdfChainKey` and `deriveCipherKeys`, exactly
+ * as `encrypt` and `decrypt` use them.
  */
 export { MAX_MESSAGE_NUMBER, MAX_SKIP, MAX_SKIPPED_MESSAGE_KEYS } from './constants.ts';
 export {
@@ -15,6 +20,12 @@ export {
   type DoubleRatchetErrorOptions,
 } from './errors.ts';
 export { HEADER_LENGTH, decodeHeader, encodeHeader, type MessageHeader } from './header.ts';
+export {
+  deriveCipherKeys,
+  kdfChainKey,
+  type ChainKdfOutput,
+  type CipherKeys,
+} from './key-derivation.ts';
 export {
   decrypt,
   encrypt,

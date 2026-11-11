@@ -638,6 +638,32 @@ describe('conversation', () => {
     expect(conversation(carol, 'Bob').hasSession).toBe(false);
   });
 
+  it('exposes the associated data of a session, the same on both sides, as a copy', async () => {
+    const room = createRoom();
+    const { alice, bob } = await openAliceAndBob(room);
+
+    expect(alice.engine.getSessionAssociatedData('Bob')).toBeNull();
+
+    await alice.engine.sendMessage('Bob', 'bonjour');
+    await settle(alice, bob);
+
+    // X3DH: the initiator's identity key followed by the recipient's.
+    const expected = Uint8Array.from([
+      ...alice.engine.getLocalIdentityKey(),
+      ...bob.engine.getLocalIdentityKey(),
+    ]);
+    const associatedData = alice.engine.getSessionAssociatedData('Bob');
+    expect(associatedData).toEqual(expected);
+    expect(bob.engine.getSessionAssociatedData('Alice')).toEqual(expected);
+    expect(alice.engine.getSessionAssociatedData('Carol')).toBeNull();
+
+    associatedData?.fill(0);
+    expect(alice.engine.getSessionAssociatedData('Bob')).toEqual(expected);
+    await bob.engine.sendMessage('Alice', 'salut');
+    await settle(alice, bob);
+    expect(lines(alice, 'Bob')).toEqual(['> bonjour', '< salut']);
+  });
+
   it('does not duplicate an envelope delivered again after a reconnection', async () => {
     const room = createRoom();
     const { alice, bob } = await openAliceAndBob(room);

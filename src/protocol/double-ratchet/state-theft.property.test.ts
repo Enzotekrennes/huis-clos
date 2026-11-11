@@ -1,8 +1,8 @@
 /**
  * Property tests of forward secrecy and post-compromise recovery, checked by
  * execution: an attacker copies one peer's session state at an arbitrary
- * instant, sees every message, and really tries to decrypt each one
- * (`stolen-state-observer.ts`).
+ * instant, sees every message, and really tries to decrypt each one. The
+ * attacker is the one the application ships (`src/protocol/attacker/`).
  *
  * The properties locate the exact boundary of what the attacker reads. With
  * the victim being the peer whose state is copied at instant t, a message is
@@ -27,6 +27,12 @@
 import fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import {
+  stealState,
+  tryToRead,
+  type ObservedMessage as AttackerObservation,
+  type StolenStateAttacker,
+} from '../attacker/index.ts';
 import { bytesToHex } from '../primitives/index.ts';
 
 import {
@@ -43,7 +49,7 @@ import {
   type WireMessage,
 } from './adversarial-network.ts';
 import { serializeState } from './index.ts';
-import { stealState, tryToRead } from './stolen-state-observer.ts';
+import { deterministicRandom } from './test-helpers.ts';
 
 /** Scenarios checked per property. */
 const RUNS = 1000;
@@ -85,6 +91,26 @@ type Protection =
   | 'sent-by-victim-under-new-ratchet-key'
   | 'sent-by-peer-after-its-ratchet-step'
   | null;
+
+/**
+ * Describes a message of the model network as the attacker observes it.
+ *
+ * @param wire - Message put on the network.
+ * @param victim - Peer whose state was copied.
+ * @param messagesBeforeTheft - Number of messages sent when the state was copied.
+ * @returns The observation to hand to the attacker.
+ */
+function observationOf(
+  wire: WireMessage,
+  victim: PeerName,
+  messagesBeforeTheft: number,
+): AttackerObservation {
+  return {
+    direction: wire.to === victim ? 'to-victim' : 'from-victim',
+    seen: wire.id < messagesBeforeTheft ? 'before-theft' : 'after-theft',
+    message: wire.message,
+  };
+}
 
 /** One message of the conversation, as the attacker experienced it. */
 interface ObservedMessage {
@@ -129,7 +155,11 @@ function observeTheft(scenario: TheftScenario): ObservedMessage[] {
   });
 
   const stolen = network.peers[victim].state;
-  const observer = stealState(serializeState(stolen), network.peers[victim].associatedData);
+  let attacker = stealState(
+    serializeState(stolen),
+    network.peers[victim].associatedData,
+    deterministicRandom('stolen-state-attacker'),
+  );
   const eventsBeforeTheft = network.events.length;
   const messagesBeforeTheft = network.wires.length;
 
@@ -152,11 +182,13 @@ function observeTheft(scenario: TheftScenario): ObservedMessage[] {
   );
   return network.wires.map((wire) => {
     const protection = timeline.protectionOf(wire);
+    const attempt = tryToRead(attacker, observationOf(wire, victim, messagesBeforeTheft));
+    attacker = attempt.attacker;
     return {
       wire,
       protection,
       inRecoveryGap: protection === null && timeline.isAfterVictimRenewal(wire),
-      read: tryToRead(observer, wire.to === victim ? 'to-victim' : 'from-victim', wire.message),
+      read: attempt.outcome.read ? attempt.outcome.plaintext : null,
     };
   });
 }
@@ -381,7 +413,8 @@ interface Script {
 function startScript(): Script {
   const network = createNetwork(1, 1);
   const sent = new Map<string, WireMessage>();
-  let theft: { victim: PeerName; observer: ReturnType<typeof stealState> } | undefined;
+  let theft:
+    { victim: PeerName; attacker: StolenStateAttacker; messagesBeforeTheft: number } | undefined;
   return {
     send: (from, name) => {
       sent.set(name, sendText(network, from, name));
@@ -395,17 +428,27 @@ function startScript(): Script {
     },
     steal: (victim) => {
       const { state, associatedData } = network.peers[victim];
-      theft = { victim, observer: stealState(serializeState(state), associatedData) };
+      theft = {
+        victim,
+        attacker: stealState(
+          serializeState(state),
+          associatedData,
+          deterministicRandom('stolen-state-attacker'),
+        ),
+        messagesBeforeTheft: network.wires.length,
+      };
     },
     readAll: () => {
       if (theft === undefined) {
         throw new Error('The script reads before stealing a state.');
       }
-      const { victim, observer } = theft;
+      const { victim, messagesBeforeTheft } = theft;
+      let { attacker } = theft;
       return [...sent].map(([name, wire]) => {
-        const direction = wire.to === victim ? 'to-victim' : 'from-victim';
-        const plaintext = tryToRead(observer, direction, wire.message);
-        return `${name}: ${plaintext === null ? 'unreadable' : new TextDecoder().decode(plaintext)}`;
+        const attempt = tryToRead(attacker, observationOf(wire, victim, messagesBeforeTheft));
+        attacker = attempt.attacker;
+        const { outcome } = attempt;
+        return `${name}: ${outcome.read ? new TextDecoder().decode(outcome.plaintext) : 'unreadable'}`;
       });
     },
   };

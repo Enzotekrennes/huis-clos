@@ -1,0 +1,1293 @@
+/**
+ * Integration tests of the key-theft simulation: two real conversation
+ * engines (Alice, the victim, and Bob) with the real protocol, the real key
+ * store on an in-memory IndexedDB and the real relay client talking to the
+ * simulated relay. The store copies Alice's real session state and the
+ * attacker really tries every message of her conversation.
+ *
+ * The last group uses a source made by hand, for what the two real engines
+ * do not get into here: entries the engine never lists, a session erased
+ * while the engine stays open, and the other reasons an engine closes for.
+ */
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  deserializeState,
+  encrypt,
+  initInitiator,
+  serializeState,
+  type RatchetState,
+} from '../../protocol/double-ratchet/index.ts';
+import {
+  asSymmetricKey,
+  bytesToHex,
+  generateX25519KeyPair,
+  SYMMETRIC_KEY_LENGTH,
+  systemRandomSource,
+} from '../../protocol/primitives/index.ts';
+import {
+  createConversationEngine,
+  encodePayload,
+  type ConversationEngine,
+  type ConversationEngineState,
+  type ConversationMessage,
+  type EngineCloseReason,
+  type EngineConnection,
+} from '../conversation/index.ts';
+import { SimulatedRelay } from '../conversation/testing/simulated-relay.ts';
+import { openKeystoreDatabase, type TabIdentityStorage } from '../keystore/index.ts';
+import { ManualClock } from '../relay-client/testing/fake-relay.ts';
+import {
+  KeyTheftStore,
+  type KeyTheftMessage,
+  type KeyTheftSource,
+  type KeyTheftState,
+} from './index.ts';
+
+/** One second of the manual clock, in milliseconds. */
+const SECOND_MS = 1_000;
+
+/**
+ * Time after which a tab whose connection dropped has tried to reconnect:
+ * twice the longest delay the relay client leaves between two attempts (30 s).
+ */
+const RECONNECTION_WAIT_MS = 60 * SECOND_MS;
+
+/**
+ * Time allowed for one test, in milliseconds. A scenario exchanges up to
+ * twenty messages between two real engines, each followed by several rounds
+ * of waiting: the longest takes about four seconds on an idle machine, which
+ * leaves no margin under the default five seconds when the machine is busy.
+ */
+const SCENARIO_TIMEOUT_MS = 30_000;
+
+vi.setConfig({ testTimeout: SCENARIO_TIMEOUT_MS });
+
+/** Room of every test. */
+const ROOM_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+/** One tab under test: its engine and everything that outlives a reload. */
+interface Tab {
+  readonly pseudo: string;
+  readonly engine: ConversationEngine;
+  /** IndexedDB of the tab's browser; reuse it to simulate a reload. */
+  readonly indexedDb: IDBFactory;
+  /** `sessionStorage` of the tab. */
+  readonly tabStorage: Map<string, string>;
+}
+
+/** Shared fixtures of one test. */
+interface Room {
+  readonly clock: ManualClock;
+  readonly relay: SimulatedRelay;
+  /**
+   * Opens a tab, starts its engine and waits for it to be online.
+   *
+   * @param pseudo - Pseudo of the tab.
+   * @param reuse - Tab whose browser storage is reused, to simulate a reload.
+   * @returns The started tab.
+   */
+  open(pseudo: string, reuse?: Pick<Tab, 'indexedDb' | 'tabStorage'>): Promise<Tab>;
+}
+
+/** Engines started by the current test, stopped after it. */
+const startedEngines: ConversationEngine[] = [];
+
+afterEach(async () => {
+  for (const engine of startedEngines.splice(0)) {
+    await engine.stop();
+  }
+});
+
+/**
+ * Adapts a map to the part of Web Storage the key store uses.
+ *
+ * @param entries - Backing map.
+ * @returns The storage.
+ */
+function mapStorage(entries: Map<string, string>): TabIdentityStorage {
+  return {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => {
+      entries.set(key, value);
+    },
+    removeItem: (key) => {
+      entries.delete(key);
+    },
+  };
+}
+
+/**
+ * Creates the relay and the clock of a test.
+ *
+ * @returns The fixtures and a function that opens tabs on them.
+ */
+function createRoom(): Room {
+  const clock = new ManualClock();
+  const relay = new SimulatedRelay(() => clock.now());
+  return {
+    clock,
+    relay,
+    open: async (pseudo, reuse) => {
+      const indexedDb = reuse?.indexedDb ?? new IDBFactory();
+      const tabStorage = reuse?.tabStorage ?? new Map<string, string>();
+      const engine = createConversationEngine({
+        identity: { roomId: ROOM_ID, pseudo },
+        indexedDb,
+        tabStorage: mapStorage(tabStorage),
+        clock,
+        relayUrl: `wss://relay.test/ws/${ROOM_ID}`,
+        createSocket: relay.createSocket,
+      });
+      startedEngines.push(engine);
+      await engine.start();
+      await vi.waitFor(() => {
+        expect(engine.getState().connection.status).toBe('online');
+      });
+      return { pseudo, engine, indexedDb, tabStorage };
+    },
+  };
+}
+
+/**
+ * Lets frames, key store transactions and queued operations run until
+ * nothing moves any more.
+ *
+ * @param tabs - Tabs whose operation queues are awaited.
+ */
+async function settle(...tabs: Tab[]): Promise<void> {
+  for (let round = 0; round < 8; round += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    for (const tab of tabs) {
+      await tab.engine.whenIdle();
+    }
+  }
+}
+
+/** Alice (the victim), Bob, and the helpers of a test conversation. */
+interface Conversation {
+  readonly room: Room;
+  readonly alice: Tab;
+  readonly bob: Tab;
+  /**
+   * Has a tab send a text to the other one, one second after the previous
+   * step, and waits for the exchange to settle.
+   *
+   * @param from - Sending tab.
+   * @param text - Text of the message.
+   * @returns The identifier of the message on the sender's side.
+   */
+  readonly say: (from: Tab, text: string) => Promise<string>;
+}
+
+/**
+ * Opens Alice and Bob in a fresh room.
+ *
+ * @returns The tabs and a function that sends a message between them.
+ */
+async function openConversation(): Promise<Conversation> {
+  const room = createRoom();
+  const alice = await room.open('Alice');
+  const bob = await room.open('Bob');
+  await settle(alice, bob);
+  return {
+    room,
+    alice,
+    bob,
+    say: async (from, text) => {
+      // Both tabs stay within the frame budget of the relay client.
+      room.clock.advance(SECOND_MS);
+      const id = await from.engine.sendMessage(from === alice ? 'Bob' : 'Alice', text);
+      await settle(alice, bob);
+      return id;
+    },
+  };
+}
+
+/**
+ * Exchanges ten messages, five each way, alternating.
+ *
+ * @param conversation - Conversation to fill.
+ */
+async function exchangeTenMessages(conversation: Conversation): Promise<void> {
+  const { alice, bob, say } = conversation;
+  for (let turn = 1; turn <= 5; turn += 1) {
+    await say(alice, `alice ${String(turn)}`);
+    await say(bob, `bob ${String(turn)}`);
+  }
+}
+
+/**
+ * Builds the simulation of a tab, on the clock of the room.
+ *
+ * @param room - Fixtures of the test.
+ * @param tab - Victim.
+ * @returns The store.
+ */
+function theftStoreOf(room: Room, tab: Tab): KeyTheftStore {
+  return new KeyTheftStore(tab.engine, { now: () => room.clock.now() });
+}
+
+/** The engine of a tab as a store reads it, with a count of what the store holds on it. */
+interface ObservedSource {
+  /** Source to build the store on. */
+  readonly source: KeyTheftSource;
+  /** Number of subscriptions to the engine taken through `source` and not removed yet. */
+  readonly activeSubscriptions: () => number;
+}
+
+/**
+ * Wraps the engine of a tab to count the subscriptions a store keeps on it.
+ *
+ * @param engine - Engine of the victim.
+ * @returns The source to give to the store, and the counter.
+ */
+function observeSubscriptions(engine: ConversationEngine): ObservedSource {
+  let active = 0;
+  return {
+    source: {
+      getState: () => engine.getState(),
+      subscribe: (listener) => {
+        const unsubscribe = engine.subscribe(listener);
+        let subscribed = true;
+        active += 1;
+        return () => {
+          if (subscribed) {
+            subscribed = false;
+            active -= 1;
+          }
+          unsubscribe();
+        };
+      },
+      getSerializedSessionState: (peer) => engine.getSerializedSessionState(peer),
+      getSessionAssociatedData: (peer) => engine.getSessionAssociatedData(peer),
+    },
+    activeSubscriptions: () => active,
+  };
+}
+
+/**
+ * Returns the state of a simulation in progress.
+ *
+ * @param store - Store to read.
+ * @returns The `stolen` state.
+ * @throws {Error} When the store is idle.
+ */
+function stolen(store: KeyTheftStore): Extract<KeyTheftState, { status: 'stolen' }> {
+  const state = store.getState();
+  if (state.status !== 'stolen') {
+    throw new Error('No theft is being simulated.');
+  }
+  return state;
+}
+
+/**
+ * Returns the messages of the victim's conversation with Bob.
+ *
+ * @param tab - Victim.
+ * @returns The messages, in conversation order.
+ */
+function messagesOf(tab: Tab): readonly ConversationMessage[] {
+  return tab.engine.getState().conversations.Bob?.messages ?? [];
+}
+
+/**
+ * Words the verdict of one message.
+ *
+ * @param entry - Entry of the simulation.
+ * @returns `read "<text recovered>"`, the reason the attacker failed, or
+ *   `not evaluated (<reason>)` when the store gives no verdict.
+ */
+function verdictLine(entry: KeyTheftMessage): string {
+  const { verdict } = entry;
+  if (verdict.status === 'readable') {
+    return `read "${verdict.text}"`;
+  }
+  return verdict.status === 'unreadable' ? verdict.reason : `not evaluated (${verdict.reason})`;
+}
+
+/**
+ * Summarizes the simulation next to the real conversation.
+ *
+ * @param tab - Victim.
+ * @param store - Its simulation.
+ * @returns One line per message, in conversation order: the real text (`null`
+ *   for a rejected envelope), then its verdict as `verdictLine` words it.
+ * @throws {Error} When the simulation and the conversation do not list the
+ *   same messages in the same order.
+ */
+function verdicts(tab: Tab, store: KeyTheftStore): string[] {
+  const real = messagesOf(tab);
+  const simulated = stolen(store).messages;
+  if (
+    simulated.length !== real.length ||
+    simulated.some(
+      (entry, index) => entry.id !== real[index]?.id || entry.direction !== real[index].direction,
+    )
+  ) {
+    throw new Error('The simulation does not follow the conversation.');
+  }
+  return simulated.map((entry, index) => {
+    const arrow = entry.direction === 'sent' ? '>' : '<';
+    return `${arrow} ${String(real[index]?.text)}: ${verdictLine(entry)}`;
+  });
+}
+
+/**
+ * Finds the simulation entry of a message by its real text.
+ *
+ * @param tab - Victim.
+ * @param store - Its simulation.
+ * @param text - Real text of the message.
+ * @returns The entry.
+ * @throws {Error} When no message has this text.
+ */
+function entryWithText(tab: Tab, store: KeyTheftStore, text: string): KeyTheftMessage {
+  const index = messagesOf(tab).findIndex((message) => message.text === text);
+  const entry = stolen(store).messages[index];
+  if (entry === undefined) {
+    throw new Error(`No message "${text}" in the simulation.`);
+  }
+  return entry;
+}
+
+/**
+ * Reads every raw record of the key store of a tab.
+ *
+ * @param indexedDb - IndexedDB of the tab.
+ * @returns The records of every store, as JSON text; byte fields are decoded
+ *   as text, so a serialized session state stored as bytes is searchable.
+ */
+async function dumpKeystore(indexedDb: IDBFactory): Promise<string> {
+  const database = await openKeystoreDatabase({ factory: indexedDb });
+  try {
+    const stores = ['identity', 'sessions', 'messages'];
+    const records = await Promise.all(
+      stores.map(
+        (storeName) =>
+          new Promise<unknown[]>((resolve, reject) => {
+            const request = database.transaction(storeName).objectStore(storeName).getAll();
+            request.onsuccess = () => {
+              resolve(request.result);
+            };
+            request.onerror = () => {
+              reject(request.error ?? new Error('Dump failed'));
+            };
+          }),
+      ),
+    );
+    return JSON.stringify(records, (_name, value: unknown) =>
+      ArrayBuffer.isView(value) ? new TextDecoder().decode(value) : value,
+    );
+  } finally {
+    database.close();
+  }
+}
+
+describe('stealing a session state', () => {
+  it('reads none of the ten messages exchanged before the theft', async () => {
+    const conversation = await openConversation();
+    const { room, alice } = conversation;
+    await exchangeTenMessages(conversation);
+    room.clock.advance(5 * SECOND_MS);
+    const store = theftStoreOf(room, alice);
+
+    expect(store.steal('Bob')).toEqual({ ok: true });
+
+    const state = stolen(store);
+    expect(state.peer).toBe('Bob');
+    expect(state.stolenAt).toBe(room.clock.now());
+    expect(state.stolenSessionState).toBe(alice.engine.getSerializedSessionState('Bob'));
+    expect(verdicts(alice, store)).toEqual([
+      '> alice 1: CHAIN_CLOSED_BEFORE_THEFT',
+      '< bob 1: CHAIN_CLOSED_BEFORE_THEFT',
+      '> alice 2: CHAIN_CLOSED_BEFORE_THEFT',
+      '< bob 2: CHAIN_CLOSED_BEFORE_THEFT',
+      '> alice 3: CHAIN_CLOSED_BEFORE_THEFT',
+      '< bob 3: CHAIN_CLOSED_BEFORE_THEFT',
+      '> alice 4: CHAIN_CLOSED_BEFORE_THEFT',
+      '< bob 4: CHAIN_CLOSED_BEFORE_THEFT',
+      '> alice 5: CHAIN_CLOSED_BEFORE_THEFT',
+      // Bob's current chain is in the stolen state, already past this message.
+      '< bob 5: MESSAGE_KEY_ERASED',
+    ]);
+    expect(state.messages.every((entry) => entry.period === 'before-theft')).toBe(true);
+    expect(state.counts).toEqual({
+      total: 10,
+      readable: 0,
+      unreadable: 10,
+      notEvaluated: 0,
+      beforeTheft: { readable: 0, unreadable: 10, notEvaluated: 0 },
+      afterTheft: { readable: 0, unreadable: 0, notEvaluated: 0 },
+    });
+    expect(state.recovery).toEqual({ victimMessageId: null, peerMessageId: null });
+  });
+
+  it('reads what follows until each side renews its ratchet key, and nothing afterwards', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await exchangeTenMessages(conversation);
+    const store = theftStoreOf(room, alice);
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+    store.steal('Bob');
+    const past = verdicts(alice, store);
+    expect(notifications).toHaveBeenCalledTimes(1);
+
+    // The victim goes on without an answer: same sending chain as at the theft.
+    await say(alice, 'alice 6');
+    await say(alice, 'alice 7');
+    expect(verdicts(alice, store).slice(10)).toEqual([
+      '> alice 6: read "alice 6"',
+      '> alice 7: read "alice 7"',
+    ]);
+    expect(stolen(store).recovery).toEqual({ victimMessageId: null, peerMessageId: null });
+
+    // Bob answers under a new ratchet key, derived against the stolen one:
+    // still readable. Receiving it makes Alice renew her own ratchet key.
+    await say(bob, 'bob 6');
+    expect(verdicts(alice, store).at(-1)).toBe('< bob 6: read "bob 6"');
+
+    // Alice writes under her new ratchet key, and the network holds the message.
+    alice.engine.setCapriciousNetwork(true);
+    const renewedId = await say(alice, 'alice 8');
+    expect(verdicts(alice, store).at(-1)).toBe('> alice 8: RATCHET_KEY_AFTER_THEFT');
+    expect(stolen(store).recovery).toEqual({ victimMessageId: renewedId, peerMessageId: null });
+
+    // Bob has not received it: what he sends in the meantime is still readable.
+    await say(bob, 'bob 7');
+    expect(verdicts(alice, store).at(-1)).toBe('< bob 7: read "bob 7"');
+    expect(stolen(store).recovery.peerMessageId).toBeNull();
+
+    // Bob receives Alice's message under her new key and renews his own:
+    // from now on nothing is readable, in either direction.
+    alice.engine.releaseHeldEnvelope(renewedId);
+    alice.engine.setCapriciousNetwork(false);
+    await settle(alice, bob);
+    await say(bob, 'bob 8');
+    await say(alice, 'alice 9');
+    await say(bob, 'bob 9');
+    await say(alice, 'alice 10');
+
+    expect(verdicts(alice, store)).toEqual([
+      ...past,
+      '> alice 6: read "alice 6"',
+      '> alice 7: read "alice 7"',
+      '< bob 6: read "bob 6"',
+      '> alice 8: RATCHET_KEY_AFTER_THEFT',
+      '< bob 7: read "bob 7"',
+      '< bob 8: RATCHET_KEY_AFTER_THEFT',
+      '> alice 9: RATCHET_KEY_AFTER_THEFT',
+      '< bob 9: RATCHET_KEY_AFTER_THEFT',
+      '> alice 10: RATCHET_KEY_AFTER_THEFT',
+    ]);
+    const state = stolen(store);
+    expect(state.recovery).toEqual({
+      victimMessageId: renewedId,
+      peerMessageId: messagesOf(alice).find((message) => message.text === 'bob 8')?.id,
+    });
+    expect(state.counts).toEqual({
+      total: 19,
+      readable: 4,
+      unreadable: 15,
+      notEvaluated: 0,
+      beforeTheft: { readable: 0, unreadable: 10, notEvaluated: 0 },
+      afterTheft: { readable: 4, unreadable: 5, notEvaluated: 0 },
+    });
+    // What the attacker recovered is what was really written, sending time included.
+    for (const [index, entry] of state.messages.entries()) {
+      const real = messagesOf(alice)[index];
+      if (entry.verdict.status === 'readable') {
+        expect(entry.verdict).toEqual({
+          status: 'readable',
+          text: real?.text,
+          sentAt: real?.timestamp,
+        });
+      }
+    }
+    // The real conversation was never disturbed: Bob received everything.
+    const onBobSide = bob.engine.getState().conversations.Alice?.messages ?? [];
+    expect(onBobSide.map((message) => message.status)).not.toContain('rejected');
+    expect(onBobSide.map((message) => message.text).sort()).toEqual(
+      messagesOf(alice)
+        .map((message) => message.text)
+        .sort(),
+    );
+  });
+
+  it('draws the exact reading boundary of the reference conversation', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    const release = async (tab: Tab, messageId: string): Promise<void> => {
+      tab.engine.releaseHeldEnvelope(messageId);
+      await settle(alice, bob);
+    };
+
+    // a1, a2 and b1 are exchanged; a3 and b2 are still in transit when
+    // Alice's state is copied.
+    await say(alice, 'a1');
+    await say(alice, 'a2');
+    await say(bob, 'b1');
+    alice.engine.setCapriciousNetwork(true);
+    bob.engine.setCapriciousNetwork(true);
+    const a3 = await say(alice, 'a3');
+    const b2 = await say(bob, 'b2');
+    const store = theftStoreOf(room, alice);
+    expect(store.steal('Bob')).toEqual({ ok: true });
+
+    const a4 = await say(alice, 'a4'); // same sending chain as at the theft
+    await release(bob, b2);
+    await release(alice, a3); // Bob sees Alice's current ratchet key and renews his own
+    await release(alice, a4);
+    const b3 = await say(bob, 'b3'); // first message under Bob's new key
+    await release(bob, b3); // Alice renews her ratchet key: the attacker cannot follow
+    const a5 = await say(alice, 'a5'); // first message under Alice's new key, held
+    const b4 = await say(bob, 'b4'); // Bob has not received a5 yet: still his previous chain
+    await release(alice, a5); // Bob renews his ratchet key against Alice's new one
+    await release(bob, b4);
+    const b5 = await say(bob, 'b5');
+    await release(bob, b5);
+    await say(alice, 'a6');
+
+    expect(verdicts(alice, store)).toEqual([
+      '> a1: CHAIN_CLOSED_BEFORE_THEFT', // sent under Alice's previous ratchet key
+      '> a2: CHAIN_CLOSED_BEFORE_THEFT',
+      '< b1: MESSAGE_KEY_ERASED', // already decrypted by Alice
+      '> a3: MESSAGE_KEY_ERASED', // sent before the theft, current chain
+      '< b2: read "b2"', // in transit to Alice: its key is still derivable
+      '> a4: read "a4"', // Alice's sending chain at the theft
+      '< b3: read "b3"', // Bob's new chain, derived from the stolen ratchet private key
+      '> a5: RATCHET_KEY_AFTER_THEFT', // Alice's new ratchet key
+      '< b4: read "b4"', // sent after a5 but before Bob received it
+      '< b5: RATCHET_KEY_AFTER_THEFT', // Bob's next ratchet key
+      '> a6: RATCHET_KEY_AFTER_THEFT',
+    ]);
+    const state = stolen(store);
+    // What Alice's tab listed when the state was copied is the past; b2 only
+    // reached her afterwards.
+    expect(
+      state.messages.filter((entry) => entry.period === 'before-theft').map((entry) => entry.id),
+    ).toEqual(['a1', 'a2', 'b1', 'a3'].map((text) => entryWithText(alice, store, text).id));
+    expect(state.recovery).toEqual({
+      victimMessageId: a5,
+      peerMessageId: entryWithText(alice, store, 'b5').id,
+    });
+    expect(state.counts).toEqual({
+      total: 11,
+      readable: 4,
+      unreadable: 7,
+      notEvaluated: 0,
+      beforeTheft: { readable: 0, unreadable: 4, notEvaluated: 0 },
+      afterTheft: { readable: 4, unreadable: 3, notEvaluated: 0 },
+    });
+  });
+
+  it('explains each verdict with the trace of the attempt', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await exchangeTenMessages(conversation);
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+    await say(alice, 'alice 6');
+    await say(bob, 'bob 6');
+    await say(alice, 'alice 7');
+
+    const kinds = (text: string): string[] | undefined =>
+      entryWithText(alice, store, text).trace?.steps.map((step) => step.step);
+    expect(kinds('alice 5')).toEqual(['header', 'stolen-sending-chain', 'attacker-outcome']);
+    expect(kinds('bob 5')).toEqual(['header', 'victim-copy-decrypt', 'attacker-outcome']);
+    expect(kinds('alice 6')).toEqual([
+      'header',
+      'stolen-sending-chain',
+      'chain-advance',
+      'cipher-keys',
+      'ciphertext',
+      'attacker-outcome',
+    ]);
+    expect(kinds('bob 6')).toEqual(['header', 'victim-copy-decrypt', 'attacker-outcome']);
+    expect(entryWithText(alice, store, 'alice 7').trace?.steps.at(-1)).toEqual({
+      step: 'attacker-outcome',
+      read: false,
+      reason: 'RATCHET_KEY_AFTER_THEFT',
+    });
+    // The attempt on "alice 6" starts from the sending chain key found in the copy.
+    const stolenState = deserializeState(stolen(store).stolenSessionState);
+    expect(entryWithText(alice, store, 'alice 6').trace?.steps[2]).toMatchObject({
+      step: 'chain-advance',
+      chain: 'sending',
+      messageNumber: stolenState.sendingMessageNumber,
+    });
+  });
+
+  it('reads messages received out of order after the theft', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    await say(alice, 'ça va ?');
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+
+    bob.engine.setCapriciousNetwork(true);
+    const ids = [await say(bob, 'un'), await say(bob, 'deux'), await say(bob, 'trois')];
+    for (const index of [2, 0, 1]) {
+      bob.engine.releaseHeldEnvelope(ids[index] ?? '');
+      await settle(alice, bob);
+      expect(stolen(store).counts.afterTheft).toEqual({
+        readable: stolen(store).messages.length - 3,
+        unreadable: 0,
+        notEvaluated: 0,
+      });
+    }
+
+    expect(verdicts(alice, store)).toEqual([
+      '> bonjour: CHAIN_CLOSED_BEFORE_THEFT',
+      '< salut: MESSAGE_KEY_ERASED',
+      '> ça va ?: MESSAGE_KEY_ERASED',
+      '< un: read "un"',
+      '< deux: read "deux"',
+      '< trois: read "trois"',
+    ]);
+  });
+
+  it('sets a rejected envelope apart instead of counting it as unreadable', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+    await say(bob, 'lu puis rejoué');
+    expect(verdicts(alice, store).at(-1)).toBe('< lu puis rejoué: read "lu puis rejoué"');
+
+    // The relay delivers a second time the envelope the attacker has just
+    // read: Alice's engine rejects the duplicate and keeps none of its bytes.
+    room.relay.inject('Bob', 'Alice', messagesOf(alice).at(-1)?.trace.payload ?? '');
+    await settle(alice, bob);
+
+    expect(messagesOf(alice).at(-1)).toMatchObject({
+      status: 'rejected',
+      rejection: 'DUPLICATE_MESSAGE',
+    });
+    // No decryption was attempted on that entry: it is neither readable nor
+    // unreadable, and says nothing about what the attacker can do.
+    expect(stolen(store).messages.at(-1)).toMatchObject({
+      direction: 'received',
+      period: 'after-theft',
+      verdict: { status: 'not-evaluated', reason: 'NO_PAYLOAD' },
+      trace: null,
+    });
+    expect(verdicts(alice, store)).toEqual([
+      '> bonjour: CHAIN_CLOSED_BEFORE_THEFT',
+      '< salut: MESSAGE_KEY_ERASED',
+      '< lu puis rejoué: read "lu puis rejoué"',
+      '< null: not evaluated (NO_PAYLOAD)',
+    ]);
+    expect(stolen(store).counts).toEqual({
+      total: 4,
+      readable: 1,
+      unreadable: 2,
+      notEvaluated: 1,
+      beforeTheft: { readable: 0, unreadable: 2, notEvaluated: 0 },
+      afterTheft: { readable: 1, unreadable: 0, notEvaluated: 1 },
+    });
+    expect(stolen(store).recovery).toEqual({ victimMessageId: null, peerMessageId: null });
+  });
+});
+
+describe('refusal and reset', () => {
+  it('refuses, with a typed reason, to steal a session that does not exist', async () => {
+    const { room, alice } = await openConversation();
+    const store = theftStoreOf(room, alice);
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(store.steal('Nobody')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(notifications).not.toHaveBeenCalled();
+  });
+
+  it('keeps the simulation in progress when a later theft is refused', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+    const before = store.getState();
+
+    expect(store.steal('Carol')).toEqual({ ok: false, reason: 'NO_SESSION' });
+
+    expect(store.getState()).toBe(before);
+    await say(bob, 'salut');
+    expect(verdicts(alice, store).at(-1)).toBe('< salut: read "salut"');
+  });
+
+  it('forgets everything on reset and can steal again', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const store = theftStoreOf(room, alice);
+    const notifications = vi.fn();
+    const unsubscribe = store.subscribe(notifications);
+    store.steal('Bob');
+    await say(alice, 'lisible');
+    expect(verdicts(alice, store).at(-1)).toBe('> lisible: read "lisible"');
+    const stolenState = store.getState();
+    notifications.mockClear();
+
+    store.reset();
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    // An idle store no longer follows the conversation.
+    await say(alice, 'après la remise à zéro');
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    store.reset();
+    expect(notifications).toHaveBeenCalledTimes(1);
+    // The published state of the ended simulation was not altered.
+    expect(stolenState).toMatchObject({ status: 'stolen', counts: { total: 3, readable: 1 } });
+
+    // A new theft copies the state as it is now: what was readable is the past.
+    room.clock.advance(SECOND_MS);
+    expect(store.steal('Bob')).toEqual({ ok: true });
+    expect(stolen(store).stolenAt).toBe(room.clock.now());
+    expect(stolen(store).counts).toMatchObject({ total: 4, readable: 0, unreadable: 4 });
+    await say(alice, 'de nouveau lisible');
+    expect(verdicts(alice, store).at(-1)).toBe('> de nouveau lisible: read "de nouveau lisible"');
+
+    unsubscribe();
+    notifications.mockClear();
+    await say(alice, 'sans abonné');
+    expect(notifications).not.toHaveBeenCalled();
+    expect(stolen(store).counts.total).toBe(6);
+  });
+
+  it('replaces the theft in progress when the state is stolen again', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const observed = observeSubscriptions(alice.engine);
+    const store = new KeyTheftStore(observed.source, { now: () => room.clock.now() });
+    store.steal('Bob');
+    await say(alice, 'entre les deux vols');
+    const first = stolen(store);
+    expect(first.messages.at(-1)).toMatchObject({
+      period: 'after-theft',
+      verdict: { status: 'readable', text: 'entre les deux vols' },
+    });
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    room.clock.advance(SECOND_MS);
+    expect(store.steal('Bob')).toEqual({ ok: true });
+
+    // One new state, built from the session as it is now.
+    const second = stolen(store);
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(observed.activeSubscriptions()).toBe(1);
+    expect(second.stolenAt).toBe(room.clock.now());
+    expect(second.stolenAt).toBeGreaterThan(first.stolenAt);
+    expect(second.stolenSessionState).toBe(alice.engine.getSerializedSessionState('Bob'));
+    expect(second.stolenSessionState).not.toBe(first.stolenSessionState);
+    // What the first copy could read is now a message whose key was erased
+    // before the theft.
+    expect(verdicts(alice, store)).toEqual([
+      '> bonjour: CHAIN_CLOSED_BEFORE_THEFT',
+      '< salut: MESSAGE_KEY_ERASED',
+      '> entre les deux vols: MESSAGE_KEY_ERASED',
+    ]);
+    expect(second.messages.map((entry) => entry.period)).toEqual([
+      'before-theft',
+      'before-theft',
+      'before-theft',
+    ]);
+    expect(second.counts).toMatchObject({ total: 3, readable: 0, unreadable: 3 });
+    // The state of the replaced theft was not altered.
+    expect(first.messages.at(-1)?.verdict.status).toBe('readable');
+    expect(first.counts).toMatchObject({ total: 3, readable: 1, unreadable: 2 });
+
+    // The second copy is followed like the first one was, by one subscription.
+    await say(alice, 'après le second vol');
+    expect(verdicts(alice, store).at(-1)).toBe('> après le second vol: read "après le second vol"');
+    expect(notifications).toHaveBeenCalledTimes(2);
+    expect(observed.activeSubscriptions()).toBe(1);
+
+    store.reset();
+    expect(observed.activeSubscriptions()).toBe(0);
+  });
+
+  it('publishes a new immutable state only when a verdict was added', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+    const first = stolen(store);
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    // The engine publishes a new snapshot without any new message.
+    alice.engine.setCapriciousNetwork(true);
+    alice.engine.setCapriciousNetwork(false);
+    await settle(alice, bob);
+    expect(store.getState()).toBe(first);
+    expect(notifications).not.toHaveBeenCalled();
+
+    await say(alice, 'suite');
+    const second = stolen(store);
+    expect(second).not.toBe(first);
+    expect(first.messages).toHaveLength(2);
+    expect(second.messages).toHaveLength(3);
+    // Verdicts already given are the same objects.
+    expect(second.messages.slice(0, 2)).toEqual(first.messages);
+    expect(second.messages[0]).toBe(first.messages[0]);
+  });
+});
+
+describe('what the simulation leaves untouched', () => {
+  it('never modifies the real session, the key store or the relay', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await exchangeTenMessages(conversation);
+    bob.engine.setCapriciousNetwork(true);
+    await say(bob, 'en transit');
+    const sessionBefore = alice.engine.getSerializedSessionState('Bob');
+    const keystoreBefore = await dumpKeystore(alice.indexedDb);
+    const rootKeyAtTheft = bytesToHex(deserializeState(sessionBefore ?? '').rootKey);
+    // The engine legitimately stores the current session state.
+    expect(keystoreBefore).toContain(rootKeyAtTheft);
+    const tabStorageBefore = [...alice.tabStorage];
+    const envelopesBefore = room.relay.storedEnvelopeCount();
+    const store = theftStoreOf(room, alice);
+
+    store.steal('Bob');
+
+    expect(stolen(store).messages).toHaveLength(10);
+    expect(alice.engine.getSerializedSessionState('Bob')).toBe(sessionBefore);
+    expect(await dumpKeystore(alice.indexedDb)).toBe(keystoreBefore);
+    expect([...alice.tabStorage]).toEqual(tabStorageBefore);
+    expect(room.relay.storedEnvelopeCount()).toBe(envelopesBefore);
+
+    // The real session goes on exactly as it would have without the copy.
+    bob.engine.setCapriciousNetwork(false);
+    await settle(alice, bob);
+    await say(alice, 'suite');
+    await say(bob, 'fin');
+    expect(messagesOf(alice).map((message) => message.status)).not.toContain('rejected');
+    expect(
+      messagesOf(alice)
+        .slice(-3)
+        .map((message) => message.text),
+    ).toEqual(['en transit', 'suite', 'fin']);
+    // Alice still sends under the ratchet key she had at the theft, and Bob
+    // derives his next chain against it: all three are within reach.
+    expect(verdicts(alice, store).slice(-3)).toEqual([
+      '< en transit: read "en transit"',
+      '> suite: read "suite"',
+      '< fin: read "fin"',
+    ]);
+    // The session has moved on; the copy the simulation still holds is
+    // nowhere in the key store, which only holds what the engine writes.
+    expect(stolen(store).stolenSessionState).toBe(sessionBefore);
+    expect(alice.engine.getSerializedSessionState('Bob')).not.toBe(sessionBefore);
+    expect(await dumpKeystore(alice.indexedDb)).not.toContain(rootKeyAtTheft);
+    // The relay saw the three real messages and nothing else.
+    expect(room.relay.storedEnvelopeCount()).toBe(envelopesBefore + 3);
+  });
+
+  it('disappears with the tab on a reload', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await exchangeTenMessages(conversation);
+    const store = theftStoreOf(room, alice);
+    store.steal('Bob');
+    await say(alice, 'lisible avant le rechargement');
+    expect(stolen(store).counts.readable).toBe(1);
+
+    await alice.engine.stop();
+    const aliceAgain = await room.open('Alice', alice);
+    await settle(aliceAgain, bob);
+    const storeAgain = theftStoreOf(room, aliceAgain);
+
+    // The simulation ended with the engine it was reading, and nothing of it
+    // came back with the tab.
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(storeAgain.getState()).toEqual({ status: 'idle' });
+    expect(messagesOf(aliceAgain)).toHaveLength(11);
+    // The conversation goes on, and a new theft starts from the current state.
+    room.clock.advance(SECOND_MS);
+    await aliceAgain.engine.sendMessage('Bob', 'après le rechargement');
+    await settle(aliceAgain, bob);
+    expect(storeAgain.steal('Bob')).toEqual({ ok: true });
+    expect(stolen(storeAgain).counts).toMatchObject({ total: 12, readable: 0, unreadable: 12 });
+    room.clock.advance(SECOND_MS);
+    await aliceAgain.engine.sendMessage('Bob', 'de nouveau lisible');
+    await settle(aliceAgain, bob);
+    expect(verdicts(aliceAgain, storeAgain).at(-1)).toBe(
+      '> de nouveau lisible: read "de nouveau lisible"',
+    );
+  });
+});
+
+describe('the end of the simulation with the engine', () => {
+  it('returns to idle and drops the copy when the victim leaves the room', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const observed = observeSubscriptions(alice.engine);
+    const store = new KeyTheftStore(observed.source, { now: () => room.clock.now() });
+    store.steal('Bob');
+    const rootKeyAtTheft = bytesToHex(deserializeState(stolen(store).stolenSessionState).rootKey);
+    expect(JSON.stringify(store.getState())).toContain(rootKeyAtTheft);
+    expect(observed.activeSubscriptions()).toBe(1);
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    await alice.engine.leave();
+
+    expect(alice.engine.getState().connection).toEqual({
+      status: 'closed',
+      reason: { kind: 'left' },
+    });
+    // The session was erased from the key store: its copy does not outlive it.
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(JSON.stringify(store.getState())).not.toContain(rootKeyAtTheft);
+    expect(observed.activeSubscriptions()).toBe(0);
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(store.getState()).toEqual({ status: 'idle' });
+  });
+
+  it('returns to idle when the engine is stopped', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const observed = observeSubscriptions(alice.engine);
+    const store = new KeyTheftStore(observed.source, { now: () => room.clock.now() });
+    store.steal('Bob');
+    expect(stolen(store).messages).toHaveLength(2);
+
+    await alice.engine.stop();
+
+    expect(alice.engine.getState().connection).toEqual({
+      status: 'closed',
+      reason: { kind: 'stopped' },
+    });
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(observed.activeSubscriptions()).toBe(0);
+    // A stopped engine still holds the session in memory: it is not stolen from.
+    expect(alice.engine.getSerializedSessionState('Bob')).not.toBeNull();
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(observed.activeSubscriptions()).toBe(0);
+  });
+
+  it('keeps the simulation through a network cut and the reconnection', async () => {
+    const conversation = await openConversation();
+    const { room, alice, bob, say } = conversation;
+    await say(alice, 'bonjour');
+    await say(bob, 'salut');
+    const observed = observeSubscriptions(alice.engine);
+    const store = new KeyTheftStore(observed.source, { now: () => room.clock.now() });
+    store.steal('Bob');
+    await say(alice, 'avant la coupure');
+    const beforeTheCut = store.getState();
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    room.relay.disconnect('Alice');
+    await vi.waitFor(() => {
+      expect(alice.engine.getState().connection.status).toBe('reconnecting');
+    });
+    expect(store.getState()).toBe(beforeTheCut);
+    room.clock.advance(RECONNECTION_WAIT_MS);
+    await vi.waitFor(() => {
+      expect(alice.engine.getState().connection.status).toBe('online');
+    });
+    await settle(alice, bob);
+
+    expect(store.getState()).toBe(beforeTheCut);
+    expect(notifications).not.toHaveBeenCalled();
+    expect(observed.activeSubscriptions()).toBe(1);
+    await say(bob, 'après la reconnexion');
+    expect(verdicts(alice, store).slice(-2)).toEqual([
+      '> avant la coupure: read "avant la coupure"',
+      '< après la reconnexion: read "après la reconnexion"',
+    ]);
+  });
+});
+
+/** A victim's session made by hand, for sources that are not a conversation engine. */
+interface HandMadeSession {
+  /** Double Ratchet state of the victim, who opened the session, when it is stolen. */
+  readonly state: RatchetState;
+  /** Associated data of the session. */
+  readonly associatedData: Uint8Array;
+}
+
+/**
+ * Builds a victim's session from the protocol alone, without an engine.
+ *
+ * @returns A fresh initiator session, able to encrypt, and its associated data.
+ */
+function handMadeSession(): HandMadeSession {
+  return {
+    state: initInitiator(
+      asSymmetricKey(systemRandomSource(SYMMETRIC_KEY_LENGTH)),
+      generateX25519KeyPair().publicKey,
+    ),
+    associatedData: new TextEncoder().encode('alice-identity||bob-identity'),
+  };
+}
+
+/**
+ * Builds a sent entry around a payload, as a source lists it.
+ *
+ * @param id - Identifier of the entry.
+ * @param payload - Payload kept with the entry.
+ * @returns The entry.
+ */
+function listedEntry(id: string, payload: string): ConversationMessage {
+  return {
+    id,
+    peer: 'Bob',
+    direction: 'sent',
+    status: 'sent',
+    text: null,
+    timestamp: 0,
+    rejection: null,
+    failure: null,
+    trace: { payload, keyAgreement: null, ratchet: null, secretsErased: true },
+  };
+}
+
+/** What a hand-made source shows of the tab at one instant. */
+interface HandMadeSnapshot {
+  /** Connection status; online when omitted. */
+  readonly connection?: EngineConnection;
+  /**
+   * Conversation with Bob: whether a session is held, and its entries;
+   * `null` when the tab knows no conversation with Bob.
+   */
+  readonly conversation: {
+    readonly hasSession: boolean;
+    readonly messages: readonly ConversationMessage[];
+  } | null;
+}
+
+/** A source made by hand, with the means to change what it shows. */
+interface HandMadeSource {
+  /** Source to build the store on. */
+  readonly source: KeyTheftSource;
+  /**
+   * Replaces what the source shows and notifies the subscribers, as an
+   * engine publishing a new snapshot does.
+   */
+  readonly show: (snapshot: HandMadeSnapshot) => void;
+  /** Number of subscriptions to the source not removed yet. */
+  readonly activeSubscriptions: () => number;
+}
+
+/**
+ * Builds the engine state a hand-made source shows.
+ *
+ * @param snapshot - Connection and conversation to show.
+ * @returns The state, as Alice's engine would publish it.
+ */
+function handMadeState(snapshot: HandMadeSnapshot): ConversationEngineState {
+  const { conversation } = snapshot;
+  return {
+    identity: { roomId: ROOM_ID, pseudo: 'Alice' },
+    connection: snapshot.connection ?? { status: 'online' },
+    localIdentityKey: null,
+    participants: [],
+    conversations:
+      conversation === null
+        ? {}
+        : {
+            Bob: {
+              peer: 'Bob',
+              hasSession: conversation.hasSession,
+              sessionRole: conversation.hasSession ? 'initiator' : null,
+              peerIdentityKey: null,
+              verification: conversation.hasSession ? 'unverified' : null,
+              identityKeyChanged: false,
+              messages: conversation.messages,
+            },
+          },
+    capriciousNetwork: { enabled: false, held: [] },
+  };
+}
+
+/**
+ * Builds a source that shows a conversation with Bob on a hand-made session,
+ * for situations the conversation engine does not produce on its own. Like a
+ * closed engine, it goes on handing out the session whatever it shows.
+ *
+ * @param session - Session the source hands out for Bob.
+ * @param messages - Entries of the conversation shown at first, online and
+ *   with a session.
+ * @returns The source and its controls.
+ */
+function handMadeSource(
+  session: HandMadeSession,
+  messages: readonly ConversationMessage[],
+): HandMadeSource {
+  const listeners = new Set<(state: ConversationEngineState) => void>();
+  let engineState = handMadeState({ conversation: { hasSession: true, messages } });
+  return {
+    source: {
+      getState: () => engineState,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      getSerializedSessionState: () => serializeState(session.state),
+      getSessionAssociatedData: () => session.associatedData,
+    },
+    show: (snapshot) => {
+      engineState = handMadeState(snapshot);
+      for (const listener of [...listeners]) {
+        listener(engineState);
+      }
+    },
+    activeSubscriptions: () => listeners.size,
+  };
+}
+
+describe('on a source made by hand', () => {
+  it('counts apart what cannot be handed to the attacker or cannot be shown', () => {
+    // The conversation engine never lists such entries: it only lists
+    // payloads it encoded or decoded itself, and contents it wrote or was
+    // able to decode.
+    const session = handMadeSession();
+    // Encrypted in the stolen sending chain, but not a message of the app.
+    const { message: notAMessage } = encrypt(
+      session.state,
+      Uint8Array.of(0xff),
+      session.associatedData,
+    );
+    const { source } = handMadeSource(session, [
+      listedEntry('undecodable-payload', 'not a payload'),
+      listedEntry('undecodable-content', encodePayload({ kind: 'normal', message: notAMessage })),
+    ]);
+    const store = new KeyTheftStore(source);
+
+    expect(store.steal('Bob')).toEqual({ ok: true });
+
+    const [undecodablePayload, undecodableContent] = stolen(store).messages;
+    expect(undecodablePayload).toMatchObject({
+      verdict: { status: 'not-evaluated', reason: 'INVALID_PAYLOAD' },
+      trace: null,
+    });
+    // The attacker did decrypt these bytes: the entry is not unreadable, and
+    // there is no text with which to show it as readable.
+    expect(undecodableContent?.verdict).toEqual({
+      status: 'not-evaluated',
+      reason: 'INVALID_PLAINTEXT',
+    });
+    expect(undecodableContent?.trace?.steps.at(-1)).toEqual({
+      step: 'attacker-outcome',
+      read: true,
+    });
+    expect(stolen(store).counts).toEqual({
+      total: 2,
+      readable: 0,
+      unreadable: 0,
+      notEvaluated: 2,
+      beforeTheft: { readable: 0, unreadable: 0, notEvaluated: 2 },
+      afterTheft: { readable: 0, unreadable: 0, notEvaluated: 0 },
+    });
+    expect(stolen(store).recovery).toEqual({ victimMessageId: null, peerMessageId: null });
+  });
+
+  it('publishes every new theft, even on a conversation that lists nothing', () => {
+    let time = SECOND_MS;
+    const handMade = handMadeSource(handMadeSession(), []);
+    const store = new KeyTheftStore(handMade.source, { now: () => time });
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    store.steal('Bob');
+    const first = store.getState();
+    time += SECOND_MS;
+    store.steal('Bob');
+
+    expect(notifications).toHaveBeenCalledTimes(2);
+    expect(first).toMatchObject({ status: 'stolen', stolenAt: SECOND_MS, messages: [] });
+    expect(store.getState()).toMatchObject({
+      status: 'stolen',
+      stolenAt: 2 * SECOND_MS,
+      messages: [],
+    });
+    expect(handMade.activeSubscriptions()).toBe(1);
+  });
+
+  it('returns to idle when the session it copied is no longer held', () => {
+    // The conversation engine only erases a session once it is closed; a
+    // source made by hand shows the erasure on its own.
+    const handMade = handMadeSource(handMadeSession(), []);
+    const store = new KeyTheftStore(handMade.source);
+    const notifications = vi.fn();
+    store.subscribe(notifications);
+
+    store.steal('Bob');
+    handMade.show({ conversation: { hasSession: false, messages: [] } });
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+    expect(notifications).toHaveBeenCalledTimes(2);
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+
+    // Likewise when the conversation itself is gone.
+    handMade.show({ conversation: { hasSession: true, messages: [] } });
+    expect(store.steal('Bob')).toEqual({ ok: true });
+    handMade.show({ conversation: null });
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+  });
+
+  it.each<EngineCloseReason>([
+    { kind: 'session-replaced' },
+    { kind: 'room-expired' },
+    { kind: 'pseudo-taken' },
+    { kind: 'room-full' },
+  ])('returns to idle when the engine closes for the reason $kind', (reason) => {
+    const conversation = { hasSession: true, messages: [] };
+    const handMade = handMadeSource(handMadeSession(), []);
+    const store = new KeyTheftStore(handMade.source);
+    store.steal('Bob');
+
+    // A connection being re-established is not a closed engine.
+    handMade.show({
+      connection: {
+        status: 'reconnecting',
+        attempt: 1,
+        retryInMs: SECOND_MS,
+        cause: 'connection-lost',
+      },
+      conversation,
+    });
+    expect(store.getState().status).toBe('stolen');
+
+    handMade.show({ connection: { status: 'closed', reason }, conversation });
+
+    expect(store.getState()).toEqual({ status: 'idle' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+    // The session is still handed out by the closed engine; it is not copied.
+    expect(store.steal('Bob')).toEqual({ ok: false, reason: 'NO_SESSION' });
+    expect(handMade.activeSubscriptions()).toBe(0);
+  });
+});
