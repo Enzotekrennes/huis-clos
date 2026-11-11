@@ -24,8 +24,17 @@ import {
 } from './support/room.ts';
 import { RelaySpy } from './support/relay-spy.ts';
 
-/** Frame types a tab may send before it has any conversation. */
-const REGISTRATION_FRAME_TYPES = ['hello', 'register', 'auth', 'prekeys.add'];
+/**
+ * Frame types a tab may send before it has any conversation: registration,
+ * plus the server view subscription the visible panel sends (it carries no key).
+ */
+const REGISTRATION_FRAME_TYPES = [
+  'hello',
+  'register',
+  'auth',
+  'prekeys.add',
+  'serverview.subscribe',
+];
 
 /** Pseudo registered by the observing client, never played in a tab. */
 const OBSERVER = 'Carol';

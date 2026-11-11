@@ -12,14 +12,14 @@
  * sends a text to someone else, never sends a waiting message twice, and
  * never hides a failure. Holds the teaching-mode switch (remembered for the
  * tab) and, while it is on, the capricious network above the field. The
- * work area is the grid that will hold the server view (T14): beside the
- * thread from 1024 px, docked under it from 640 to 1023 px. Until that panel
- * exists the thread takes the whole area rather than showing an empty
- * placeholder.
+ * work area also holds the server view (docs/design.md, "Vue serveur"): a
+ * column on the right from 1024 px, a dock under the thread from 640 to
+ * 1023 px (collapsible by its title), and "Conversation / Server view" tabs
+ * below 640 px. The panel's store runs only while the panel is visible.
  */
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
-import { Banner, Button, Dialog } from '../../components/ui/index.ts';
+import { Banner, Button, Dialog, Icon } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../../features/conversation/index.ts';
 import { useLanguage } from '../../features/i18n/index.ts';
 import type { TabIdentity } from '../../features/keystore/index.ts';
@@ -29,6 +29,8 @@ import {
   storePedagogy,
   type HeldMessage,
 } from '../../features/pedagogy/index.ts';
+import { ServerViewPanel } from '../../features/server-view/ServerViewPanel.tsx';
+import { QUERY_FROM_SMALL, QUERY_FROM_WIDE, useMediaQuery } from '../chrome/useMediaQuery.ts';
 import { navigate } from '../routing/router.ts';
 import { HOME_PATH } from '../routing/routes.ts';
 import { useStrings } from '../strings.ts';
@@ -37,7 +39,7 @@ import { Composer, EMPTY_DRAFT, type ComposerDraft } from './Composer.tsx';
 import type { EngineHost, EngineSnapshot } from './engine-host.ts';
 import { MessageThread, messageKey } from './MessageThread.tsx';
 import { RoomHeader } from './RoomHeader.tsx';
-import { conversationWith } from './room-view.ts';
+import { conversationWith, isDisplayableTime } from './room-view.ts';
 import './conversation.css';
 
 /** Props of `ConversationScreen`. */
@@ -97,6 +99,18 @@ export function ConversationScreen({
   const [openTraces, setOpenTraces] = useState<ReadonlySet<string>>(() => new Set());
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const fromSmall = useMediaQuery(QUERY_FROM_SMALL, true);
+  const fromWide = useMediaQuery(QUERY_FROM_WIDE, true);
+  const [mobileTab, setMobileTab] = useState<'conversation' | 'server'>('conversation');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const tabsId = useId();
+  const timeFormat = new Intl.DateTimeFormat(useLanguage().language, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const showConversationPane = fromSmall || mobileTab === 'conversation';
+  const showServerPane = fromSmall || mobileTab === 'server';
 
   const { state, peer, leave: leaveState } = snapshot;
   const messages =
@@ -247,8 +261,33 @@ export function ConversationScreen({
           )}
         </div>
       </div>
-      <div className="room-screen__work">
-        <main className="room-screen__room">
+      <div className="room-screen__work room-screen__work--with-relay">
+        {fromSmall ? null : (
+          <div className="room-tabs" role="tablist" aria-label={strings.tabs.label}>
+            {(['conversation', 'server'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                id={`${tabsId}-${tab}`}
+                className="room-tabs__tab"
+                aria-selected={mobileTab === tab}
+                aria-controls={`${tabsId}-${tab}-panel`}
+                onClick={() => {
+                  setMobileTab(tab);
+                }}
+              >
+                {tab === 'server' ? <Icon name="server" /> : null}
+                {strings.tabs[tab]}
+              </button>
+            ))}
+          </div>
+        )}
+        <main
+          className="room-screen__room"
+          hidden={!showConversationPane}
+          id={`${tabsId}-conversation-panel`}
+        >
           <h1 className="visually-hidden">
             {peer === null ? strings.headingAlone : strings.heading(peer.pseudo)}
           </h1>
@@ -291,6 +330,25 @@ export function ConversationScreen({
             fieldRef={fieldRef}
           />
         </main>
+        {showServerPane ? (
+          <ServerViewPanel
+            id={`${tabsId}-server-panel`}
+            store={snapshot.serverView}
+            roomId={identity.roomId}
+            collapsible={fromSmall && !fromWide}
+            collapsed={fromSmall && !fromWide && dockCollapsed}
+            onToggle={() => {
+              setDockCollapsed((current) => !current);
+            }}
+            formatTime={(timestamp) =>
+              isDisplayableTime(timestamp)
+                ? timeFormat.format(timestamp)
+                : allStrings.room.message.unknownTime
+            }
+            formatNumber={(value) => number.format(value)}
+            strings={allStrings.serverView}
+          />
+        ) : null}
       </div>
       <Dialog
         open={leaveOpen}

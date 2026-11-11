@@ -1,0 +1,228 @@
+/*
+ * Server view panel: cold neutrals, everything in monospace but the title and
+ * its sentence, a 3 px frame on the side that meets the room, no amber
+ * accent (the focus ring excepted), no bubble shapes. Tokens only.
+ */
+
+.relay {
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--color-relay-bg);
+  color: var(--color-relay-text);
+  border-top: var(--border-width-strong) solid var(--color-relay-border);
+}
+
+@media (min-width: 1024px) {
+  .relay {
+    border-top: 0;
+    border-left: var(--border-width-strong) solid var(--color-relay-border);
+  }
+}
+
+.relay__inner {
+  padding: var(--space-4) var(--page-gutter) var(--space-5);
+  display: grid;
+  gap: var(--space-4);
+}
+
+.relay__body {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.relay__body[hidden] {
+  display: none;
+}
+
+.relay__head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.relay__title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-relay-text-strong);
+}
+
+.relay__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap-target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.relay__toggle:hover {
+  color: var(--color-relay-text);
+}
+
+.relay__chevron {
+  transform: rotate(180deg);
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+
+.relay--collapsed .relay__chevron {
+  transform: none;
+}
+
+.relay__room {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  font-weight: var(--font-weight-medium);
+}
+
+.relay__subtitle {
+  font-size: var(--font-size-14);
+}
+
+.relay__status,
+.relay__note,
+.relay__empty {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  line-height: var(--line-height-cipher);
+}
+
+.relay__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-error);
+  border-radius: var(--radius-field);
+  color: var(--color-error);
+  font-size: var(--font-size-14);
+}
+
+.relay__error p {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The relay's own malicious mode, told as it is: error colour, icon and words. */
+.relay__malicious {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: var(--border-width-strong) solid var(--color-error);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  line-height: var(--line-height-cipher);
+  color: var(--color-error);
+}
+
+.relay__malicious .icon {
+  margin-top: var(--space-1);
+}
+
+.relay__loading {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.relay__skeleton {
+  height: var(--tap-target);
+  border-radius: var(--radius-field);
+  background: var(--color-relay-surface);
+}
+
+.relay__sections {
+  display: grid;
+  gap: var(--space-4);
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .relay__sections {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-4) var(--space-5);
+  }
+}
+
+.relay__section {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.relay__overline {
+  margin: 0;
+  font-size: var(--font-size-overline);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: var(--letter-spacing-overline);
+  text-transform: uppercase;
+  color: var(--color-relay-text-strong);
+}
+
+.relay__row {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-relay-border-subtle);
+  border-radius: var(--radius-field);
+  background: var(--color-relay-surface);
+}
+
+.relay__row--pending {
+  border-color: var(--color-relay-border);
+}
+
+.relay__field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  color: var(--color-relay-text-strong);
+}
+
+.relay__role {
+  padding: 0 var(--space-1);
+  border: var(--border-width) solid var(--color-error);
+  border-radius: var(--radius-field);
+  color: var(--color-error);
+}
+
+.relay__value {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher);
+  line-height: var(--line-height-cipher);
+  overflow-wrap: anywhere;
+}
+
+.relay__log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-cipher-small);
+  line-height: var(--line-height-cipher);
+}
+
+.relay__log li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.relay__log time {
+  color: var(--color-relay-text-strong);
+}

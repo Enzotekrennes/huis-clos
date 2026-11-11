@@ -11,6 +11,9 @@ import { useCallback, useSyncExternalStore } from 'react';
 /** From 640 px: the room header has room for the language selector. */
 export const QUERY_FROM_SMALL = '(min-width: 640px)';
 
+/** From 1024 px: the server view becomes a column beside the thread. */
+export const QUERY_FROM_WIDE = '(min-width: 1024px)';
+
 /**
  * Whether a media query matches, updated when it changes.
  *

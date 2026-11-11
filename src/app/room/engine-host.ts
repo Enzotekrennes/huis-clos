@@ -25,6 +25,7 @@ import {
   type ConversationError,
 } from '../../features/conversation/index.ts';
 import type { TabIdentity } from '../../features/keystore/index.ts';
+import { ServerViewStore } from '../../features/server-view/index.ts';
 import { otherParticipants, selectPeer, type SelectedPeer } from './room-view.ts';
 
 /** The part of `ConversationEngine` the interface uses; tests pass a fake. */
@@ -40,6 +41,7 @@ export type EngineHandle = Pick<
   | 'setCapriciousNetwork'
   | 'releaseHeldEnvelope'
   | 'dropHeldEnvelope'
+  | 'getServerViewRelay'
 >;
 
 /**
@@ -82,6 +84,12 @@ export interface EngineSnapshot {
    * yet because another conversation was shown; `null` when there is none.
    */
   readonly unseenFrom: string | null;
+  /**
+   * Server view of this engine's relay client: one store per client, as the
+   * store requires; `null` before the client exists and after the engine
+   * closed. The panel starts it while visible and stops it otherwise.
+   */
+  readonly serverView: ServerViewStore | null;
 }
 
 /** Snapshot before anything is attached. */
@@ -93,6 +101,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   peer: null,
   others: [],
   unseenFrom: null,
+  serverView: null,
 };
 
 /**
@@ -126,6 +135,10 @@ export class EngineHost {
   private readonly recency = new Map<string, number>();
   /** Arrival order of the last unseen received message, by correspondent. */
   private readonly unseen = new Map<string, number>();
+  /** Relay access the current server-view store was built on. */
+  private serverViewRelay: ReturnType<EngineHandle['getServerViewRelay']> = null;
+  /** Store of the server view, one per relay access. */
+  private serverViewStore: ServerViewStore | null = null;
 
   /**
    * Prepares a host; no engine exists until `attach`.
@@ -169,6 +182,9 @@ export class EngineHost {
       if (this.engine === engine) {
         this.engine = null;
       }
+      this.serverViewStore?.stop();
+      this.serverViewStore = null;
+      this.serverViewRelay = null;
       engine.stop().catch((error: unknown) => {
         console.warn('Stopping the conversation engine failed; local data is kept.', error);
       });
@@ -332,7 +348,25 @@ export class EngineHost {
       peer,
       others: otherParticipants(state),
       unseenFrom,
+      serverView: this.followServerView(),
     });
+  }
+
+  /**
+   * Keeps one server-view store per relay access of the engine: built when
+   * the engine hands its access out, dropped (and stopped) when it takes it
+   * back at closing.
+   *
+   * @returns The current store, or `null` without a relay access.
+   */
+  private followServerView(): ServerViewStore | null {
+    const relay = this.engine?.getServerViewRelay() ?? null;
+    if (relay !== this.serverViewRelay) {
+      this.serverViewStore?.stop();
+      this.serverViewRelay = relay;
+      this.serverViewStore = relay === null ? null : new ServerViewStore(relay);
+    }
+    return this.serverViewStore;
   }
 
   /**

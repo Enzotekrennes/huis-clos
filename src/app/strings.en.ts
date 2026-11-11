@@ -9,6 +9,7 @@
 import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
+import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
 import type { AppStrings } from './strings.fr.ts';
 
 /** Texts of the language selector. */
@@ -128,6 +129,70 @@ const PEDAGOGY: PedagogyStrings = {
   },
 };
 
+/** Texts of the server view panel. */
+const SERVER_VIEW: ServerViewStrings = {
+  title: 'Server view',
+  subtitle: 'Exactly what the relay stores and forwards. No plaintext.',
+  room: (shortId) => `room ${shortId}`,
+  collapse: 'Collapse the server view',
+  expand: 'Expand the server view',
+  sections: {
+    participants: 'Participants and public keys',
+    envelopes: (total) => `Pending envelopes (${total})`,
+    journal: 'Relayed frames',
+  },
+  participant: {
+    identity: 'identity',
+    signedPrekey: (id) => `signed prekey no. ${id}`,
+    oneTimeStock: (count) => `${count} one-time prekeys in stock`,
+    intruder: 'intruder',
+  },
+  envelope: {
+    size: (bytes) => `${bytes} B`,
+    previewCut: (characters) => `preview: first ${characters} characters`,
+    truncated: (shown, total) => `The ${shown} most recent out of ${total}.`,
+  },
+  empty: {
+    participants: 'The relay holds nothing yet. Enter the room to publish your public keys.',
+    envelopes: 'No pending envelope.',
+    journal: 'No frame relayed since the panel opened.',
+  },
+  loading: 'Connecting to the relay…',
+  stale: 'Last known state, waiting for an up-to-date view.',
+  errors: {
+    'relay-unreachable': 'Relay unreachable. The view will come back on reconnection.',
+    'relay-closed': 'Connection to the relay closed: the view is no longer updated.',
+    'snapshot-timeout': 'The relay did not send the state of its tables in time.',
+    retry: 'Try again',
+  },
+  malicious: (target) =>
+    `Malicious mode: the relay serves the intruder's keys instead of those of ${target} and diverts the envelopes addressed to them.`,
+  events: {
+    participantRegistered: (pseudo, keys) =>
+      `registered ${pseudo} · identity, signed prekey, ${keys} one-time prekeys`,
+    intruderRegistered: (pseudo) => `registered ${pseudo} · role intruder`,
+    prekeysAdded: (pseudo, count) => `${pseudo} · +${count} one-time prekeys`,
+    bundleServed: (target, requester, prekeyId) =>
+      prekeyId === null
+        ? `bundle of ${target} handed to ${requester} · stock empty`
+        : `bundle of ${target} handed to ${requester} · key no. ${prekeyId} deleted`,
+    bundleSubstituted: (intruder) => `· replaced by the bundle of ${intruder}`,
+    identityServed: (target, requester) => `identity key of ${target} handed to ${requester}`,
+    identitySubstituted: (intruder) => `· replaced by that of ${intruder}`,
+    impersonationStarted: (intruder, target) =>
+      `malicious mode · ${intruder} impersonates ${target}`,
+    envelopeStored: (sender, recipient, bytes) => `envelope ${sender} › ${recipient} ${bytes} B`,
+    envelopeDelivered: (recipient, id) => `delivered to ${recipient} ${id}`,
+    envelopeRedirected: (addressedTo) => `· diverted, addressed to ${addressedTo}`,
+    envelopeAcknowledged: (recipient, id) => `ack ${recipient} ${id} · deleted`,
+    connectionOpened: (pseudo, firstTime) =>
+      firstTime ? `${pseudo} connected · registration` : `${pseudo} connected · reconnection`,
+    connectionClosed: (pseudo) => `${pseudo} disconnected`,
+    roomActivity: 'room activity recorded',
+    roomPurged: 'room purged · tables deleted',
+  },
+};
+
 /** The English dictionary. */
 export const STRINGS_EN: AppStrings = {
   app: {
@@ -222,8 +287,15 @@ export const STRINGS_EN: AppStrings = {
 
   pedagogy: PEDAGOGY,
 
+  serverView: SERVER_VIEW,
+
   room: {
     youAre: 'You are',
+    tabs: {
+      label: 'Display',
+      conversation: 'Conversation',
+      server: 'Server view',
+    },
     heading: (peer: string) => `Conversation with ${peer}`,
     headingAlone: 'Conversation room',
     peerPicker: {

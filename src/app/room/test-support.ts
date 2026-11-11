@@ -13,8 +13,11 @@ import type {
   ConversationEvent,
   ConversationMessage,
   EngineConnection,
+  EngineServerViewRelay,
+  ParticipantRole,
   RoomParticipant,
 } from '../../features/conversation/index.ts';
+import type { ServerViewEventFrame, ServerViewSnapshotFrame } from '../../shared/frames.ts';
 import type { TabIdentity } from '../../features/keystore/index.ts';
 import type { EngineFactory, EngineHandle } from './engine-host.ts';
 
@@ -70,10 +73,143 @@ export function conversationOf(
  * @param pseudo - Pseudo.
  * @param online - Whether connected.
  * @param isSelf - Whether it is the local identity.
+ * @param role - Role announced by the relay; `member` by default.
  * @returns The participant.
  */
-export function participant(pseudo: string, online: boolean, isSelf = false): RoomParticipant {
-  return { pseudo, online, isSelf };
+export function participant(
+  pseudo: string,
+  online: boolean,
+  isSelf = false,
+  role: ParticipantRole = 'member',
+): RoomParticipant {
+  return { pseudo, online, isSelf, role };
+}
+
+/**
+ * Relay access of a fake engine: records what the server-view store asks and
+ * lets the test play the relay's frames and connection states.
+ */
+export class FakeServerViewRelay implements EngineServerViewRelay {
+  /** Number of `serverview.subscribe` and `serverview.unsubscribe` requests. */
+  readonly requests = { subscribe: 0, unsubscribe: 0 };
+  private state: ReturnType<EngineServerViewRelay['getState']> = {
+    status: 'online',
+    step: 'auth',
+    oneTimePrekeyCount: 0,
+  };
+  private readonly stateListeners = new Set<
+    (state: ReturnType<EngineServerViewRelay['getState']>) => void
+  >();
+  private readonly snapshotListeners = new Set<(frame: ServerViewSnapshotFrame) => void>();
+  private readonly eventListeners = new Set<(frame: ServerViewEventFrame) => void>();
+  private seq = 0;
+
+  /**
+   * Returns the connection state.
+   *
+   * @returns The state.
+   */
+  getState(): ReturnType<EngineServerViewRelay['getState']> {
+    return this.state;
+  }
+
+  /**
+   * Subscribes to connection states.
+   *
+   * @param listener - Called with each state.
+   * @returns The unsubscribe function.
+   */
+  onState(listener: (state: ReturnType<EngineServerViewRelay['getState']>) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  /**
+   * Subscribes to snapshots.
+   *
+   * @param listener - Called with each snapshot.
+   * @returns The unsubscribe function.
+   */
+  onServerViewSnapshot(listener: (frame: ServerViewSnapshotFrame) => void): () => void {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
+  }
+
+  /**
+   * Subscribes to events.
+   *
+   * @param listener - Called with each event.
+   * @returns The unsubscribe function.
+   */
+  onServerViewEvent(listener: (frame: ServerViewEventFrame) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  /**
+   * Counts a subscription request; the test answers it with `snapshot`.
+   *
+   * @param onSent - Called at once, as if the request left.
+   * @returns `true`.
+   */
+  subscribeServerView(onSent?: () => void): boolean {
+    this.requests.subscribe += 1;
+    onSent?.();
+    return true;
+  }
+
+  /**
+   * Counts an unsubscription request.
+   *
+   * @returns `true`.
+   */
+  unsubscribeServerView(): boolean {
+    this.requests.unsubscribe += 1;
+    return true;
+  }
+
+  /**
+   * Plays a snapshot frame, inside React's `act`.
+   *
+   * @param content - What the relay's tables hold.
+   */
+  snapshot(content: Omit<ServerViewSnapshotFrame, 'type' | 'seq' | 'at'>): void {
+    act(() => {
+      for (const listener of this.snapshotListeners) {
+        listener({ type: 'serverview.snapshot', seq: this.seq, at: 0, ...content });
+      }
+    });
+  }
+
+  /**
+   * Plays an event frame, inside React's `act`.
+   *
+   * @param event - What the relay did.
+   * @param at - Relay clock, in Unix milliseconds.
+   */
+  event(event: ServerViewEventFrame['event'], at = 0): void {
+    this.seq += 1;
+    const frame: ServerViewEventFrame = { type: 'serverview.event', seq: this.seq, at, event };
+    act(() => {
+      for (const listener of this.eventListeners) {
+        listener(frame);
+      }
+    });
+  }
+
+  /**
+   * Plays a connection state, inside React's `act`.
+   *
+   * @param state - New state.
+   */
+  connect(state: ReturnType<EngineServerViewRelay['getState']>): void {
+    this.state = state;
+    act(() => {
+      for (const listener of this.stateListeners) {
+        listener(state);
+      }
+    });
+  }
 }
 
 /**
@@ -154,6 +290,18 @@ export class FakeEngine implements EngineHandle {
   onEvent(listener: (event: ConversationEvent) => void): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
+  }
+
+  /** Relay access handed out by `getServerViewRelay`; `null` by default. */
+  serverViewRelay: FakeServerViewRelay | null = null;
+
+  /**
+   * Returns the relay access, as the real engine does once its client exists.
+   *
+   * @returns The fake relay access, or `null`.
+   */
+  getServerViewRelay(): FakeServerViewRelay | null {
+    return this.serverViewRelay;
   }
 
   /**

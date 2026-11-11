@@ -12,6 +12,7 @@
 import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
+import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
 
 /** No-break space: French punctuation never starts a line on its own. */
 const NBSP = ' ';
@@ -155,6 +156,72 @@ const PEDAGOGY: PedagogyStrings = {
   },
 };
 
+/** Texts of the server view panel. */
+const SERVER_VIEW: ServerViewStrings = {
+  title: 'Vue serveur',
+  subtitle: 'Exactement ce que le relais stocke et relaie. Aucun texte en clair.',
+  room: (shortId) => `salle ${shortId}`,
+  collapse: 'Replier la vue serveur',
+  expand: 'Déplier la vue serveur',
+  sections: {
+    participants: 'Participants et clés publiques',
+    envelopes: (total) => `Enveloppes en attente (${total})`,
+    journal: 'Trames relayées',
+  },
+  participant: {
+    identity: 'identité',
+    signedPrekey: (id) => `pré-clé signée n°${id}`,
+    oneTimeStock: (count) => `${count}${NBSP}clés à usage unique en réserve`,
+    intruder: 'intrus',
+  },
+  envelope: {
+    size: (bytes) => `${bytes}${NBSP}o`,
+    previewCut: (characters) => `aperçu${NBSP}: ${characters}${NBSP}premiers caractères`,
+    truncated: (shown, total) => `Les ${shown} plus récentes sur ${total}.`,
+  },
+  empty: {
+    participants:
+      'Le relais ne détient rien pour l’instant. Entrez dans la salle pour publier vos clés publiques.',
+    envelopes: 'Aucune enveloppe en attente.',
+    journal: 'Aucune trame relayée depuis l’ouverture du panneau.',
+  },
+  loading: 'Connexion au relais…',
+  stale: 'Dernier état connu, en attente d’une vue à jour.',
+  errors: {
+    'relay-unreachable': 'Relais injoignable. La vue reviendra à la reconnexion.',
+    'relay-closed': `Connexion au relais fermée${NBSP}: la vue n’est plus mise à jour.`,
+    'snapshot-timeout': 'Le relais n’a pas envoyé l’état de ses tables à temps.',
+    retry: 'Réessayer',
+  },
+  malicious: (target) =>
+    `Mode malveillant${NBSP}: le relais sert les clés de l’intrus à la place de celles de ${target} et lui détourne les enveloppes qui lui sont destinées.`,
+  events: {
+    participantRegistered: (pseudo, keys) =>
+      `inscription ${pseudo} · identité, pré-clé signée, ${keys}${NBSP}clés à usage unique`,
+    intruderRegistered: (pseudo) => `inscription ${pseudo} · rôle intrus`,
+    prekeysAdded: (pseudo, count) => `${pseudo} · +${count}${NBSP}clés à usage unique`,
+    bundleServed: (target, requester, prekeyId) =>
+      prekeyId === null
+        ? `lot de ${target} remis à ${requester} · réserve vide`
+        : `lot de ${target} remis à ${requester} · clé n°${prekeyId} supprimée`,
+    bundleSubstituted: (intruder) => `· remplacé par le lot de ${intruder}`,
+    identityServed: (target, requester) => `clé d’identité de ${target} remise à ${requester}`,
+    identitySubstituted: (intruder) => `· remplacée par celle de ${intruder}`,
+    impersonationStarted: (intruder, target) =>
+      `mode malveillant · ${intruder} se fait passer pour ${target}`,
+    envelopeStored: (sender, recipient, bytes) =>
+      `enveloppe ${sender} › ${recipient} ${bytes}${NBSP}o`,
+    envelopeDelivered: (recipient, id) => `remise à ${recipient} ${id}`,
+    envelopeRedirected: (addressedTo) => `· détournée, destinée à ${addressedTo}`,
+    envelopeAcknowledged: (recipient, id) => `accusé ${recipient} ${id} · supprimée`,
+    connectionOpened: (pseudo, firstTime) =>
+      firstTime ? `${pseudo} connecté · inscription` : `${pseudo} connecté · reconnexion`,
+    connectionClosed: (pseudo) => `${pseudo} déconnecté`,
+    roomActivity: 'activité de la salle enregistrée',
+    roomPurged: 'salle purgée · tables effacées',
+  },
+};
+
 /** The French dictionary. */
 export const STRINGS_FR = {
   /** Identity of the app. */
@@ -271,10 +338,18 @@ export const STRINGS_FR = {
   /** Teaching mode. */
   pedagogy: PEDAGOGY,
 
+  /** Server view panel. */
+  serverView: SERVER_VIEW,
+
   /** Conversation screen. */
   room: {
     /** Followed by the pseudo of the tab: "Vous êtes Alice". */
     youAre: 'Vous êtes',
+    tabs: {
+      label: 'Affichage',
+      conversation: 'Conversation',
+      server: 'Vue serveur',
+    },
     // Visually hidden page headings of the conversation screen.
     heading: (peer: string) => `Conversation avec ${peer}`,
     headingAlone: 'Salle de conversation',

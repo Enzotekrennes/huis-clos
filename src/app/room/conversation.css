@@ -1,9 +1,8 @@
 /*
  * Conversation screen: full-height grid (strip, header, banners, work area),
- * thread of bubbles, composer docked at the bottom. The work area already
- * follows the server-view layout of docs/design.md (column from 1024 px, dock
- * from 640 to 1023 px) through `.room-screen__work--with-relay`; without the
- * panel the thread takes the whole area.
+ * thread of bubbles, composer docked at the bottom. The work area places
+ * the server view as docs/design.md says: tabs below 640 px, a dock under
+ * the thread from 640 to 1023 px, a column on the right from 1024 px.
  */
 
 .room-screen {
@@ -88,11 +87,59 @@
   min-height: 0;
 }
 
+/* Below 640 px: "Conversation / Server view" tabs, one pane at a time. */
+@media (max-width: 639px) {
+  .room-screen__work--with-relay {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}
+
+.room-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.room-tabs__tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--tap-target);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+}
+
+.room-tabs__tab:hover {
+  color: var(--color-text);
+}
+
+.room-tabs__tab[aria-selected="true"] {
+  color: var(--color-text);
+  box-shadow: inset 0 calc(-1 * var(--focus-ring-width)) 0 var(--color-accent);
+}
+
+.room-screen__room[hidden] {
+  display: none;
+}
+
+/* 640 to 1023 px: the server view is docked under the thread, collapsible. */
 @media (min-width: 640px) and (max-width: 1023px) {
   .room-screen__work--with-relay {
-    grid-template-rows:
-      minmax(0, 1fr)
-      minmax(var(--relay-dock-min-height), var(--relay-dock-height));
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .room-screen__work--with-relay > .relay {
+    min-height: var(--relay-dock-min-height);
+    max-height: var(--relay-dock-height);
+  }
+
+  .room-screen__work--with-relay > .relay--collapsed {
+    min-height: 0;
   }
 }
 
