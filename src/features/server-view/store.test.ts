@@ -1,8 +1,9 @@
 /**
  * Tests of `ServerViewStore` on a real `RelayClient` wired to an in-memory
  * relay and a manual clock: snapshot and events, journal bound, sequence
- * gaps, reconnection, error states, retry, and a request delayed by the
- * client's send budget. No network, no real timer.
+ * gaps, reconnection, error states, retry, a request delayed by the
+ * client's send budget, and participants named like members of
+ * `Object.prototype`. No network, no real timer.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -676,5 +677,64 @@ describe('stop', () => {
 
     expect(subscribeCount(socket)).toBe(2);
     expect(store.getState().status).toBe('ready');
+  });
+});
+
+describe('participants named like members of Object.prototype', () => {
+  it('shows them from the snapshot and follows the events about them', () => {
+    const participants = ['constructor', '__proto__', 'toString'].map((pseudo, index) => ({
+      ...ALICE,
+      pseudo,
+      registeredAt: 10 + index,
+    }));
+    const { store, socket } = setupReady(snapshotFrame({ participants }));
+
+    socket.receive(
+      eventFrame(1, {
+        kind: 'bundle.served',
+        requester: 'toString',
+        target: '__proto__',
+        oneTimePrekeyId: 1,
+      }),
+    );
+    socket.receive(
+      eventFrame(2, { kind: 'prekeys.added', pseudo: 'constructor', oneTimePrekeyIds: [9] }),
+    );
+    socket.receive(
+      eventFrame(3, {
+        kind: 'envelope.stored',
+        envelope: { ...envelope(1), sender: 'constructor', recipient: '__proto__' },
+      }),
+    );
+
+    const state = store.getState();
+    expect(state.status).toBe('ready');
+    expect(
+      state.snapshot?.participants.map(({ pseudo, oneTimePrekeyIds }) => [
+        pseudo,
+        oneTimePrekeyIds,
+      ]),
+    ).toEqual([
+      ['constructor', [1, 2, 9]],
+      ['__proto__', [2]],
+      ['toString', [1, 2]],
+    ]);
+    expect(state.snapshot?.envelopes).toMatchObject([
+      { sender: 'constructor', recipient: '__proto__' },
+    ]);
+    expect(subscribeCount(socket)).toBe(1);
+
+    // A name the view does not hold is not found: the store asks for a
+    // fresh snapshot instead of changing something inherited.
+    socket.receive(
+      eventFrame(4, {
+        kind: 'bundle.served',
+        requester: 'toString',
+        target: 'hasOwnProperty',
+        oneTimePrekeyId: 1,
+      }),
+    );
+    expect(subscribeCount(socket)).toBe(2);
+    expect(store.getState().snapshot).toBe(state.snapshot);
   });
 });

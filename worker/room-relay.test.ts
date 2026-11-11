@@ -5,6 +5,10 @@
  * Each test uses a fresh random room, so rooms never interfere. Keys and
  * signatures are produced here with the Ed25519 library directly: the tests
  * play the client and hold the private keys the relay never sees.
+ *
+ * The last part fills a room with pseudos that are also members of
+ * `Object.prototype` (`constructor`, `__proto__`, `toString`): the shared
+ * pattern accepts them, so the relay must serve them like any other pseudo.
  */
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
@@ -1190,5 +1194,218 @@ describe('logs', () => {
     ]) {
       expect(output).not.toContain(secret);
     }
+  });
+});
+
+/**
+ * Pseudos the shared pattern accepts and every plain object also answers to:
+ * a lookup in an object keyed by pseudo would find them although nobody
+ * registered. Three of them fill a room.
+ */
+const INHERITED_PSEUDOS = ['constructor', '__proto__', 'toString'] as const;
+
+/** More names of that kind, which no test registers. */
+const UNREGISTERED_INHERITED_PSEUDOS = ['hasOwnProperty', 'valueOf'] as const;
+
+/**
+ * Orders presence entries by pseudo, so a list can be compared whatever the
+ * order two registrations of the same millisecond were listed in.
+ *
+ * @param participants - Entries of a `presence` frame.
+ * @returns A sorted copy.
+ */
+function byPseudo<T extends { pseudo: string }>(participants: readonly T[]): T[] {
+  return [...participants].sort((first, second) => (first.pseudo < second.pseudo ? -1 : 1));
+}
+
+describe('pseudos named like members of Object.prototype', () => {
+  it('reports none of them as registered until they register', async () => {
+    const roomId = createRoomId();
+    const { connection: stranger, nonce } = await connect(roomId);
+
+    for (const pseudo of [...INHERITED_PSEUDOS, ...UNREGISTERED_INHERITED_PSEUDOS]) {
+      stranger.send({ type: 'hello', pseudo });
+      expect(await stranger.expect('hello.ack')).toEqual({
+        type: 'hello.ack',
+        pseudo,
+        registered: false,
+      });
+    }
+    stranger.send({
+      type: 'auth',
+      pseudo: 'hasOwnProperty',
+      challengeSignature: signChallenge(createIdentity(), roomId, 'hasOwnProperty', nonce),
+    });
+    expect(await stranger.expectError()).toBe('UNKNOWN_PARTICIPANT');
+
+    for (const pseudo of INHERITED_PSEUDOS) {
+      await register(roomId, pseudo);
+    }
+
+    for (const pseudo of INHERITED_PSEUDOS) {
+      stranger.send({ type: 'hello', pseudo });
+      expect(await stranger.expect('hello.ack')).toEqual({
+        type: 'hello.ack',
+        pseudo,
+        registered: true,
+      });
+    }
+    for (const pseudo of UNREGISTERED_INHERITED_PSEUDOS) {
+      stranger.send({ type: 'hello', pseudo });
+      expect(await stranger.expect('hello.ack')).toEqual({
+        type: 'hello.ack',
+        pseudo,
+        registered: false,
+      });
+    }
+    const rows = await queryRoom(roomId, 'SELECT pseudo FROM participants ORDER BY pseudo');
+    expect(rows.map((row) => row.pseudo)).toEqual(['__proto__', 'constructor', 'toString']);
+  });
+
+  it('lets three of them share a room: presence, bundles, envelopes and acknowledgements', async () => {
+    const roomId = createRoomId();
+    const first = await register(roomId, 'constructor');
+    const second = await register(roomId, '__proto__');
+    const third = await register(roomId, 'toString');
+    // Each asks for the bundle of, and writes to, the next one.
+    const pairs = [
+      [first, second],
+      [second, third],
+      [third, first],
+    ] as const;
+
+    // Presence: the first one saw the two others arrive.
+    await first.connection.expect('presence');
+    expect(byPseudo((await first.connection.expect('presence')).participants)).toEqual([
+      { pseudo: '__proto__', online: true },
+      { pseudo: 'constructor', online: true },
+      { pseudo: 'toString', online: true },
+    ]);
+
+    // Bundles: the right keys for each name, nothing for a name nobody took.
+    for (const [requester, target] of pairs) {
+      requester.connection.send({ type: 'bundle.request', pseudo: target.frame.pseudo });
+      expect(await requester.connection.waitFor('bundle.response')).toEqual({
+        type: 'bundle.response',
+        pseudo: target.frame.pseudo,
+        bundle: {
+          identityKey: target.identity.publicKey,
+          signedPrekey: target.frame.signedPrekey,
+          oneTimePrekey: target.frame.oneTimePrekeys[0],
+        },
+      });
+    }
+    for (const pseudo of UNREGISTERED_INHERITED_PSEUDOS) {
+      first.connection.send({ type: 'bundle.request', pseudo });
+      expect(await first.connection.waitFor('bundle.response')).toEqual({
+        type: 'bundle.response',
+        pseudo,
+        bundle: null,
+      });
+    }
+    first.connection.send(envelopeTo('hasOwnProperty', 'msg-0'));
+    expect(await first.connection.waitFor('error')).toMatchObject({
+      code: 'UNKNOWN_PARTICIPANT',
+      clientId: 'msg-0',
+    });
+    expect(
+      await queryRoom(
+        roomId,
+        'SELECT pseudo, key_id FROM one_time_prekeys ORDER BY pseudo, key_id',
+      ),
+    ).toEqual([
+      { pseudo: '__proto__', key_id: 2 },
+      { pseudo: 'constructor', key_id: 2 },
+      { pseudo: 'toString', key_id: 2 },
+    ]);
+
+    // Envelopes, under client identifiers that are inherited names as well.
+    const delivered: { connection: RelayConnection; id: string }[] = [];
+    for (const [sender, recipient] of pairs) {
+      // The name of the participant that is neither the sender nor the recipient.
+      const clientId =
+        INHERITED_PSEUDOS.find(
+          (pseudo) => pseudo !== sender.frame.pseudo && pseudo !== recipient.frame.pseudo,
+        ) ?? '';
+      sender.connection.send(envelopeTo(recipient.frame.pseudo, clientId));
+      const accepted = await sender.connection.waitFor('envelope.accepted');
+      expect(accepted).toMatchObject({ clientId, duplicate: false });
+      expect(await recipient.connection.waitFor('envelope.deliver')).toMatchObject({
+        id: accepted.id,
+        sender: sender.frame.pseudo,
+      });
+      sender.connection.send(envelopeTo(recipient.frame.pseudo, clientId));
+      expect(await sender.connection.waitFor('envelope.accepted')).toEqual({
+        type: 'envelope.accepted',
+        id: accepted.id,
+        clientId,
+        duplicate: true,
+      });
+      delivered.push({ connection: recipient.connection, id: accepted.id });
+    }
+    expect(
+      await queryRoom(roomId, 'SELECT sender, recipient, client_id FROM envelopes ORDER BY seq'),
+    ).toEqual([
+      { sender: 'constructor', recipient: '__proto__', client_id: 'toString' },
+      { sender: '__proto__', recipient: 'toString', client_id: 'constructor' },
+      { sender: 'toString', recipient: 'constructor', client_id: '__proto__' },
+    ]);
+
+    // Acknowledgements: each recipient deletes its own envelope.
+    for (const { connection, id } of delivered) {
+      connection.send({ type: 'envelope.ack', id });
+      // The relay handles the frames of a connection in order: once this
+      // request is answered, the acknowledgement before it was handled.
+      connection.send({ type: 'bundle.request', pseudo: 'valueOf' });
+      await connection.waitFor('bundle.response');
+    }
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+
+    // One of them leaves, is written to, and comes back under its name.
+    second.connection.close();
+    expect(byPseudo((await first.connection.waitFor('presence')).participants)).toEqual([
+      { pseudo: '__proto__', online: false },
+      { pseudo: 'constructor', online: true },
+      { pseudo: 'toString', online: true },
+    ]);
+    first.connection.send(envelopeTo('__proto__', 'valueOf'));
+    const queued = await first.connection.waitFor('envelope.accepted');
+    const back = await reconnect(roomId, '__proto__', second.identity);
+    expect(await back.expect('authenticated')).toMatchObject({
+      pseudo: '__proto__',
+      oneTimePrekeyCount: 1,
+    });
+    expect(await back.expect('envelope.deliver')).toMatchObject({
+      id: queued.id,
+      sender: 'constructor',
+    });
+    back.send({ type: 'envelope.ack', id: queued.id });
+    back.send({ type: 'bundle.request', pseudo: 'valueOf' });
+    await back.waitFor('bundle.response');
+    expect(await countRows(roomId, 'envelopes')).toBe(0);
+  });
+
+  it('refuses a frame whose type, or an extra field of which, is one of those names', async () => {
+    const roomId = createRoomId();
+    const { connection } = await connect(roomId);
+    const frames = [
+      ...[...INHERITED_PSEUDOS, ...UNREGISTERED_INHERITED_PSEUDOS].map((type) =>
+        JSON.stringify({ type, pseudo: 'alice' }),
+      ),
+      '{"type":"hello","pseudo":"alice","constructor":1}',
+      '{"type":"hello","pseudo":"alice","__proto__":{"registered":true}}',
+    ];
+
+    for (const frame of frames) {
+      connection.sendRaw(frame);
+      expect(await connection.expectError()).toBe('INVALID_FRAME');
+    }
+
+    connection.send({ type: 'hello', pseudo: 'alice' });
+    expect(await connection.expect('hello.ack')).toEqual({
+      type: 'hello.ack',
+      pseudo: 'alice',
+      registered: false,
+    });
   });
 });

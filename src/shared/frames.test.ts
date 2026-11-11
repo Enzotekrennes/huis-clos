@@ -1,6 +1,10 @@
 /**
  * Unit tests of the frame schemas: every frame type is accepted in its valid
  * form and rejected when a field is missing, malformed or unexpected.
+ *
+ * The last part covers the names every plain object inherits (`constructor`,
+ * `__proto__`, `toString`…): the patterns accept them as pseudos and client
+ * identifiers on purpose, and the schemas treat them like any other name.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -302,4 +306,97 @@ describe('roomIdSchema', () => {
       expect(roomIdSchema.safeParse(roomId).success).toBe(false);
     },
   );
+});
+
+describe('names every plain object inherits', () => {
+  /**
+   * Names the pseudo and identifier patterns accept and that are also members
+   * of `Object.prototype`. The schemas must treat them like any other name.
+   */
+  const INHERITED_NAMES = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'];
+
+  it.each(INHERITED_NAMES)('accepts %j as a pseudo and as a client identifier', (name) => {
+    const frames: ClientFrame[] = [
+      { type: 'hello', pseudo: name },
+      { type: 'bundle.request', pseudo: name },
+      { type: 'envelope.send', recipient: name, payload: 'AAEC', clientId: name },
+    ];
+
+    expect(pseudoSchema.safeParse(name).success).toBe(true);
+    for (const frame of frames) {
+      expect(clientFrameSchema.parse(frame)).toEqual(frame);
+    }
+  });
+
+  it.each(INHERITED_NAMES)('carries %j through the relay frames that name someone', (name) => {
+    const frames: RelayFrame[] = [
+      { type: 'hello.ack', pseudo: name, registered: false },
+      { type: 'registered', pseudo: name, oneTimePrekeyCount: 0 },
+      { type: 'presence', participants: [{ pseudo: name, online: true }] },
+      { type: 'bundle.response', pseudo: name, bundle: null },
+      { type: 'envelope.deliver', id: ENVELOPE_ID, sender: name, payload: 'AAEC', receivedAt: 1 },
+      { type: 'envelope.accepted', id: ENVELOPE_ID, clientId: name, duplicate: false },
+      { type: 'error', code: 'QUEUE_FULL', message: 'Full.', clientId: name },
+      {
+        ...VIEW_SNAPSHOT,
+        participants: [{ ...VIEW_PARTICIPANT, pseudo: name }],
+        envelopes: [{ ...VIEW_ENVELOPE, sender: name, recipient: name }],
+      },
+      {
+        type: 'serverview.event',
+        seq: 1,
+        at: 1,
+        event: { kind: 'bundle.served', requester: name, target: name, oneTimePrekeyId: null },
+      },
+    ];
+
+    for (const frame of frames) {
+      expect(relayFrameSchema.parse(frame)).toEqual(frame);
+    }
+  });
+
+  it.each(INHERITED_NAMES)(
+    'rejects %j as a frame type, an event kind, an error code or a role',
+    (name) => {
+      const event = { type: 'serverview.event', seq: 1, at: 1, event: { kind: name } };
+      const snapshot = { ...VIEW_SNAPSHOT, participants: [{ ...VIEW_PARTICIPANT, role: name }] };
+
+      expect(clientFrameSchema.safeParse({ type: name, pseudo: 'alice' }).success).toBe(false);
+      expect(relayFrameSchema.safeParse({ type: name, pseudo: 'alice' }).success).toBe(false);
+      expect(relayFrameSchema.safeParse(event).success).toBe(false);
+      expect(relayFrameSchema.safeParse({ type: 'error', code: name, message: 'x' }).success).toBe(
+        false,
+      );
+      expect(relayFrameSchema.safeParse(snapshot).success).toBe(false);
+    },
+  );
+
+  it.each(INHERITED_NAMES)('rejects an unexpected field named %j in a client frame', (name) => {
+    // A computed key creates an own property, also for "__proto__".
+    const frame = { type: 'hello', pseudo: 'alice', [name]: 1 };
+
+    expect(Object.keys(frame)).toContain(name);
+    expect(clientFrameSchema.safeParse(frame).success).toBe(false);
+  });
+
+  it('rejects a client frame received with a "__proto__" key', () => {
+    const frame: unknown = JSON.parse(
+      '{"type":"hello","pseudo":"alice","__proto__":{"registered":true}}',
+    );
+
+    expect(clientFrameSchema.safeParse(frame).success).toBe(false);
+  });
+
+  it('drops a "__proto__" key of a relay frame and leaves prototypes alone', () => {
+    const frame: unknown = JSON.parse(
+      '{"type":"hello.ack","pseudo":"alice","registered":false,"__proto__":{"registered":true,"polluted":true}}',
+    );
+
+    const parsed = relayFrameSchema.parse(frame);
+
+    expect(parsed).toEqual({ type: 'hello.ack', pseudo: 'alice', registered: false });
+    expect(Object.keys(parsed)).toEqual(['type', 'pseudo', 'registered']);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+    expect(Object.prototype).not.toHaveProperty('polluted');
+  });
 });

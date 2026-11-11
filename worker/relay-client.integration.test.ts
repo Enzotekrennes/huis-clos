@@ -8,6 +8,10 @@
  * builds from one snapshot and the relay's events equals the next snapshot
  * the relay sends, also after the connection was lost and restored.
  *
+ * A third test replays the conversation with three clients whose pseudos,
+ * and whose client identifiers, are members of `Object.prototype`
+ * (`constructor`, `__proto__`, `toString`).
+ *
  * The client's socket factory is replaced by one that upgrades through the
  * Worker's own `fetch` handler; everything else is the production client.
  */
@@ -22,6 +26,7 @@ import type {
   DeliveredEnvelope,
   RelayClock,
   RelayConnectionState,
+  RelayParticipant,
   RelayRegistration,
   RelaySocket,
   RelaySocketHandlers,
@@ -413,5 +418,116 @@ describe('RelayClient against RoomRelay', () => {
     ]);
     expect(followed.snapshot).toEqual(restored.snapshot);
     expect(await countStoredEnvelopes(roomId)).toBe(1);
+  });
+
+  it('serves participants, requests and identifiers named like members of Object.prototype', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    const first = createParticipant(roomId, 'constructor');
+    const second = createParticipant(roomId, '__proto__');
+    const third = createParticipant(roomId, 'toString');
+    const presence: RelayParticipant[][] = [];
+    first.client.onPresence((participants) => presence.push(participants));
+    const view = new ServerViewStore(first.client);
+
+    // The three clients go through hello, the signed challenge and register.
+    first.client.connect();
+    view.start();
+    await waitForView(view, (state) => state.status === 'ready');
+    for (const participant of [second, third]) {
+      participant.client.connect();
+      expect(await waitForStatus(participant.client, 'online')).toMatchObject({
+        step: 'register',
+        oneTimePrekeyCount: 1,
+      });
+    }
+
+    // Bundles by name. A name nobody took is unknown; its answer follows the
+    // presence frames on the socket, so presence is complete by then.
+    expect(await first.client.requestBundle('hasOwnProperty')).toBeNull();
+    expect(
+      [...(presence.at(-1) ?? [])].sort((one, other) => (one.pseudo < other.pseudo ? -1 : 1)),
+    ).toEqual([
+      { pseudo: '__proto__', online: true },
+      { pseudo: 'constructor', online: true },
+      { pseudo: 'toString', online: true },
+    ]);
+    const [ofSecond, ofThird, ofNobody] = await Promise.all([
+      first.client.requestBundle('__proto__'),
+      first.client.requestBundle('toString'),
+      first.client.requestBundle('valueOf'),
+    ]);
+    expect(ofSecond).toEqual({
+      identityKey: second.registration.identityKey,
+      signedPrekey: second.registration.signedPrekey,
+      oneTimePrekey: second.registration.oneTimePrekeys[0],
+    });
+    expect(ofThird).toEqual({
+      identityKey: third.registration.identityKey,
+      signedPrekey: third.registration.signedPrekey,
+      oneTimePrekey: third.registration.oneTimePrekeys[0],
+    });
+    expect(ofNobody).toBeNull();
+    expect(await third.client.requestBundle('constructor')).toEqual({
+      identityKey: first.registration.identityKey,
+      signedPrekey: first.registration.signedPrekey,
+      oneTimePrekey: first.registration.oneTimePrekeys[0],
+    });
+
+    // Envelopes around the ring, under client identifiers of the same kind.
+    const toSecond = await first.client.sendEnvelope('__proto__', 'b3BhcXVl', 'toString');
+    const toThird = await second.client.sendEnvelope('toString', 'b3BhcXVl', 'constructor');
+    const toFirst = await third.client.sendEnvelope('constructor', 'b3BhcXVl', '__proto__');
+    expect([toSecond, toThird, toFirst].map(({ duplicate }) => duplicate)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    await expect(first.client.sendEnvelope('__proto__', 'b3BhcXVl', 'toString')).resolves.toEqual({
+      id: toSecond.id,
+      duplicate: true,
+    });
+    await expect(
+      first.client.sendEnvelope('hasOwnProperty', 'b3BhcXVl', 'valueOf'),
+    ).rejects.toMatchObject({ code: 'UNKNOWN_PARTICIPANT' });
+    // The relay answers the frames of one connection in order: once a
+    // client's own request is answered, the envelope sent to it was delivered.
+    for (const participant of [first, second, third]) {
+      await participant.client.requestBundle('valueOf');
+    }
+    expect(second.envelopes).toMatchObject([{ id: toSecond.id, sender: 'constructor' }]);
+    expect(third.envelopes).toMatchObject([{ id: toThird.id, sender: '__proto__' }]);
+    expect(first.envelopes).toMatchObject([{ id: toFirst.id, sender: 'toString' }]);
+    expect(await countStoredEnvelopes(roomId)).toBe(3);
+
+    // The server view of the first one shows the three and their envelopes.
+    const pending = view.getState();
+    expect(pending.status).toBe('ready');
+    expect(pending.snapshot?.participants.map(({ pseudo }) => pseudo).sort()).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+    expect(pending.snapshot?.envelopes.map(({ sender, recipient }) => [sender, recipient])).toEqual(
+      [
+        ['constructor', '__proto__'],
+        ['__proto__', 'toString'],
+        ['toString', 'constructor'],
+      ],
+    );
+
+    // Acknowledgements empty the queue, and the view follows.
+    expect(second.client.ackEnvelope(toSecond.id)).toBe(true);
+    expect(third.client.ackEnvelope(toThird.id)).toBe(true);
+    expect(first.client.ackEnvelope(toFirst.id)).toBe(true);
+    const emptied = await waitForView(view, (state) => state.snapshot?.envelopeTotal === 0);
+    expect(await countStoredEnvelopes(roomId)).toBe(0);
+
+    // What the store reduced equals what the relay tells another client now.
+    const otherView = new ServerViewStore(third.client);
+    otherView.start();
+    const relayView = await waitForView(otherView, (state) => state.status === 'ready');
+    expect(emptied.status).toBe('ready');
+    expect(emptied.snapshot).toEqual(relayView.snapshot);
+    expect(relayView.snapshot?.participants).toHaveLength(3);
   });
 });

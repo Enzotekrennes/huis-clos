@@ -2,7 +2,8 @@
  * Unit tests of the server-view reduction: each relay event changes the view
  * the way the relay changed its tables, an event that cannot be applied
  * exactly asks for a fresh snapshot instead of guessing, and an event that
- * changes nothing hands the very same view object back.
+ * changes nothing hands the very same view object back. Participants named
+ * like members of `Object.prototype` are reduced like any other.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -446,5 +447,100 @@ describe('applyServerViewEvent', () => {
     applyServerViewEvent(before, { kind: 'room.purged' });
 
     expect(before).toEqual(copy);
+  });
+});
+
+describe('participants named like members of Object.prototype', () => {
+  /**
+   * Pseudos the shared pattern accepts and every plain object also answers
+   * to: a view keyed by pseudo in a plain object would find them unasked.
+   */
+  const INHERITED_PSEUDOS = ['constructor', '__proto__', 'toString'] as const;
+
+  it('adds, updates and lists them like any other participant', () => {
+    let current = view();
+    INHERITED_PSEUDOS.forEach((pseudo, index) => {
+      const reduction = applyServerViewEvent(current, {
+        kind: 'participant.registered',
+        participant: participant(pseudo, 10 + index, [1, 2]),
+      });
+      expect(reduction.resync).toBe(false);
+      current = reduction.snapshot;
+    });
+    expect(current.participants.map(({ pseudo }) => pseudo)).toEqual([...INHERITED_PSEUDOS]);
+
+    const added = applyServerViewEvent(current, {
+      kind: 'prekeys.added',
+      pseudo: '__proto__',
+      oneTimePrekeyIds: [3],
+    });
+    const served = applyServerViewEvent(added.snapshot, {
+      kind: 'bundle.served',
+      requester: 'toString',
+      target: 'constructor',
+      oneTimePrekeyId: 1,
+    });
+
+    expect([added.resync, served.resync]).toEqual([false, false]);
+    expect(served.snapshot.participants).toEqual([
+      participant('constructor', 10, [2]),
+      participant('__proto__', 11, [1, 2, 3]),
+      participant('toString', 12, [1, 2]),
+    ]);
+  });
+
+  it.each([...INHERITED_PSEUDOS, 'hasOwnProperty', 'valueOf'])(
+    'does not find %j in a view that does not hold it',
+    (pseudo) => {
+      const before = view({ participants: [participant('alice', 10)] });
+
+      const served = applyServerViewEvent(before, {
+        kind: 'bundle.served',
+        requester: 'alice',
+        target: pseudo,
+        oneTimePrekeyId: 1,
+      });
+      const added = applyServerViewEvent(before, {
+        kind: 'prekeys.added',
+        pseudo,
+        oneTimePrekeyIds: [9],
+      });
+
+      for (const reduction of [served, added]) {
+        expect(reduction.snapshot).toBe(before);
+        expect(reduction.resync).toBe(true);
+      }
+    },
+  );
+
+  it('hands the same view back when one of them registers again with the same row', () => {
+    const before = view({
+      participants: INHERITED_PSEUDOS.map((pseudo, index) => participant(pseudo, 10 + index)),
+    });
+
+    for (const [index, pseudo] of INHERITED_PSEUDOS.entries()) {
+      const reduction = applyServerViewEvent(before, {
+        kind: 'participant.registered',
+        participant: participant(pseudo, 10 + index),
+      });
+
+      expect(reduction.snapshot).toBe(before);
+      expect(reduction.resync).toBe(false);
+    }
+  });
+
+  it('stores and removes the envelopes they exchange', () => {
+    const letter = { ...envelope(1), sender: '__proto__', recipient: 'toString' };
+
+    const stored = applyServerViewEvent(view(), { kind: 'envelope.stored', envelope: letter });
+    const acknowledged = applyServerViewEvent(stored.snapshot, {
+      kind: 'envelope.acknowledged',
+      id: letter.id,
+      recipient: 'toString',
+    });
+
+    expect([stored.resync, acknowledged.resync]).toEqual([false, false]);
+    expect(stored.snapshot).toMatchObject({ envelopes: [letter], envelopeTotal: 1 });
+    expect(acknowledged.snapshot).toMatchObject({ envelopes: [], envelopeTotal: 0 });
   });
 });

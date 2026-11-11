@@ -6,7 +6,8 @@
  * bounded.
  *
  * The tests read the room database directly and build the expected view
- * with their own mapping, so the relay is never compared with itself.
+ * with their own mapping, so the relay is never compared with itself. One of
+ * them does so for participants named like members of `Object.prototype`.
  *
  * The last part is the non-leak test: envelopes whose payload is a real
  * Double Ratchet ciphertext of a known marker go through the relay, and no
@@ -868,6 +869,104 @@ describe('purge and storage', () => {
       'room_meta',
     ]);
     expect(alice.connection.events().length).toBeGreaterThan(0);
+  });
+});
+
+describe('participants named like members of Object.prototype', () => {
+  it('shows them in the snapshot, in the events and in the reduction', async () => {
+    const roomId = createRoomId();
+    const first = await register(roomId, 'constructor');
+    const start = await first.connection.subscribe();
+    expect(toServerViewSnapshot(start)).toEqual(await readTables(roomId));
+    expect(start.participants.map(({ pseudo }) => pseudo)).toEqual(['constructor']);
+
+    // The two others register: three rows, each under its own name and keys.
+    const second = await register(roomId, '__proto__');
+    await first.connection.waitForEvent('connection.opened');
+    const third = await register(roomId, 'toString');
+    await first.connection.waitForEvent('connection.opened');
+    const everyone = await first.connection.subscribe();
+    expect(toServerViewSnapshot(everyone)).toEqual(await readTables(roomId));
+    for (const registered of [first, second, third]) {
+      expect(
+        everyone.participants.filter(({ pseudo }) => pseudo === registered.frame.pseudo),
+      ).toMatchObject([
+        {
+          identityKey: registered.identity.publicKey,
+          signedPrekey: registered.frame.signedPrekey,
+          oneTimePrekeyCount: 2,
+          oneTimePrekeyIds: [1, 2],
+        },
+      ]);
+    }
+
+    // Keys move: a bundle is served, one-time prekeys are added, and a name
+    // nobody took is asked for, which changes nothing.
+    second.connection.send({ type: 'bundle.request', pseudo: 'constructor' });
+    await first.connection.waitForEvent('bundle.served');
+    third.connection.send({
+      type: 'prekeys.add',
+      oneTimePrekeys: [{ id: 7, publicKey: third.frame.signedPrekey.publicKey }],
+    });
+    await first.connection.waitForEvent('prekeys.added');
+    first.connection.send({ type: 'bundle.request', pseudo: 'hasOwnProperty' });
+    expect(await first.connection.waitFor('bundle.response')).toEqual({
+      type: 'bundle.response',
+      pseudo: 'hasOwnProperty',
+      bundle: null,
+    });
+
+    // An envelope between two of them, under a client identifier of the
+    // same kind, waits and is then acknowledged.
+    second.connection.send({
+      type: 'envelope.send',
+      recipient: 'toString',
+      payload: PAYLOAD,
+      clientId: 'constructor',
+    });
+    const accepted = await second.connection.waitFor('envelope.accepted');
+    await first.connection.waitForEvent('envelope.delivered');
+    const pending = await first.connection.subscribe();
+    expect(toServerViewSnapshot(pending)).toEqual(await readTables(roomId));
+    expect(pending.envelopes).toMatchObject([
+      { id: accepted.id, sender: '__proto__', recipient: 'toString' },
+    ]);
+    third.connection.send({ type: 'envelope.ack', id: accepted.id });
+    await first.connection.waitForEvent('envelope.acknowledged');
+    const end = await first.connection.subscribe();
+    expect(toServerViewSnapshot(end)).toEqual(await readTables(roomId));
+    expect(end.envelopes).toEqual([]);
+    expect(
+      end.participants.map(({ pseudo, oneTimePrekeyIds }) => [pseudo, oneTimePrekeyIds]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['constructor', [2]],
+        ['__proto__', [1, 2]],
+        ['toString', [1, 2, 7]],
+      ]),
+    );
+
+    // The events name them as the relay stored them.
+    const events = first.connection.events();
+    const rowOf = (name: string) => everyone.participants.find(({ pseudo }) => pseudo === name);
+    expect(events.map((frame) => frame.event)).toEqual([
+      { kind: 'participant.registered', participant: rowOf('__proto__') },
+      { kind: 'connection.opened', pseudo: '__proto__', step: 'register' },
+      { kind: 'participant.registered', participant: rowOf('toString') },
+      { kind: 'connection.opened', pseudo: 'toString', step: 'register' },
+      { kind: 'bundle.served', requester: '__proto__', target: 'constructor', oneTimePrekeyId: 1 },
+      { kind: 'prekeys.added', pseudo: 'toString', oneTimePrekeyIds: [7] },
+      { kind: 'envelope.stored', envelope: pending.envelopes[0] },
+      { kind: 'envelope.delivered', id: accepted.id, recipient: 'toString' },
+      { kind: 'envelope.acknowledged', id: accepted.id, recipient: 'toString' },
+    ]);
+
+    // The client's reduction follows: first snapshot plus events equals each
+    // later snapshot.
+    for (const next of [everyone, pending, end]) {
+      const applied = events.filter((frame) => frame.seq <= next.seq);
+      expect(reduce(toServerViewSnapshot(start), applied)).toEqual(toServerViewSnapshot(next));
+    }
   });
 });
 

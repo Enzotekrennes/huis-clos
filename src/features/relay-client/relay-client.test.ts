@@ -1,9 +1,9 @@
 /**
  * Tests of `RelayClient` against an in-memory relay and a manual clock:
  * authentication, validation of frames in both directions, requests and
- * their timeouts, send pacing, reconnection, the server-view subscription
- * and shutdown. No network and no
- * real timer is involved.
+ * their timeouts, send pacing, reconnection, the server-view subscription,
+ * shutdown, and pseudos or identifiers that are members of
+ * `Object.prototype`. No network and no real timer is involved.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -1296,4 +1296,184 @@ describe('server view', () => {
     expect(snapshots).toEqual([]);
     expect(client.subscribeServerView()).toBe(false);
   });
+});
+
+describe('names every plain object inherits', () => {
+  /**
+   * Pseudos and client identifiers the shared patterns accept and that are
+   * also members of `Object.prototype`: a pending request kept in a plain
+   * object would be found under them before any request was made.
+   */
+  const INHERITED_NAMES = ['constructor', '__proto__', 'toString', 'hasOwnProperty'];
+
+  it('keeps one pending bundle request per pseudo, whatever the pseudo', async () => {
+    const { client, socket, errors } = setupOnline();
+    const framesBefore = socket.sent.length;
+
+    const requests = INHERITED_NAMES.map((pseudo) => client.requestBundle(pseudo));
+    const repeated = INHERITED_NAMES.map((pseudo) => client.requestBundle(pseudo));
+
+    expect(socket.sent.slice(framesBefore)).toEqual(
+      INHERITED_NAMES.map((pseudo) => ({ type: 'bundle.request', pseudo })),
+    );
+    repeated.forEach((promise, index) => {
+      expect(promise).toBe(requests[index]);
+    });
+
+    // Answered in another order: each answer settles the request of its pseudo.
+    socket.receive({ type: 'bundle.response', pseudo: 'hasOwnProperty', bundle: null });
+    socket.receive({ type: 'bundle.response', pseudo: '__proto__', bundle: BOB_BUNDLE });
+    socket.receive({ type: 'bundle.response', pseudo: 'toString', bundle: null });
+    socket.receive({
+      type: 'bundle.response',
+      pseudo: 'constructor',
+      bundle: { ...BOB_BUNDLE, oneTimePrekey: null },
+    });
+
+    await expect(Promise.all(requests)).resolves.toEqual([
+      { ...BOB_BUNDLE, oneTimePrekey: null },
+      BOB_BUNDLE,
+      null,
+      null,
+    ]);
+    expect(errors).toEqual([]);
+
+    // Settled requests are forgotten: asking again sends a new frame.
+    void client.requestBundle('constructor');
+    expect(socket.lastSent()).toEqual({ type: 'bundle.request', pseudo: 'constructor' });
+    expect(socket.sent).toHaveLength(framesBefore + INHERITED_NAMES.length + 1);
+  });
+
+  it('keeps one pending envelope per client identifier, whatever the identifier', async () => {
+    const { client, socket, errors } = setupOnline();
+    const framesBefore = socket.sent.length;
+
+    const sends = INHERITED_NAMES.map((clientId) => client.sendEnvelope('bob', 'AAEC', clientId));
+    const repeated = INHERITED_NAMES.map((clientId) =>
+      client.sendEnvelope('bob', 'AAEC', clientId),
+    );
+
+    expect(socket.sent.slice(framesBefore)).toEqual(
+      INHERITED_NAMES.map((clientId) => ({
+        type: 'envelope.send',
+        recipient: 'bob',
+        payload: 'AAEC',
+        clientId,
+      })),
+    );
+    repeated.forEach((promise, index) => {
+      expect(promise).toBe(sends[index]);
+    });
+
+    socket.receive({
+      type: 'envelope.accepted',
+      id: ENVELOPE_ID,
+      clientId: '__proto__',
+      duplicate: false,
+    });
+    socket.receive({
+      type: 'error',
+      code: 'QUEUE_FULL',
+      message: 'Full.',
+      clientId: 'constructor',
+    });
+    socket.receive({
+      type: 'envelope.accepted',
+      id: OTHER_ENVELOPE_ID,
+      clientId: 'toString',
+      duplicate: true,
+    });
+    socket.receive({
+      type: 'error',
+      code: 'UNKNOWN_PARTICIPANT',
+      message: 'Unknown.',
+      clientId: 'hasOwnProperty',
+    });
+
+    expect(await Promise.allSettled(sends)).toMatchObject([
+      { status: 'rejected', reason: { code: 'QUEUE_FULL' } },
+      { status: 'fulfilled', value: { id: ENVELOPE_ID, duplicate: false } },
+      { status: 'fulfilled', value: { id: OTHER_ENVELOPE_ID, duplicate: true } },
+      { status: 'rejected', reason: { code: 'UNKNOWN_PARTICIPANT' } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('settles nothing with an answer or an error about a name nobody asked for', async () => {
+    const { client, socket, errors } = setupOnline();
+    const bundle = client.requestBundle('bob');
+    const envelope = client.sendEnvelope('bob', 'AAEC', 'msg-1');
+
+    for (const name of INHERITED_NAMES) {
+      socket.receive({ type: 'bundle.response', pseudo: name, bundle: BOB_BUNDLE });
+      socket.receive({
+        type: 'envelope.accepted',
+        id: ENVELOPE_ID,
+        clientId: name,
+        duplicate: false,
+      });
+      socket.receive({ type: 'error', code: 'QUEUE_FULL', message: 'Full.', clientId: name });
+    }
+
+    // The unmatched answers are dropped; the unmatched errors reach the
+    // listeners, like any relay error tied to no pending request.
+    expect(errors.map((error) => error.code)).toEqual(INHERITED_NAMES.map(() => 'QUEUE_FULL'));
+
+    // The two real requests are still pending and get their own answers.
+    socket.receive({ type: 'bundle.response', pseudo: 'bob', bundle: null });
+    socket.receive({
+      type: 'envelope.accepted',
+      id: OTHER_ENVELOPE_ID,
+      clientId: 'msg-1',
+      duplicate: true,
+    });
+    await expect(bundle).resolves.toBeNull();
+    await expect(envelope).resolves.toEqual({ id: OTHER_ENVELOPE_ID, duplicate: true });
+  });
+
+  it.each(['constructor', '__proto__', 'toString'])(
+    'registers, sees presence and re-authenticates as %j',
+    (pseudo) => {
+      const clock = new ManualClock();
+      const relay = new FakeRelay(clock);
+      const sign = vi.fn(() => SIGNATURE);
+      const client = new RelayClient({
+        roomId: ROOM_ID,
+        pseudo,
+        url: URL,
+        sign,
+        registration: () => REGISTRATION,
+        createSocket: relay.createSocket,
+        clock,
+        random: () => 0,
+      });
+      const presences: RelayParticipant[][] = [];
+      client.onPresence((participants) => presences.push(participants));
+
+      client.connect();
+      const socket = relay.lastSocket();
+      socket.open();
+      socket.receive({ type: 'challenge', nonce: encodeBase64Url(NONCE) });
+      expect(socket.lastSent()).toEqual({ type: 'hello', pseudo });
+      socket.receive({ type: 'hello.ack', pseudo, registered: false });
+      expect(socket.lastSent()).toMatchObject({ type: 'register', pseudo });
+      expect(sign).toHaveBeenLastCalledWith(encodeChallengeMessage(ROOM_ID, pseudo, NONCE));
+      socket.receive({ type: 'registered', pseudo, oneTimePrekeyCount: 1 });
+      expect(client.getState()).toMatchObject({ status: 'online', step: 'register' });
+      socket.receive({ type: 'presence', participants: [{ pseudo, online: true }] });
+      expect(presences).toEqual([[{ pseudo, online: true }]]);
+
+      socket.drop();
+      clock.advance(RECONNECT_BASE_DELAY_MS);
+      const second = relay.lastSocket();
+      second.open();
+      second.receive({ type: 'challenge', nonce: encodeBase64Url(NONCE) });
+      second.receive({ type: 'hello.ack', pseudo, registered: true });
+      expect(second.lastSent()).toMatchObject({ type: 'auth', pseudo });
+      second.receive({ type: 'authenticated', pseudo, oneTimePrekeyCount: 0 });
+      expect(client.getState()).toMatchObject({ status: 'online', step: 'auth' });
+
+      client.close();
+    },
+  );
 });
