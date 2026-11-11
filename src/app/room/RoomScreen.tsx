@@ -12,6 +12,9 @@
  * - pseudo taken, or held by another tab of this browser → the form again,
  *   with the explanation, and the tab identity forgotten so a reload or a
  *   duplicated tab does not retry it;
+ * - intruder role refused by the relay (unknown target, room that already
+ *   has an intruder, pseudo registered with another role) → the form again,
+ *   with the relay's reason, the identity and the target forgotten;
  * - room full, expired, session taken over, storage refused, identity
  *   refused → an exit screen with its way out.
  */
@@ -34,7 +37,8 @@ import {
   type EngineFactory,
   type EngineSnapshot,
 } from './engine-host.ts';
-import { JoinPanel } from './JoinPanel.tsx';
+import { clearIntruderTarget, readIntruderTarget, storeIntruderTarget } from './intruder-target.ts';
+import { JoinPanel, isIntruderRefusal, type IntruderRefusal } from './JoinPanel.tsx';
 import { RoomErrorBoundary } from './RoomErrorBoundary.tsx';
 import { RoomExit, type RoomExitReason } from './RoomExit.tsx';
 import type { AppStrings } from '../strings.fr.ts';
@@ -71,6 +75,27 @@ interface RoomSession {
   readonly host: EngineHost;
   /** `true` when the visitor just submitted the entry form, `false` on a resume. */
   readonly joined: boolean;
+  /** Participant this tab impersonates as the intruder; `null` for a member. */
+  readonly intruderTarget: string | null;
+}
+
+/**
+ * Builds the session of an identity.
+ *
+ * @param identity - Room and pseudo.
+ * @param factory - Builds the engine.
+ * @param joined - Whether it comes from the entry form.
+ * @param intruderTarget - Participant impersonated, for the intruder role.
+ * @returns The session, whose engine starts once the screen mounts.
+ */
+function createSession(
+  identity: TabIdentity,
+  factory: EngineFactory,
+  joined: boolean,
+  intruderTarget: string | null,
+): RoomSession {
+  const options = intruderTarget === null ? {} : { intruder: { target: intruderTarget } };
+  return { host: new EngineHost(identity, factory, options), joined, intruderTarget };
 }
 
 /**
@@ -157,36 +182,55 @@ export function RoomScreen({
   const strings = useStrings();
   const number = new Intl.NumberFormat(useLanguage().language);
   const [session, setSession] = useState<RoomSession | null>(() => {
-    const stored = readTabIdentity(tabStorage ?? browserTabStorage());
+    const storage = tabStorage ?? browserTabStorage();
+    const stored = readTabIdentity(storage);
     return stored?.roomId === roomId
-      ? { host: new EngineHost(stored, engineFactory), joined: false }
+      ? createSession(stored, engineFactory, false, readIntruderTarget(storage, stored))
       : null;
   });
   const snapshot = useEngineHost(session?.host ?? null);
   const connection = snapshot.state?.connection;
   const pseudoTaken = connection?.status === 'closed' && connection.reason.kind === 'pseudo-taken';
+  const refusal: IntruderRefusal | null =
+    connection?.status === 'closed' &&
+    connection.reason.kind === 'rejected' &&
+    isIntruderRefusal(connection.reason.code)
+      ? connection.reason.code
+      : null;
+  const refused = pseudoTaken || refusal !== null;
 
   // A pseudo refused to this tab (taken, or held by another tab of the
-  // browser, as in a duplicated tab whose identity was copied) must not be
-  // retried on every load: forget it, the form explains the refusal.
+  // browser, as in a duplicated tab whose identity was copied; or an intruder
+  // declaration the relay refused) must not be retried on every load: forget
+  // it, the form explains the refusal.
   useEffect(() => {
-    if (pseudoTaken) {
-      clearTabIdentity(tabStorage ?? browserTabStorage());
+    if (refused) {
+      const storage = tabStorage ?? browserTabStorage();
+      clearTabIdentity(storage);
+      clearIntruderTarget(storage);
     }
-  }, [pseudoTaken, tabStorage]);
+  }, [refused, tabStorage]);
 
   /**
    * Starts a new engine for an identity.
    *
    * @param identity - Room and pseudo.
    * @param joined - Whether it comes from the entry form.
+   * @param intruderTarget - Participant impersonated, for the intruder role.
    */
-  function open(identity: TabIdentity, joined: boolean): void {
-    setSession({ host: new EngineHost(identity, engineFactory), joined });
+  function open(identity: TabIdentity, joined: boolean, intruderTarget: string | null): void {
+    setSession(createSession(identity, engineFactory, joined, intruderTarget));
   }
 
-  const join = (pseudo: string) => {
-    open({ roomId, pseudo }, true);
+  const join = (pseudo: string, intruderTarget: string | null) => {
+    const identity = { roomId, pseudo };
+    const storage = tabStorage ?? browserTabStorage();
+    if (intruderTarget === null) {
+      clearIntruderTarget(storage);
+    } else {
+      storeIntruderTarget(storage, identity, intruderTarget);
+    }
+    open(identity, true, intruderTarget);
   };
 
   return (
@@ -218,6 +262,20 @@ export function RoomScreen({
           />
         );
       }
+      if (refusal !== null) {
+        return (
+          <JoinPanel
+            roomId={roomId}
+            roomCreated={roomCreated}
+            onJoin={join}
+            refusal={{
+              code: refusal,
+              pseudo: identity.pseudo,
+              target: session.intruderTarget,
+            }}
+          />
+        );
+      }
       // While "leave the room" runs or just failed, the conversation and its
       // dialog stay on screen; any other closed engine gets an exit screen.
       if (isExitReason(reason) && !(isLeaveReason(reason) && snapshot.leave !== 'idle')) {
@@ -226,7 +284,7 @@ export function RoomScreen({
             reason={reason}
             pseudo={identity.pseudo}
             onRetry={() => {
-              open(identity, false);
+              open(identity, false, session.intruderTarget);
             }}
           />
         );
@@ -247,8 +305,9 @@ export function RoomScreen({
         identity={identity}
         host={session.host}
         snapshot={snapshot}
+        intruderTarget={session.intruderTarget}
         onReopen={() => {
-          open(identity, false);
+          open(identity, false, session.intruderTarget);
         }}
       />
     );

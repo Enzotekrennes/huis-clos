@@ -10,14 +10,20 @@
  * the tab is not connected to the relay, presence is shown as unknown, in
  * words. With two other participants or
  * more, a native picker replaces the presence line and chooses the
- * conversation shown. Slots of later features (teaching
- * mode switch, verification status, key theft) are deliberately absent until
- * those features exist: no control is shown that does nothing.
+ * conversation shown. The verification status of the conversation shown
+ * (icon and words, never colour alone) opens the safety number panel: in the
+ * bar from 640 px, as the first item of the "More" menu below. The key theft
+ * slot is deliberately absent until that feature exists: no control is shown
+ * that does nothing.
  */
 import { useId } from 'react';
 import type { RefObject } from 'react';
 
 import { DisclosureMenu, Icon, Switch } from '../../components/ui/index.ts';
+import {
+  VerificationBadge,
+  type VerificationDisplay,
+} from '../../features/verification/VerificationBadge.tsx';
 import { DisclaimerStrip } from '../chrome/DisclaimerStrip.tsx';
 import { LanguageSwitch } from '../chrome/LanguageSwitch.tsx';
 import { Topbar } from '../chrome/Topbar.tsx';
@@ -50,6 +56,19 @@ export interface RoomHeaderProps {
   readonly pedagogy: boolean;
   /** Switches the teaching mode. */
   readonly onPedagogyChange: (on: boolean) => void;
+  /**
+   * Verification status of the conversation shown, in words; `null` while
+   * there is no correspondent, and nothing is shown then.
+   */
+  readonly verification: {
+    readonly display: VerificationDisplay;
+    readonly label: string;
+    readonly peer: string;
+  } | null;
+  /** Opens the safety number panel. */
+  readonly onOpenVerification: () => void;
+  /** Reference to the status button, so the panel can give focus back to it. */
+  readonly verificationRef?: RefObject<HTMLButtonElement | null>;
 }
 
 /** Presence of a correspondent as this tab can tell it. */
@@ -70,6 +89,9 @@ export function RoomHeader({
   connected,
   pedagogy,
   onPedagogyChange,
+  verification,
+  onOpenVerification,
+  verificationRef,
 }: RoomHeaderProps) {
   const strings = useStrings();
   const wide = useMediaQuery(QUERY_FROM_SMALL, true);
@@ -89,6 +111,8 @@ export function RoomHeader({
   const pedagogySwitch = (
     <Switch label={strings.pedagogy.toggle} checked={pedagogy} onChange={onPedagogyChange} />
   );
+  const verificationName =
+    verification === null ? '' : strings.verification.open(verification.peer, verification.label);
 
   return (
     <>
@@ -96,9 +120,31 @@ export function RoomHeader({
       <Topbar
         tools={
           <>
+            {wide && verification !== null ? (
+              <button
+                type="button"
+                ref={verificationRef}
+                className="verify-status"
+                aria-label={verificationName}
+                onClick={onOpenVerification}
+              >
+                <VerificationBadge display={verification.display} label={verification.label} />
+              </button>
+            ) : null}
             {wide ? pedagogySwitch : null}
             {wide ? <LanguageSwitch /> : null}
             <DisclosureMenu label={strings.room.menu.label} toggleRef={menuToggleRef}>
+              {!wide && verification !== null ? (
+                <button
+                  type="button"
+                  className="menu-item--status"
+                  aria-label={verificationName}
+                  onClick={onOpenVerification}
+                >
+                  <span aria-hidden="true">{strings.verification.menuItem}</span>
+                  <VerificationBadge display={verification.display} label={verification.label} />
+                </button>
+              ) : null}
               {wide ? null : pedagogySwitch}
               {wide ? null : <LanguageSwitch />}
               <Link className="hide-on-desktop" to={CHAT_CONTROL_PATH}>

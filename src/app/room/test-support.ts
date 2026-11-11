@@ -18,8 +18,9 @@ import type {
   RoomParticipant,
 } from '../../features/conversation/index.ts';
 import type { ServerViewEventFrame, ServerViewSnapshotFrame } from '../../shared/frames.ts';
-import type { TabIdentity } from '../../features/keystore/index.ts';
-import type { EngineFactory, EngineHandle } from './engine-host.ts';
+import type { TabIdentity, VerificationOutcome } from '../../features/keystore/index.ts';
+import type { Ed25519PublicKey } from '../../protocol/primitives/index.ts';
+import type { EngineFactory, EngineHandle, EngineStartOptions } from './engine-host.ts';
 
 export { installDialogStandIn } from '../../components/ui/test-support.ts';
 
@@ -247,6 +248,17 @@ export class FakeEngine implements EngineHandle {
     release: new Array<string>(),
     drop: new Array<string>(),
   };
+  /** Options it was built with (the intruder declaration). */
+  readonly options: EngineStartOptions;
+  /** Pseudos whose identity key was asked of the relay, in order. */
+  readonly lookups: string[] = [];
+  /**
+   * What the fake relay answers to an identity key lookup, by pseudo; a
+   * missing pseudo answers `null` (not registered), an `Error` rejects.
+   */
+  readonly relayKeys = new Map<string, Ed25519PublicKey | Error | null>();
+  /** Keys marked verified, by pseudo, as the key store would keep them. */
+  readonly verifiedKeys = new Map<string, Ed25519PublicKey>();
   private state: ConversationEngineState;
   private readonly listeners = new Set<(state: ConversationEngineState) => void>();
   private readonly eventListeners = new Set<(event: ConversationEvent) => void>();
@@ -255,10 +267,90 @@ export class FakeEngine implements EngineHandle {
    * Builds an engine in the `starting` state.
    *
    * @param identity - Room and pseudo.
+   * @param options - Start options, recorded for the test.
    */
-  constructor(identity: TabIdentity) {
+  constructor(identity: TabIdentity, options: EngineStartOptions = {}) {
     this.identity = identity;
+    this.options = options;
     this.state = engineState(identity);
+  }
+
+  /**
+   * Returns the key last marked verified.
+   *
+   * @param peer - Correspondent.
+   * @returns The key, or `null`.
+   */
+  getVerifiedIdentityKey(peer: string): Ed25519PublicKey | null {
+    return this.verifiedKeys.get(peer) ?? null;
+  }
+
+  /**
+   * Answers from the session, or from `relayKeys`.
+   *
+   * @param peer - Correspondent.
+   * @returns The key, or `null` when not registered.
+   */
+  requestPeerIdentityKey(peer: string): Promise<Ed25519PublicKey | null> {
+    this.lookups.push(peer);
+    const session = Object.hasOwn(this.state.conversations, peer)
+      ? (this.state.conversations[peer]?.peerIdentityKey ?? null)
+      : null;
+    if (session !== null) {
+      return Promise.resolve(session);
+    }
+    const answer = this.relayKeys.get(peer) ?? null;
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+  }
+
+  /**
+   * Marks the session key verified when it is the one given, as the engine does.
+   *
+   * @param peer - Correspondent.
+   * @param identityKey - Key that was compared.
+   * @returns The outcome.
+   */
+  markVerified(peer: string, identityKey: Ed25519PublicKey): Promise<VerificationOutcome> {
+    const conversation = Object.hasOwn(this.state.conversations, peer)
+      ? this.state.conversations[peer]
+      : undefined;
+    if (conversation?.peerIdentityKey == null) {
+      return Promise.resolve('no-session');
+    }
+    if (conversation.peerIdentityKey !== identityKey) {
+      return Promise.resolve('identity-key-mismatch');
+    }
+    this.verifiedKeys.set(peer, identityKey);
+    this.publish({
+      conversations: {
+        ...this.state.conversations,
+        [peer]: { ...conversation, verification: 'verified', identityKeyChanged: false },
+      },
+    });
+    return Promise.resolve('verified');
+  }
+
+  /**
+   * Withdraws the verification, as the engine does.
+   *
+   * @param peer - Correspondent.
+   * @returns Whether a session exists.
+   */
+  markUnverified(peer: string): Promise<boolean> {
+    const conversation = Object.hasOwn(this.state.conversations, peer)
+      ? this.state.conversations[peer]
+      : undefined;
+    if (conversation?.peerIdentityKey == null) {
+      return Promise.resolve(false);
+    }
+    this.verifiedKeys.delete(peer);
+    this.publish({
+      conversations: {
+        ...this.state.conversations,
+        [peer]: { ...conversation, verification: 'unverified' },
+      },
+    });
+    return Promise.resolve(true);
   }
 
   /**
@@ -427,8 +519,8 @@ export function fakeEngineFactory(): { factory: EngineFactory; engines: FakeEngi
   const engines: FakeEngine[] = [];
   return {
     engines,
-    factory: (identity) => {
-      const engine = new FakeEngine(identity);
+    factory: (identity, options) => {
+      const engine = new FakeEngine(identity, options);
       engines.push(engine);
       return engine;
     },

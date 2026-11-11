@@ -6,7 +6,9 @@
  * Exposes `Dialog` and its props. Controlled: the caller owns `open` and is
  * told through `onClose` when the visitor dismisses it; the dialog stays
  * shown until the caller sets `open` to `false`, even if the browser closes
- * it on its own. Styles in Dialog.css.
+ * it on its own. Two sizes: `regular`, a centred confirmation box, and
+ * `full`, which takes the whole screen for content that needs the room (the
+ * safety number on a phone). Styles in Dialog.css.
  */
 import { useEffect, useId, useRef } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -31,6 +33,8 @@ export interface DialogProps {
    * browser returns focus to that control.
    */
   readonly returnFocusRef?: RefObject<HTMLElement | null>;
+  /** `regular` (centred box, the default) or `full` (the whole screen). */
+  readonly size?: 'regular' | 'full';
 }
 
 /**
@@ -38,7 +42,15 @@ export interface DialogProps {
  *
  * @returns The `<dialog>` element (in the DOM even when closed).
  */
-export function Dialog({ open, onClose, title, children, actions, returnFocusRef }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  children,
+  actions,
+  returnFocusRef,
+  size = 'regular',
+}: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -58,7 +70,7 @@ export function Dialog({ open, onClose, title, children, actions, returnFocusRef
   return (
     <dialog
       ref={dialogRef}
-      className="dialog"
+      className={size === 'full' ? 'dialog dialog--full' : 'dialog'}
       aria-labelledby={titleId}
       onCancel={(event) => {
         // The parent owns `open`: it closes the dialog by re-rendering.

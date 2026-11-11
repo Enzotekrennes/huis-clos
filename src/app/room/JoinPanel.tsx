@@ -1,15 +1,22 @@
 /**
  * Room entry screen: the room link to copy, then "Who are you in this tab?"
  * with Alice and Bob offered as cards and a free pseudo, then "Enter as …".
+ * A folded "Advanced role: the intruder" section offers the third card: the
+ * intruder of the interception demo, with the participant it impersonates
+ * and what choosing it sets off.
  *
- * Exposes `JoinPanel` and its props. Owns the form only: it validates the
- * pseudo against the shared format and hands it to `onJoin`; generating the
- * keys and connecting belong to the engine, whose progress comes back as
- * `progress` while the button shows its loading state. A pseudo refused by
- * the relay comes back as `takenPseudo`.
+ * Exposes `JoinPanel`, its props, `IntruderRefusal` and `isIntruderRefusal`.
+ * Owns the form only: it validates the pseudo (and the target) against the
+ * shared format and hands them to `onJoin`; generating the keys and
+ * connecting belong to the engine, whose progress comes back as `progress`
+ * while the button shows its loading state. A pseudo refused by the relay
+ * comes back as `takenPseudo`, an intruder declaration it refused as
+ * `refusal`.
  */
 import { useId, useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
+
+import type { EngineCloseReason } from '../../features/conversation/index.ts';
 
 import { Button, Icon, RadioCard, TextField } from '../../components/ui/index.ts';
 import { useStrings } from '../strings.ts';
@@ -25,14 +32,46 @@ import { RoomLink } from './RoomLink.tsx';
 /** Value of the "other pseudo" card, outside the pseudo format so it never clashes. */
 const OTHER_CHOICE = '*other';
 
+/** Value of the intruder card, outside the pseudo format as well. */
+const INTRUDER_CHOICE = '*intruder';
+
+/** Relay codes that refuse an intruder's registration. */
+const INTRUDER_REFUSALS = [
+  'INVALID_INTRUDER_TARGET',
+  'INTRUDER_ALREADY_PRESENT',
+  'ROLE_MISMATCH',
+] as const;
+
+/**
+ * Why the relay refused an intruder declaration: the target is not
+ * registered in the room, the room already has its intruder, or the pseudo
+ * is registered with another role or target.
+ */
+export type IntruderRefusal = (typeof INTRUDER_REFUSALS)[number];
+
+/**
+ * Tells whether a refusal code of the relay concerns the intruder role.
+ *
+ * @param code - Code of a `rejected` close reason.
+ * @returns Whether the entry form explains it.
+ */
+export function isIntruderRefusal(
+  code: Extract<EngineCloseReason, { kind: 'rejected' }>['code'],
+): code is IntruderRefusal {
+  return (INTRUDER_REFUSALS as readonly string[]).includes(code);
+}
+
 /** Props of `JoinPanel`. */
 export interface JoinPanelProps {
   /** Identifier of the room being entered. */
   readonly roomId: string;
   /** Whether the visitor just created the room (greets with "Room created"). */
   readonly roomCreated: boolean;
-  /** Called with a valid pseudo when the visitor enters the room. */
-  readonly onJoin: (pseudo: string) => void;
+  /**
+   * Called when the visitor enters the room, with a valid pseudo and, for
+   * the intruder role, the valid pseudo of its target (`null` otherwise).
+   */
+  readonly onJoin: (pseudo: string, intruderTarget: string | null) => void;
   /**
    * Progress sentence while keys are generated and published; when set, the
    * form is locked and the button shows its loading state.
@@ -40,6 +79,15 @@ export interface JoinPanelProps {
   readonly progress?: string | null;
   /** Pseudo the relay refused as taken, to explain and let the visitor pick another. */
   readonly takenPseudo?: string | null;
+  /**
+   * Intruder declaration the relay refused: the code, the pseudo and the
+   * target that were sent. The intruder card starts chosen, with the reason.
+   */
+  readonly refusal?: {
+    readonly code: IntruderRefusal;
+    readonly pseudo: string;
+    readonly target: string | null;
+  } | null;
 }
 
 /**
@@ -53,14 +101,20 @@ export function JoinPanel({
   onJoin,
   progress = null,
   takenPseudo = null,
+  refusal = null,
 }: JoinPanelProps) {
   const strings = useStrings();
   const radioName = useId();
+  const targetName = useId();
   const customRef = useRef<HTMLInputElement>(null);
+  const targetRef = useRef<HTMLInputElement>(null);
   // A refused pseudo starts selected, so its explanation shows (a reload or
   // a duplicated tab lands here directly); otherwise the creator usually
   // plays Alice and whoever opens a shared link, Bob.
   const [choice, setChoice] = useState<string>(() => {
+    if (refusal !== null) {
+      return INTRUDER_CHOICE;
+    }
     if (takenPseudo !== null) {
       return (PSEUDO_SUGGESTIONS as readonly string[]).includes(takenPseudo)
         ? takenPseudo
@@ -74,17 +128,30 @@ export function JoinPanel({
       : '',
   );
   const [problem, setProblem] = useState<PseudoProblem | null>(null);
+  // The intruder's target: one of the suggested pseudos, or another one typed in.
+  const [targetChoice, setTargetChoice] = useState<string>(() => {
+    const target = refusal?.target ?? PSEUDO_SUGGESTIONS[1];
+    return (PSEUDO_SUGGESTIONS as readonly string[]).includes(target) ? target : OTHER_CHOICE;
+  });
+  const [customTarget, setCustomTarget] = useState(() => {
+    const target = refusal?.target ?? '';
+    return (PSEUDO_SUGGESTIONS as readonly string[]).includes(target) ? '' : target;
+  });
+  const [targetProblem, setTargetProblem] = useState<PseudoProblem | null>(null);
   const busy = progress !== null;
 
   const isOther = choice === OTHER_CHOICE;
+  const isIntruder = choice === INTRUDER_CHOICE;
   const customPseudo = custom.trim();
-  const chosenPseudo = isOther ? customPseudo : choice;
-  // The refusal stays visible only while the refused pseudo is still the one chosen.
+  const chosenPseudo = isIntruder ? strings.join.intruder.pseudo : isOther ? customPseudo : choice;
+  const chosenTarget = targetChoice === OTHER_CHOICE ? customTarget.trim() : targetChoice;
+  // A refusal stays visible only while the refused pseudo is still the one chosen.
   const showTaken = takenPseudo !== null && !busy && chosenPseudo === takenPseudo;
+  const showRefusal = refusal !== null && !busy && isIntruder && chosenPseudo === refusal.pseudo;
   const buttonLabel =
     isOther && (customPseudo === '' || validatePseudo(customPseudo) !== null)
       ? strings.join.enterGeneric
-      : strings.join.enter(isOther ? customPseudo : choice);
+      : strings.join.enter(chosenPseudo);
 
   /**
    * Validates the chosen pseudo and hands it over.
@@ -103,17 +170,42 @@ export function JoinPanel({
       customRef.current?.focus();
       return;
     }
-    onJoin(pseudo);
+    if (!isIntruder) {
+      onJoin(pseudo, null);
+      return;
+    }
+    // The relay refuses an intruder that targets itself: say it here.
+    const targetFound = chosenTarget === pseudo ? 'invalid' : validatePseudo(chosenTarget);
+    setTargetProblem(targetFound);
+    if (targetFound !== null) {
+      targetRef.current?.focus();
+      return;
+    }
+    onJoin(pseudo, chosenTarget);
   }
 
-  const problemText =
-    problem === null
+  /**
+   * Text of a pseudo problem.
+   *
+   * @param found - The problem, or `null`.
+   * @returns The sentence, or `null`.
+   */
+  function problemTextOf(found: PseudoProblem | null): string | null {
+    return found === null
       ? null
-      : problem === 'empty'
+      : found === 'empty'
         ? strings.join.errors.empty
-        : problem === 'tooLong'
+        : found === 'tooLong'
           ? strings.join.errors.tooLong(String(PSEUDO_MAX_LENGTH))
           : strings.join.errors.invalid;
+  }
+
+  const problemText = problemTextOf(problem);
+  const alertText = showTaken
+    ? strings.join.errors.taken(takenPseudo)
+    : showRefusal
+      ? strings.join.intruder.refusals[refusal.code](refusal.pseudo, refusal.target ?? '')
+      : null;
 
   return (
     <HomeLayout>
@@ -180,9 +272,91 @@ export function JoinPanel({
               }}
             />
           ) : null}
+          <details className="join__advanced" open={isIntruder || undefined}>
+            <summary className="join__advanced-summary">
+              <Icon name="chevron" className="join__advanced-chevron" />
+              {strings.join.intruder.section}
+            </summary>
+            <div className="join__advanced-body">
+              <RadioCard
+                name={radioName}
+                value={INTRUDER_CHOICE}
+                checked={isIntruder}
+                onChange={setChoice}
+                title={strings.join.intruder.title}
+                description={strings.join.intruder.description}
+              />
+              {isIntruder ? (
+                <>
+                  <fieldset className="join__fieldset">
+                    <legend className="join__target-legend">
+                      {strings.join.intruder.targetLegend}
+                    </legend>
+                    <div className="join__choices">
+                      {PSEUDO_SUGGESTIONS.map((pseudo) => (
+                        <RadioCard
+                          key={pseudo}
+                          name={targetName}
+                          value={pseudo}
+                          checked={targetChoice === pseudo}
+                          onChange={(value) => {
+                            setTargetChoice(value);
+                            setTargetProblem(null);
+                          }}
+                          title={pseudo}
+                        />
+                      ))}
+                      <RadioCard
+                        name={targetName}
+                        value={OTHER_CHOICE}
+                        checked={targetChoice === OTHER_CHOICE}
+                        onChange={(value) => {
+                          setTargetChoice(value);
+                          setTargetProblem(null);
+                        }}
+                        title={strings.join.intruder.otherTarget}
+                      />
+                    </div>
+                    {targetChoice === OTHER_CHOICE ? (
+                      <TextField
+                        ref={targetRef}
+                        label={strings.join.intruder.targetLabel}
+                        hint={strings.join.intruder.targetHint}
+                        error={problemTextOf(targetProblem)}
+                        value={customTarget}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(event) => {
+                          setCustomTarget(event.target.value);
+                          setTargetProblem(null);
+                        }}
+                      />
+                    ) : targetProblem === null ? null : (
+                      <p className="step__alert">{problemTextOf(targetProblem)}</p>
+                    )}
+                  </fieldset>
+                  <div className="join__consequences">
+                    <p className="join__consequences-title">
+                      <Icon name="alert" size="small" />
+                      {strings.join.intruder.consequencesTitle}
+                    </p>
+                    <ul>
+                      {strings.join.intruder
+                        .consequences(
+                          chosenTarget === '' ? strings.join.intruder.theTarget : chosenTarget,
+                        )
+                        .map((line) => (
+                          <li key={line}>{line}</li>
+                        ))}
+                    </ul>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </details>
         </fieldset>
         <p className="step__alert" role="alert">
-          {showTaken ? strings.join.errors.taken(takenPseudo) : null}
+          {alertText}
         </p>
         <Button type="submit" variant="primary" block icon="key" loading={busy}>
           {buttonLabel}

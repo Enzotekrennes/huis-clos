@@ -1,0 +1,211 @@
+/*
+ * Verification interface: status pill, safety number grid, the panel's
+ * explanations and actions. Each status has its own icon and words; colour
+ * only repeats them (unverified: neutral outline; verified: success;
+ * key changed and mismatch: error on an error-tinted fill). Tokens only.
+ */
+
+/* Status pill. */
+.verify-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.verify-badge--verified {
+  border-color: var(--color-success);
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+}
+
+.verify-badge--key-changed,
+.verify-badge--mismatch {
+  border-color: var(--color-error);
+  background: var(--color-error-subtle);
+  color: var(--color-error);
+}
+
+/* Panel content. */
+.verify {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.verify__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.verify__overline {
+  margin: 0;
+  font-size: var(--font-size-overline);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: var(--letter-spacing-overline);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+/* 12 groups of 5 digits: four per row, three rows, read aloud. */
+.safety-number {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(4, max-content);
+  gap: var(--space-2) var(--space-4);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-fingerprint);
+  letter-spacing: var(--letter-spacing-fingerprint);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.safety-number--compact {
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--font-size-cipher);
+}
+
+/*
+ * Narrow containers (the 360 px side panel, phones): smaller digits, still
+ * four groups per row, so every tab shows the same grid to read aloud.
+ * Only the smallest phones fall back to three per row.
+ */
+@container (max-width: 339px) {
+  .safety-number:not(.safety-number--compact) {
+    gap: var(--space-2) var(--space-3);
+    font-size: var(--font-size-18);
+  }
+}
+
+@container (max-width: 279px) {
+  .safety-number {
+    grid-template-columns: repeat(3, max-content);
+  }
+}
+
+.verify__text,
+.verify__note {
+  margin: 0;
+  line-height: var(--line-height-body);
+}
+
+.verify__note:empty,
+.verify__notice:empty {
+  display: none;
+}
+
+.verify__notice {
+  margin: 0;
+  color: var(--color-text);
+}
+
+.verify__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Long labels ("Identical: mark the new number as verified") wrap in narrow panels. */
+.verify__actions .button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.verify__problem {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  color: var(--color-error);
+}
+
+.verify__problem p {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+/* "They differ" and "key changed": icon, title and text on an error fill. */
+.verify__alert {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-left: var(--border-width-strong) solid var(--color-error);
+  border-radius: var(--radius-field);
+  background: var(--color-error-subtle);
+  color: var(--color-text);
+  line-height: var(--line-height-body);
+}
+
+.verify__alert > .icon {
+  margin-top: var(--space-1);
+  color: var(--color-error);
+}
+
+.verify__alert p {
+  margin: 0;
+}
+
+.verify__alert-title {
+  font-weight: var(--font-weight-bold);
+  color: var(--color-error);
+}
+
+.verify__why summary {
+  min-height: var(--tap-target);
+  display: flex;
+  align-items: center;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.verify__why p {
+  margin: 0;
+  line-height: var(--line-height-body);
+}
+
+/* Confirmed number and new number side by side, stacked when narrow. */
+.verify__compare {
+  display: grid;
+  gap: var(--space-4);
+}
+
+@container (min-width: 640px) {
+  .verify__compare {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.verify__compare-item {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-field);
+  background: var(--color-surface-sunken);
+}
+
+.verify__steps {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+  line-height: var(--line-height-body);
+  color: var(--color-text);
+}

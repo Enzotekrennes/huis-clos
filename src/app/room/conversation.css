@@ -149,6 +149,132 @@
   }
 }
 
+/*
+ * From 1024 px, the safety number opens as a side panel at the top of the
+ * right column; the server view keeps the rest of the column under it.
+ */
+@media (min-width: 1024px) {
+  .room-screen__work--verifying {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .room-screen__work--verifying > .room-screen__room {
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
+
+  .room-screen__work--verifying > .verify-side {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .room-screen__work--verifying > .relay {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+.verify-side {
+  max-height: var(--verify-side-max-height);
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-4) var(--page-gutter) var(--space-5);
+  border-left: var(--border-width) solid var(--color-border-subtle);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+
+.verify-side__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.verify-side__title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+}
+
+/* Header status: the pill is the button; its words stay visible at every width. */
+.verify-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-target);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.verify-status:hover .verify-badge {
+  border-color: var(--color-text-muted);
+}
+
+.verify-status:hover .verify-badge--verified {
+  border-color: var(--color-success);
+}
+
+.verify-status:hover .verify-badge--key-changed,
+.verify-status:hover .verify-badge--mismatch {
+  border-color: var(--color-error);
+}
+
+/* Below 640 px the status is the first item of the "More" menu. */
+.disclosure-menu__panel > .menu-item--status {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+/* Intruder tab: hatching, error rule at the bottom, and the words. */
+.intruder-band {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3) var(--page-gutter);
+  border-bottom: var(--border-width-strong) solid var(--color-intruder);
+  background: var(--pattern-hatch-error), var(--color-bg);
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+}
+
+.intruder-band p {
+  margin: 0;
+}
+
+.intruder-band__icon {
+  margin-top: var(--space-1);
+  color: var(--color-intruder);
+}
+
+.intruder-band__title {
+  font-weight: var(--font-weight-bold);
+  color: var(--color-intruder);
+}
+
+.intruder-band__text {
+  color: var(--color-text);
+}
+
+/* "Intercepted, meant for Bob": eye icon and words, outlined in the intruder colour. */
+.message__intercepted {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-intruder);
+  border-radius: var(--radius-pill);
+  color: var(--color-intruder);
+}
+
 .room-screen__room {
   display: flex;
   flex-direction: column;

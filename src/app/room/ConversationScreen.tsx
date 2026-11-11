@@ -16,8 +16,16 @@
  * column on the right from 1024 px, a dock under the thread from 640 to
  * 1023 px (collapsible by its title), and "Conversation / Server view" tabs
  * below 640 px. The panel's store runs only while the panel is visible.
+ *
+ * Identity verification (docs/design.md, "Vérification et intrus"): the
+ * header status opens the safety number panel, a side panel above the server
+ * view from 1024 px and a full-screen dialog below. A verified key that
+ * changed raises an alert in the banners. The intruder of the room is
+ * announced to the members; in the intruder's own tab a permanent band says
+ * the role and every received message is tagged as intercepted.
  */
 import { useId, useRef, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import { Banner, Button, Dialog, Icon } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../../features/conversation/index.ts';
@@ -30,16 +38,20 @@ import {
   type HeldMessage,
 } from '../../features/pedagogy/index.ts';
 import { ServerViewPanel } from '../../features/server-view/ServerViewPanel.tsx';
+import { SafetyNumberPanel } from '../../features/verification/SafetyNumberPanel.tsx';
 import { QUERY_FROM_SMALL, QUERY_FROM_WIDE, useMediaQuery } from '../chrome/useMediaQuery.ts';
 import { navigate } from '../routing/router.ts';
 import { HOME_PATH } from '../routing/routes.ts';
+import type { AppStrings } from '../strings.fr.ts';
 import { useStrings } from '../strings.ts';
 import { ConnectionAnnouncer, ConnectionBanner } from './ConnectionStatus.tsx';
 import { Composer, EMPTY_DRAFT, type ComposerDraft } from './Composer.tsx';
 import type { EngineHost, EngineSnapshot } from './engine-host.ts';
+import { IntruderBand } from './IntruderBand.tsx';
 import { MessageThread, messageKey } from './MessageThread.tsx';
 import { RoomHeader } from './RoomHeader.tsx';
 import { conversationWith, isDisplayableTime } from './room-view.ts';
+import { useVerification, type VerificationView } from './useVerification.ts';
 import './conversation.css';
 
 /** Props of `ConversationScreen`. */
@@ -50,6 +62,12 @@ export interface ConversationScreenProps {
   readonly host: EngineHost;
   /** Latest snapshot of the host. */
   readonly snapshot: EngineSnapshot;
+  /**
+   * Participant this tab impersonates when it plays the intruder, as chosen
+   * at entry; `null` for a member, or for an intruder tab that lost it (it
+   * then still shows its role, from the relay's presence).
+   */
+  readonly intruderTarget?: string | null;
   /**
    * Opens a fresh engine on the same identity. Called when the visitor
    * cancels after a failed "leave the room": the engine closed itself before
@@ -87,17 +105,22 @@ export function ConversationScreen({
   identity,
   host,
   snapshot,
+  intruderTarget = null,
   onReopen,
 }: ConversationScreenProps) {
   const allStrings = useStrings();
   const strings = allStrings.room;
   const number = new Intl.NumberFormat(useLanguage().language);
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // Intruders whose announcement the visitor hid for this tab; a Map-like
+  // set, since a pseudo may be `constructor` or `__proto__`.
+  const [hiddenIntruders, setHiddenIntruders] = useState<ReadonlySet<string>>(() => new Set());
   // A Map, not an object: a pseudo may be `constructor` or `__proto__`.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, ComposerDraft>>(() => new Map());
   const [pedagogy, setPedagogy] = useState(() => readPedagogy());
   const [openTraces, setOpenTraces] = useState<ReadonlySet<string>>(() => new Set());
   const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const verificationRef = useRef<HTMLButtonElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fromSmall = useMediaQuery(QUERY_FROM_SMALL, true);
   const fromWide = useMediaQuery(QUERY_FROM_WIDE, true);
@@ -113,6 +136,20 @@ export function ConversationScreen({
   const showServerPane = fromSmall || mobileTab === 'server';
 
   const { state, peer, leave: leaveState } = snapshot;
+  const participants = state?.participants ?? [];
+  const selfIsIntruder =
+    intruderTarget !== null ||
+    participants.some((candidate) => candidate.isSelf && candidate.role === 'intruder');
+  const intruders = participants.filter(
+    (candidate) => !candidate.isSelf && candidate.role === 'intruder',
+  );
+  const hiddenFromAlerts = new Set(intruders.map((intruder) => intruder.pseudo));
+  const verification = useVerification(
+    snapshot.verification,
+    peer?.pseudo ?? null,
+    hiddenFromAlerts,
+  );
+  const targetName = intruderTarget ?? strings.intruder.unknownTarget;
   const messages =
     peer === null || state === null ? [] : (conversationWith(state, peer.pseudo)?.messages ?? []);
   const capricious = state?.capriciousNetwork ?? { enabled: false, held: [] };
@@ -208,6 +245,33 @@ export function ConversationScreen({
     }
   }
 
+  /**
+   * Shows a correspondent's conversation and opens its safety number.
+   *
+   * @param pseudo - Correspondent.
+   */
+  function compareWith(pseudo: string): void {
+    host.choosePeer(pseudo);
+    verification.setOpen(true);
+  }
+
+  const verificationPanel =
+    peer === null || verification.entry === undefined || verification.display === null ? null : (
+      <SafetyNumberPanel
+        entry={verification.entry}
+        display={verification.display}
+        pending={verification.pending}
+        notice={verification.notice}
+        onMarkVerified={verification.markVerified}
+        onReportMismatch={verification.reportMismatch}
+        onCompareAgain={verification.compareAgain}
+        onUnverify={verification.unverify}
+        onRetryLookUp={verification.retryLookUp}
+        strings={allStrings.verification}
+      />
+    );
+  const sidePanelOpen = fromWide && verification.open && verificationPanel !== null;
+
   return (
     <div className="room-screen">
       <RoomHeader
@@ -222,9 +286,49 @@ export function ConversationScreen({
         onLeave={() => {
           setLeaveOpen(true);
         }}
+        verification={
+          peer === null || verification.display === null
+            ? null
+            : {
+                display: verification.display,
+                label: allStrings.verification.status[verification.display],
+                peer: peer.pseudo,
+              }
+        }
+        onOpenVerification={() => {
+          verification.setOpen(!verification.open || !fromWide);
+        }}
+        verificationRef={verificationRef}
       />
+      {selfIsIntruder ? (
+        <IntruderBand
+          title={strings.intruder.bandTitle}
+          text={strings.intruder.bandText(targetName)}
+        />
+      ) : null}
       <div className="room-screen__banners">
         <ConnectionBanner connection={state?.connection ?? null} />
+        {/* Each alert announces itself when it appears; no empty live region stays behind. */}
+        {verification.keyChanged.map((changed) => (
+          <Banner
+            key={changed.peer}
+            role="alert"
+            tone="error"
+            title={allStrings.verification.keyChanged.title(changed.peer)}
+            actions={
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  compareWith(changed.peer);
+                }}
+              >
+                {allStrings.verification.keyChanged.compare}
+              </Button>
+            }
+          >
+            <p>{allStrings.verification.keyChanged.banner(changed.peer)}</p>
+          </Banner>
+        ))}
         {/* Always mounted, so a banner added inside is announced. */}
         <div role="status">
           {snapshot.unseenFrom === null ? null : (
@@ -246,6 +350,42 @@ export function ConversationScreen({
               }
             />
           )}
+          {selfIsIntruder
+            ? null
+            : intruders
+                .filter((intruder) => !hiddenIntruders.has(intruder.pseudo))
+                .map((intruder) => (
+                  <Banner
+                    key={intruder.pseudo}
+                    tone="warning"
+                    icon="eye"
+                    title={strings.intruder.presentTitle(intruder.pseudo)}
+                    actions={
+                      <>
+                        {peer === null ? null : (
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              verification.setOpen(true);
+                            }}
+                          >
+                            {strings.intruder.compare}
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          onClick={() => {
+                            setHiddenIntruders((current) => new Set(current).add(intruder.pseudo));
+                          }}
+                        >
+                          {strings.intruder.hide}
+                        </Button>
+                      </>
+                    }
+                  >
+                    <p>{strings.intruder.presentText}</p>
+                  </Banner>
+                ))}
           {snapshot.backgroundError === null ? null : (
             <Banner
               tone="warning"
@@ -261,7 +401,11 @@ export function ConversationScreen({
           )}
         </div>
       </div>
-      <div className="room-screen__work room-screen__work--with-relay">
+      <div
+        className={`room-screen__work room-screen__work--with-relay${
+          sidePanelOpen ? ' room-screen__work--verifying' : ''
+        }`}
+      >
         {fromSmall ? null : (
           <div className="room-tabs" role="tablist" aria-label={strings.tabs.label}>
             {(['conversation', 'server'] as const).map((tab) => (
@@ -300,6 +444,7 @@ export function ConversationScreen({
             self={identity.pseudo}
             pedagogy={pedagogy}
             openTraces={openTraces}
+            interceptedFor={selfIsIntruder ? targetName : null}
           />
           {pedagogy || held.length > 0 ? (
             <CapriciousPanel
@@ -330,6 +475,18 @@ export function ConversationScreen({
             fieldRef={fieldRef}
           />
         </main>
+        {sidePanelOpen && peer !== null ? (
+          <VerificationSide
+            title={allStrings.verification.title(peer.pseudo)}
+            closeLabel={allStrings.verification.close}
+            onClose={() => {
+              verification.setOpen(false);
+              verificationRef.current?.focus();
+            }}
+          >
+            {verificationPanel}
+          </VerificationSide>
+        ) : null}
         {showServerPane ? (
           <ServerViewPanel
             id={`${tabsId}-server-panel`}
@@ -350,6 +507,15 @@ export function ConversationScreen({
           />
         ) : null}
       </div>
+      <VerificationDialog
+        open={!fromWide && verification.open && verificationPanel !== null}
+        verification={verification}
+        title={peer === null ? '' : allStrings.verification.title(peer.pseudo)}
+        strings={allStrings}
+        returnFocusRef={fromSmall ? verificationRef : menuToggleRef}
+      >
+        {fromWide ? null : verificationPanel}
+      </VerificationDialog>
       <Dialog
         open={leaveOpen}
         onClose={cancelLeave}
@@ -380,5 +546,86 @@ export function ConversationScreen({
         </p>
       </Dialog>
     </div>
+  );
+}
+
+/** Props of `VerificationSide`. */
+interface VerificationSideProps {
+  /** Title of the panel ("Safety number with Bob"). */
+  readonly title: string;
+  /** Label of the close button. */
+  readonly closeLabel: string;
+  /** Closes the panel. */
+  readonly onClose: () => void;
+  /** The panel content. */
+  readonly children: ReactNode;
+}
+
+/**
+ * Side panel of the safety number, from 1024 px: above the server view, in
+ * the right column, so the thread keeps its width.
+ *
+ * @returns A complementary region labelled by its title.
+ */
+function VerificationSide({ title, closeLabel, onClose, children }: VerificationSideProps) {
+  const titleId = useId();
+  return (
+    <aside className="verify-side" aria-labelledby={titleId}>
+      <div className="verify-side__head">
+        <h2 className="verify-side__title" id={titleId}>
+          {title}
+        </h2>
+        <Button variant="ghost" onClick={onClose}>
+          {closeLabel}
+        </Button>
+      </div>
+      {children}
+    </aside>
+  );
+}
+
+/** Props of `VerificationDialog`. */
+interface VerificationDialogProps {
+  /** Whether the dialog is shown. */
+  readonly open: boolean;
+  /** Panel state, to close it. */
+  readonly verification: VerificationView;
+  /** Title of the dialog. */
+  readonly title: string;
+  /** Interface texts. */
+  readonly strings: AppStrings;
+  /** Control to focus once closed (the status button, or the menu button). */
+  readonly returnFocusRef: RefObject<HTMLButtonElement | null>;
+  /** The panel content. */
+  readonly children: ReactNode;
+}
+
+/**
+ * The safety number as a full-screen dialog, below 1024 px.
+ *
+ * @returns The dialog, in the DOM even when closed.
+ */
+function VerificationDialog({
+  open,
+  verification,
+  title,
+  strings,
+  returnFocusRef,
+  children,
+}: VerificationDialogProps) {
+  const close = () => {
+    verification.setOpen(false);
+  };
+  return (
+    <Dialog
+      open={open}
+      size="full"
+      onClose={close}
+      title={title}
+      returnFocusRef={returnFocusRef}
+      actions={<Button onClick={close}>{strings.verification.close}</Button>}
+    >
+      {children}
+    </Dialog>
   );
 }

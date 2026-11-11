@@ -125,6 +125,82 @@
   gap: var(--space-3);
 }
 
+/* "Advanced role: the intruder", folded by default. */
+.join__advanced {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  padding-top: var(--space-2);
+}
+
+.join__advanced-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap-target);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.join__advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.join__advanced-summary:hover {
+  color: var(--color-text);
+}
+
+.join__advanced-chevron {
+  transform: rotate(-90deg);
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+
+.join__advanced[open] .join__advanced-chevron {
+  transform: none;
+}
+
+.join__advanced-body {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.join__target-legend {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+}
+
+/* What choosing the intruder sets off: error rule, icon and words. */
+.join__consequences {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-left: var(--border-width-strong) solid var(--color-intruder);
+  border-radius: var(--radius-field);
+  background: var(--color-error-subtle);
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+}
+
+.join__consequences-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-weight: var(--font-weight-bold);
+  color: var(--color-intruder);
+}
+
+.join__consequences ul {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+}
+
 /* "What the demo shows". */
 .showcase {
   border-top: var(--border-width) solid var(--color-border-subtle);

@@ -341,6 +341,9 @@ describe('intruder', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Correspondant' })).not.toBeInTheDocument();
     expect(screen.getByText('Bob en ligne')).toBeInTheDocument();
-    expect(screen.queryByText(/Mallory/)).not.toBeInTheDocument();
+    // Never a correspondent: only the announcement of the demonstration names it.
+    expect(screen.getAllByText(/Mallory/).map((element) => element.textContent)).toEqual([
+      'Un intrus est dans la salle : Mallory',
+    ]);
   });
 });

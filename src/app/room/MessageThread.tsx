@@ -54,6 +54,11 @@ export interface MessageThreadProps {
    * latest message and the session opening when the mode is switched on.
    */
   readonly openTraces: ReadonlySet<string>;
+  /**
+   * In the intruder's tab, whom the received messages were meant for;
+   * `null` in a member's tab.
+   */
+  readonly interceptedFor?: string | null;
 }
 
 /**
@@ -78,6 +83,7 @@ export function MessageThread({
   self,
   pedagogy,
   openTraces,
+  interceptedFor = null,
 }: MessageThreadProps) {
   const allStrings = useStrings();
   const strings = allStrings.room.thread;
@@ -173,6 +179,7 @@ export function MessageThread({
                 <MessageItem
                   message={message}
                   formatTime={(timestamp) => timeFormat.format(timestamp)}
+                  interceptedFor={interceptedFor}
                 >
                   {pedagogy ? (
                     <MessageTraceDisclosure

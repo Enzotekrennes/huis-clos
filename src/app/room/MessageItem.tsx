@@ -6,7 +6,9 @@
  * an amber-tinted bubble and states its delivery in words and with an icon;
  * a received one sits on the left. A rejected envelope never shows text (it
  * has none): an error-outlined bubble gives the translated reason and says
- * the session goes on. Styles in conversation.css.
+ * the session goes on. In the intruder's tab, a received message is tagged
+ * "Intercepted, meant for Bob": it was encrypted for the target and the
+ * relay delivered it here. Styles in conversation.css.
  */
 import type { ReactNode } from 'react';
 
@@ -26,6 +28,12 @@ export interface MessageItemProps {
    * that is not live, so switching the mode on does not read every trace.
    */
   readonly children?: ReactNode;
+  /**
+   * In the intruder's tab, whom the received messages were really meant for
+   * (the target, or a generic name when the tab no longer knows it); `null`
+   * in a member's tab.
+   */
+  readonly interceptedFor?: string | null;
 }
 
 /** Icon of each delivery state of a sent message. */
@@ -42,7 +50,12 @@ const DELIVERY_ICONS: Readonly<Record<Exclude<MessageStatus, 'received' | 'rejec
  *
  * @returns The entry element.
  */
-export function MessageItem({ message, formatTime, children }: MessageItemProps) {
+export function MessageItem({
+  message,
+  formatTime,
+  children,
+  interceptedFor = null,
+}: MessageItemProps) {
   const strings = useStrings().room;
   // The sender chooses the timestamp of a received message: a value a Date
   // refuses gets a neutral label instead of crashing the screen.
@@ -98,6 +111,12 @@ export function MessageItem({ message, formatTime, children }: MessageItemProps)
           <span>{message.peer}</span>
           {separator}
           {time}
+          {interceptedFor === null ? null : (
+            <span className="message__intercepted">
+              <Icon name="eye" size="small" />
+              {strings.message.intercepted(interceptedFor)}
+            </span>
+          )}
         </p>
         <div className="message__bubble">{message.text}</div>
         {extra}

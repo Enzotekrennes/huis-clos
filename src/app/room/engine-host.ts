@@ -14,18 +14,22 @@
  * background error, progress of "leave the room", the correspondent shown
  * (with the visitor's choice) and the messages that arrived in a
  * conversation that was not shown. That last part is computed here, as each
- * engine snapshot arrives, so no decrypted message can stay unseen.
+ * engine snapshot arrives, so no decrypted message can stay unseen. The host
+ * also builds, per engine, the stores the side features read: the server
+ * view and the identity verification.
  */
 import { useEffect, useSyncExternalStore } from 'react';
 
 import {
   createConversationEngine,
   type ConversationEngine,
+  type ConversationEngineOptions,
   type ConversationEngineState,
   type ConversationError,
 } from '../../features/conversation/index.ts';
 import type { TabIdentity } from '../../features/keystore/index.ts';
 import { ServerViewStore } from '../../features/server-view/index.ts';
+import { VerificationStore } from '../../features/verification/index.ts';
 import { otherParticipants, selectPeer, type SelectedPeer } from './room-view.ts';
 
 /** The part of `ConversationEngine` the interface uses; tests pass a fake. */
@@ -42,25 +46,34 @@ export type EngineHandle = Pick<
   | 'releaseHeldEnvelope'
   | 'dropHeldEnvelope'
   | 'getServerViewRelay'
+  | 'getVerifiedIdentityKey'
+  | 'requestPeerIdentityKey'
+  | 'markVerified'
+  | 'markUnverified'
 >;
+
+/** How the engine of a tab is started beyond its identity. */
+export type EngineStartOptions = Pick<ConversationEngineOptions, 'intruder'>;
 
 /**
  * Builds the engine of an identity.
  *
  * @param identity - Room and pseudo of the tab.
+ * @param options - The intruder role and its target, when the tab plays it.
  * @returns An engine that has not been started.
  */
-export type EngineFactory = (identity: TabIdentity) => EngineHandle;
+export type EngineFactory = (identity: TabIdentity, options?: EngineStartOptions) => EngineHandle;
 
 /**
  * Builds the real engine with the browser defaults (IndexedDB,
  * `sessionStorage`, WebSocket on the page's origin).
  *
  * @param identity - Room and pseudo of the tab.
+ * @param options - The intruder role and its target, when the tab plays it.
  * @returns A new, idle engine.
  */
-export const defaultEngineFactory: EngineFactory = (identity) =>
-  createConversationEngine({ identity });
+export const defaultEngineFactory: EngineFactory = (identity, options = {}) =>
+  createConversationEngine({ identity, ...options });
 
 /** What the screens read from the host. */
 export interface EngineSnapshot {
@@ -90,6 +103,11 @@ export interface EngineSnapshot {
    * closed. The panel starts it while visible and stops it otherwise.
    */
   readonly serverView: ServerViewStore | null;
+  /**
+   * Identity verification of this engine's correspondents: one store per
+   * engine; `null` before the engine is attached.
+   */
+  readonly verification: VerificationStore | null;
 }
 
 /** Snapshot before anything is attached. */
@@ -102,6 +120,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   others: [],
   unseenFrom: null,
   serverView: null,
+  verification: null,
 };
 
 /**
@@ -113,6 +132,7 @@ export class EngineHost {
   /** Room and pseudo the engines of this host run as. */
   readonly identity: TabIdentity;
   private readonly factory: EngineFactory;
+  private readonly options: EngineStartOptions;
   private engine: EngineHandle | null = null;
   private snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -145,10 +165,17 @@ export class EngineHost {
    *
    * @param identity - Room and pseudo of the tab.
    * @param factory - Builds the engine; the real one by default.
+   * @param options - The intruder role and its target, when the tab plays
+   *   it; passed to every engine this host builds.
    */
-  constructor(identity: TabIdentity, factory: EngineFactory = defaultEngineFactory) {
+  constructor(
+    identity: TabIdentity,
+    factory: EngineFactory = defaultEngineFactory,
+    options: EngineStartOptions = {},
+  ) {
     this.identity = identity;
     this.factory = factory;
+    this.options = options;
   }
 
   /**
@@ -161,8 +188,9 @@ export class EngineHost {
    *   state with reason `failed`, which the screen shows.
    */
   attach = (): (() => void) => {
-    const engine = this.factory(this.identity);
+    const engine = this.factory(this.identity, this.options);
     this.engine = engine;
+    this.update({ verification: new VerificationStore(engine) });
     this.receive(engine.getState());
     const unsubscribeState = engine.subscribe((state) => {
       this.receive(state);

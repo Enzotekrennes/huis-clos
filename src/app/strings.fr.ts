@@ -13,6 +13,7 @@ import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
+import type { VerificationStrings } from '../features/verification/SafetyNumberPanel.tsx';
 
 /** No-break space: French punctuation never starts a line on its own. */
 const NBSP = ' ';
@@ -194,7 +195,7 @@ const SERVER_VIEW: ServerViewStrings = {
     retry: 'Réessayer',
   },
   malicious: (target) =>
-    `Mode malveillant${NBSP}: le relais sert les clés de l’intrus à la place de celles de ${target} et lui détourne les enveloppes qui lui sont destinées.`,
+    `Mode malveillant${NBSP}: le relais sert les clés de l’intrus à la place de celles ${of(target)} et lui détourne les enveloppes qui lui sont destinées.`,
   events: {
     participantRegistered: (pseudo, keys) =>
       `inscription ${pseudo} · identité, pré-clé signée, ${keys}${NBSP}clés à usage unique`,
@@ -202,11 +203,11 @@ const SERVER_VIEW: ServerViewStrings = {
     prekeysAdded: (pseudo, count) => `${pseudo} · +${count}${NBSP}clés à usage unique`,
     bundleServed: (target, requester, prekeyId) =>
       prekeyId === null
-        ? `lot de ${target} remis à ${requester} · réserve vide`
-        : `lot de ${target} remis à ${requester} · clé n°${prekeyId} supprimée`,
-    bundleSubstituted: (intruder) => `· remplacé par le lot de ${intruder}`,
-    identityServed: (target, requester) => `clé d’identité de ${target} remise à ${requester}`,
-    identitySubstituted: (intruder) => `· remplacée par celle de ${intruder}`,
+        ? `lot ${of(target)} remis à ${requester} · réserve vide`
+        : `lot ${of(target)} remis à ${requester} · clé n°${prekeyId} supprimée`,
+    bundleSubstituted: (intruder) => `· remplacé par le lot ${of(intruder)}`,
+    identityServed: (target, requester) => `clé d’identité ${of(target)} remise à ${requester}`,
+    identitySubstituted: (intruder) => `· remplacée par celle ${of(intruder)}`,
     impersonationStarted: (intruder, target) =>
       `mode malveillant · ${intruder} se fait passer pour ${target}`,
     envelopeStored: (sender, recipient, bytes) =>
@@ -219,6 +220,70 @@ const SERVER_VIEW: ServerViewStrings = {
     connectionClosed: (pseudo) => `${pseudo} déconnecté`,
     roomActivity: 'activité de la salle enregistrée',
     roomPurged: 'salle purgée · tables effacées',
+  },
+};
+
+/** Texts of the identity verification. */
+const VERIFICATION: VerificationStrings = {
+  title: (peer) => `Numéro de sécurité avec ${peer}`,
+  numberLabel: 'Numéro de sécurité, 12 groupes de 5 chiffres',
+  status: {
+    unverified: 'Non vérifié',
+    verified: 'Vérifié',
+    'key-changed': 'Clé changée',
+    mismatch: 'Discordant',
+  },
+  open: (peer, status) =>
+    `Numéro de sécurité avec ${peer}${NBSP}: ${status}. Ouvrir la comparaison`,
+  menuItem: 'Numéro de sécurité',
+  close: 'Fermer',
+  instruction: (peer) =>
+    `Comparez ce numéro avec celui affiché dans l’onglet ${of(peer)}, à voix haute ou côte à côte. S’ils sont identiques, personne ne s’est glissé entre vous.`,
+  preview: (peer) =>
+    `Aucun message n’a encore été échangé${NBSP}: ce numéro est calculé avec la clé que le relais annonce pour ${peer}. Il peut déjà être comparé.`,
+  needsSession: `Le marquage «${NBSP}vérifié${NBSP}» se fait sur la clé d’une session ouverte${NBSP}: il sera possible après le premier message.`,
+  lookingUp: (peer) => `Demande de la clé d’identité ${of(peer)} au relais…`,
+  lookupFailed: `Le relais n’a pas répondu${NBSP}: le numéro ne peut pas encore être calculé.`,
+  notRegistered: (peer) =>
+    `${peer} n’est pas inscrit dans cette salle${NBSP}: il n’y a pas de numéro à comparer.`,
+  waitingForKeys: 'Chargement de vos clés…',
+  retry: 'Réessayer',
+  verifiedText: (peer) =>
+    `Vous avez comparé ce numéro avec celui ${of(peer)}. Si la clé d’identité ${of(peer)} change, ce statut repasse à «${NBSP}clé changée${NBSP}» et une alerte s’affiche.`,
+  actions: {
+    markVerified: `Identiques${NBSP}: marquer comme vérifié`,
+    markNewVerified: `Identiques${NBSP}: marquer le nouveau numéro comme vérifié`,
+    theyDiffer: 'Ils diffèrent',
+    compareAgain: 'Comparer à nouveau',
+    unverify: 'Retirer la vérification',
+  },
+  mismatch: {
+    title: 'Les deux numéros diffèrent',
+    text: (peer) =>
+      `La clé reçue pour ${peer} n’est pas la sienne${NBSP}: un intermédiaire a pu la substituer. N’envoyez plus rien dans cette conversation.`,
+    why: `Pourquoi${NBSP}?`,
+    whyText:
+      'Chaque onglet calcule le numéro à partir de sa propre clé d’identité et de celle qu’il a reçue pour l’autre. Si le relais a remis à l’un de vous la clé d’un tiers, les deux calculs ne portent plus sur les mêmes clés et les numéros diffèrent. Ce tiers peut lire ce que vous lui envoyez, mais il ne peut pas faire coïncider les numéros sans la clé privée de votre correspondant.',
+  },
+  keyChanged: {
+    title: (peer) => `La clé d’identité ${of(peer)} a changé`,
+    text: (peer) =>
+      `Le numéro que vous aviez vérifié ne correspond plus${NBSP}: ${peer} utilise une autre clé d’identité depuis. La conversation n’est plus vérifiée.`,
+    previous: 'Numéro vérifié auparavant',
+    current: 'Nouveau numéro',
+    steps: (peer) => [
+      `Comparez le nouveau numéro avec celui affiché dans l’onglet ${of(peer)}.`,
+      `S’ils sont identiques, ${peer} a seulement changé de clé (nouvel appareil, données effacées)${NBSP}: marquez le nouveau numéro comme vérifié.`,
+      `S’ils diffèrent, quelqu’un s’est placé entre vous${NBSP}: n’envoyez plus rien.`,
+    ],
+    banner: (peer) =>
+      `Le numéro de sécurité vérifié avec ${peer} ne correspond plus à sa clé. Comparez le nouveau numéro avant d’écrire.`,
+    compare: 'Comparer le nouveau numéro',
+  },
+  notices: {
+    'key-replaced': `La clé a changé pendant la comparaison${NBSP}: rien n’a été enregistré. Comparez le numéro affiché maintenant.`,
+    'no-session': `Aucune session ouverte${NBSP}: il n’y a rien à marquer pour l’instant.`,
+    failed: `L’enregistrement a échoué${NBSP}: rien n’a changé. Réessayez.`,
   },
 };
 
@@ -323,6 +388,32 @@ export const STRINGS_FR = {
       taken: (pseudo: string) =>
         `«${NBSP}${pseudo}${NBSP}» est déjà utilisé dans cette salle, par une autre personne ou dans un autre onglet de ce navigateur. Choisissez un autre pseudo.`,
     },
+    intruder: {
+      section: `Rôle avancé${NBSP}: l’intrus`,
+      title: 'Intrus',
+      description: 'Se place entre deux participants, avec la complicité annoncée du relais',
+      pseudo: 'Intrus',
+      targetLegend: `Quel participant l’intrus imite-t-il${NBSP}?`,
+      otherTarget: 'Autre participant',
+      targetLabel: 'Pseudo de la cible',
+      targetHint: 'Un participant déjà entré dans la salle.',
+      theTarget: 'la cible',
+      consequencesTitle: 'Ce que cela déclenche',
+      consequences: (target: string) => [
+        `Le relais passe en mode malveillant, annoncé à tous les participants.`,
+        `Il remet les clés publiques de l’intrus à quiconque demande celles ${of(target)}.`,
+        `${target} ne reçoit plus rien${NBSP}: les messages qui lui sont destinés arrivent dans cet onglet.`,
+        'La salle reste dans cet état jusqu’à sa purge.',
+      ],
+      refusals: {
+        INVALID_INTRUDER_TARGET: (_pseudo: string, target: string) =>
+          `«${NBSP}${target}${NBSP}» n’est pas inscrit dans cette salle${NBSP}: la cible doit y être entrée avant l’intrus. Choisissez un participant présent.`,
+        INTRUDER_ALREADY_PRESENT: () =>
+          `Cette salle a déjà son intrus${NBSP}: il ne peut y en avoir qu’un. Entrez comme participant.`,
+        ROLE_MISMATCH: (pseudo: string) =>
+          `«${NBSP}${pseudo}${NBSP}» est déjà inscrit dans cette salle avec un autre rôle ou une autre cible, et le relais ne change jamais un rôle. Reprenez la cible d’origine, ou entrez comme participant.`,
+      },
+    },
     enter: (pseudo: string) => `Entrer comme ${pseudo}`,
     enterGeneric: 'Entrer dans la salle',
     keysHelp:
@@ -341,6 +432,9 @@ export const STRINGS_FR = {
   /** Server view panel. */
   serverView: SERVER_VIEW,
 
+  /** Identity verification. */
+  verification: VERIFICATION,
+
   /** Conversation screen. */
   room: {
     /** Followed by the pseudo of the tab: "Vous êtes Alice". */
@@ -358,6 +452,16 @@ export const STRINGS_FR = {
       online: (peer: string) => `${peer}, en ligne`,
       offline: (peer: string) => `${peer}, hors ligne`,
       unknown: (peer: string) => `${peer}, présence inconnue`,
+    },
+    intruder: {
+      bandTitle: 'Vous êtes l’intrus',
+      bandText: (target: string) =>
+        `Le relais malveillant vous remet les clés et les messages destinés à ${target}. Vous les lisez avec vos propres clés, mais vos numéros de sécurité ne coïncideront avec ceux de personne.`,
+      unknownTarget: 'votre cible',
+      presentTitle: (pseudo: string) => `Un intrus est dans la salle${NBSP}: ${pseudo}`,
+      presentText: `C’est la démonstration annoncée, pas une attaque cachée${NBSP}: le relais, en mode malveillant, remet les clés de l’intrus à la place de celles d’un participant et lui détourne ses messages. Comparez vos numéros de sécurité pour le voir.`,
+      compare: 'Comparer les numéros',
+      hide: 'Masquer',
     },
     newMessage: {
       title: (peer: string) => `Nouveau message de ${peer}`,
@@ -442,6 +546,7 @@ export const STRINGS_FR = {
           'il a été chiffré dans une session abandonnée, le correspondant ne peut pas le lire.',
         unknown: 'la raison n’a pas été conservée.',
       },
+      intercepted: (target: string) => `Intercepté, destiné à ${target}`,
       unknownTime: 'heure inconnue',
       rejectedTitle: 'Message rejeté.',
       rejectedBecause: (reason: string) => `Message rejeté${NBSP}: ${reason}`,

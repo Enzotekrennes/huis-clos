@@ -16,6 +16,27 @@
   gap: var(--space-4);
 }
 
+/* Full screen: no frame, the content scrolls, actions stay reachable at the end. */
+.dialog--full {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: var(--space-4) var(--page-gutter);
+  border-radius: 0;
+  overflow-y: auto;
+}
+
+.dialog--full[open] {
+  align-content: start;
+}
+
+.dialog--full .dialog__body {
+  font-size: inherit;
+  color: inherit;
+}
+
 .dialog::backdrop {
   background: var(--color-backdrop);
 }

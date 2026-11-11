@@ -10,6 +10,7 @@ import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
+import type { VerificationStrings } from '../features/verification/SafetyNumberPanel.tsx';
 import type { AppStrings } from './strings.fr.ts';
 
 /** Texts of the language selector. */
@@ -193,6 +194,70 @@ const SERVER_VIEW: ServerViewStrings = {
   },
 };
 
+/** Texts of the identity verification. */
+const VERIFICATION: VerificationStrings = {
+  title: (peer) => `Safety number with ${peer}`,
+  numberLabel: 'Safety number, 12 groups of 5 digits',
+  status: {
+    unverified: 'Not verified',
+    verified: 'Verified',
+    'key-changed': 'Key changed',
+    mismatch: 'Mismatch',
+  },
+  open: (peer, status) => `Safety number with ${peer}: ${status}. Open the comparison`,
+  menuItem: 'Safety number',
+  close: 'Close',
+  instruction: (peer) =>
+    `Compare this number with the one shown in ${peer}'s tab, out loud or side by side. If they are identical, nobody slipped in between you.`,
+  preview: (peer) =>
+    `No message has been exchanged yet: this number is computed with the key the relay announces for ${peer}. It can already be compared.`,
+  needsSession:
+    'Marking as verified applies to the key of an open session: it becomes possible after the first message.',
+  lookingUp: (peer) => `Asking the relay for ${peer}'s identity key…`,
+  lookupFailed: 'The relay did not answer: the number cannot be computed yet.',
+  notRegistered: (peer) => `${peer} is not registered in this room: there is no number to compare.`,
+  waitingForKeys: 'Loading your keys…',
+  retry: 'Try again',
+  verifiedText: (peer) =>
+    `You compared this number with ${peer}'s. If ${peer}'s identity key changes, this status turns to "key changed" and an alert shows.`,
+  actions: {
+    markVerified: 'Identical: mark as verified',
+    markNewVerified: 'Identical: mark the new number as verified',
+    theyDiffer: 'They differ',
+    compareAgain: 'Compare again',
+    unverify: 'Remove verification',
+  },
+  mismatch: {
+    title: 'The two numbers differ',
+    text: (peer) =>
+      `The key received for ${peer} is not theirs: someone in between may have swapped it. Send nothing more in this conversation.`,
+    why: 'Why?',
+    whyText:
+      "Each tab computes the number from its own identity key and the one it received for the other. If the relay handed one of you a third party's key, the two computations no longer use the same keys and the numbers differ. That third party can read what you send it, but cannot make the numbers match without your correspondent's private key.",
+  },
+  keyChanged: {
+    title: (peer) => `${peer}'s identity key changed`,
+    text: (peer) =>
+      `The number you verified no longer matches: ${peer} has used another identity key since. The conversation is no longer verified.`,
+    previous: 'Previously verified number',
+    current: 'New number',
+    steps: (peer) => [
+      `Compare the new number with the one shown in ${peer}'s tab.`,
+      `If they are identical, ${peer} only changed keys (new device, erased data): mark the new number as verified.`,
+      'If they differ, someone stands between you: send nothing more.',
+    ],
+    banner: (peer) =>
+      `The safety number verified with ${peer} no longer matches their key. Compare the new number before writing.`,
+    compare: 'Compare the new number',
+  },
+  notices: {
+    'key-replaced':
+      'The key changed during the comparison: nothing was recorded. Compare the number shown now.',
+    'no-session': 'No open session: there is nothing to mark yet.',
+    failed: 'Recording failed: nothing changed. Try again.',
+  },
+};
+
 /** The English dictionary. */
 export const STRINGS_EN: AppStrings = {
   app: {
@@ -275,6 +340,32 @@ export const STRINGS_EN: AppStrings = {
       taken: (pseudo: string) =>
         `“${pseudo}” is already in use in this room, by someone else or in another tab of this browser. Choose another name.`,
     },
+    intruder: {
+      section: 'Advanced role: the intruder',
+      title: 'Intruder',
+      description: 'Stands between two participants, with the announced help of the relay',
+      pseudo: 'Intruder',
+      targetLegend: 'Which participant does the intruder impersonate?',
+      otherTarget: 'Another participant',
+      targetLabel: 'Pseudo of the target',
+      targetHint: 'A participant already in the room.',
+      theTarget: 'the target',
+      consequencesTitle: 'What it sets off',
+      consequences: (target: string) => [
+        'The relay switches to its malicious mode, announced to every participant.',
+        `It hands the intruder's public keys to anyone asking for those of ${target}.`,
+        `${target} receives nothing more: the messages meant for them arrive in this tab.`,
+        'The room stays in this state until it is purged.',
+      ],
+      refusals: {
+        INVALID_INTRUDER_TARGET: (_pseudo: string, target: string) =>
+          `"${target}" is not registered in this room: the target must have entered before the intruder. Pick a participant who is there.`,
+        INTRUDER_ALREADY_PRESENT: () =>
+          'This room already has its intruder: there can be only one. Enter as a participant.',
+        ROLE_MISMATCH: (pseudo: string) =>
+          `"${pseudo}" is already registered in this room with another role or another target, and the relay never changes a role. Take the original target back, or enter as a participant.`,
+      },
+    },
     enter: (pseudo: string) => `Enter as ${pseudo}`,
     enterGeneric: 'Enter the room',
     keysHelp: 'Your keys are generated in this tab. Only the public keys go to the relay.',
@@ -288,6 +379,8 @@ export const STRINGS_EN: AppStrings = {
   pedagogy: PEDAGOGY,
 
   serverView: SERVER_VIEW,
+
+  verification: VERIFICATION,
 
   room: {
     youAre: 'You are',
@@ -303,6 +396,17 @@ export const STRINGS_EN: AppStrings = {
       online: (peer: string) => `${peer}, online`,
       offline: (peer: string) => `${peer}, offline`,
       unknown: (peer: string) => `${peer}, presence unknown`,
+    },
+    intruder: {
+      bandTitle: 'You are the intruder',
+      bandText: (target: string) =>
+        `The malicious relay hands you the keys and messages meant for ${target}. You read them with your own keys, but your safety numbers will match nobody's.`,
+      unknownTarget: 'your target',
+      presentTitle: (pseudo: string) => `An intruder is in the room: ${pseudo}`,
+      presentText:
+        "This is the announced demonstration, not a hidden attack: the relay, in its malicious mode, hands out the intruder's keys instead of a participant's and diverts their messages. Compare your safety numbers to see it.",
+      compare: 'Compare the numbers',
+      hide: 'Hide',
     },
     newMessage: {
       title: (peer: string) => `New message from ${peer}`,
@@ -384,6 +488,7 @@ export const STRINGS_EN: AppStrings = {
           'it was encrypted in a dropped session; the correspondent cannot read it.',
         unknown: 'the reason was not kept.',
       },
+      intercepted: (target: string) => `Intercepted, meant for ${target}`,
       unknownTime: 'unknown time',
       rejectedTitle: 'Message rejected.',
       rejectedBecause: (reason: string) => `Message rejected: ${reason}`,
