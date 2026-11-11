@@ -1,6 +1,6 @@
 # Faits Chat Control
 
-Statut : brouillon — à relire par Enzo (décision D14), puis à revérifier avant publication
+Statut : faits vérifiés le 2026-11-11 ; angle de la page décidé par Enzo le 2026-11-11 (décision D17) ; à revérifier avant la rédaction, et texte de la page à relire par Enzo avant mise en ligne (décision D14)
 
 Fiche de travail pour la page Chat Control de la démo (T21). Faits vérifiés le 2026-11-11 :
 quatre recherches indépendantes (textes officiels, presse, technique, sites de plaidoyer),
@@ -22,7 +22,7 @@ règlement (UE) 2026/1881 a été relu directement sur EUR-Lex.
   permanent n'imposent plus de détection (Conseil) ou écartent le chiffrement de bout en bout
   (Parlement) [2][10][9]. La portée de ces exclusions face à une analyse faite sur l'appareil
   n'est tranchée par aucune source officielle. La proposition de 2022, elle, n'excluait pas
-  les services chiffrés [7]. L'angle de la page est à décider par Enzo.
+  les services chiffrés [7]. Décision D17 : la page suit ces faits.
 
 ## En bref
 
