@@ -1602,6 +1602,44 @@ describe('purge', () => {
     expect(await listTables(roomId)).toEqual([]);
   });
 
+  it("treats a frame of a socket it closed for the purge as nobody's, should the runtime still deliver one", async () => {
+    const roomId = createRoomId();
+    const stub = env.ROOM_RELAY.getByName(roomId);
+    const startedAt = Date.now();
+    const alice = await register(roomId, 'alice');
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('serverview.snapshot');
+    const reopenedAt = startedAt + ROOM_INACTIVITY_TTL_MS + 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(reopenedAt);
+
+    const late = await runInDurableObject(stub, async (relay: RoomRelay, state) => {
+      const [socket] = state.getWebSockets();
+      if (socket === undefined) {
+        throw new Error('The room has no socket');
+      }
+      // A newcomer arrives: the expired room is purged, then opened again.
+      const response = await relay.fetch(
+        new Request(`${ORIGIN}/ws/${roomId}`, { headers: { Upgrade: 'websocket' } }),
+      );
+      response.webSocket?.accept();
+      // Later, long enough for a participant's frame to be written as
+      // activity, a frame of the purged socket is handed to the relay.
+      clock.mockReturnValue(reopenedAt + 10 * 60_000);
+      await relay.webSocketMessage(socket, JSON.stringify({ type: 'serverview.subscribe' }));
+      const attachment: unknown = socket.deserializeAttachment();
+      response.webSocket?.close(1000, 'Test done');
+      return attachment;
+    });
+
+    expect(await alice.connection.closed).toBe(CLOSE_CODE_ROOM_EXPIRED);
+    // Neither a participant nor a subscriber of the room that was opened again.
+    expect(late).toMatchObject({ pseudo: null, serverViewSeq: null });
+    expect(await queryRoom(roomId, 'SELECT last_activity_at FROM room_meta')).toEqual([
+      { last_activity_at: reopenedAt },
+    ]);
+    expect(await countRows(roomId, 'participants')).toBe(0);
+  });
+
   it('schedules the alarm again when the purge fails, then purges once it works', async () => {
     const roomId = createRoomId();
     const stub = env.ROOM_RELAY.getByName(roomId);
@@ -1839,23 +1877,56 @@ describe('unauthenticated connections', () => {
     ]);
   });
 
-  it('purges a room on time whatever its unauthenticated connections sent', async () => {
+  it('closes a connection whose delay has passed when it sends a frame, even one that would authenticate it', async () => {
+    const roomId = createRoomId();
+    const startedAt = Date.now();
+    const alice = await register(roomId, 'alice');
+    alice.connection.close();
+    const [before] = await queryRoom(roomId, 'SELECT last_activity_at FROM room_meta');
+    const { connection, nonce } = await connect(roomId);
+    // The relay's clock passes the delay, and far enough for an
+    // authentication to be written as activity; its timer has not fired.
+    vi.spyOn(Date, 'now').mockReturnValue(startedAt + 10 * 60_000);
+
+    connection.send({
+      type: 'auth',
+      pseudo: 'alice',
+      challengeSignature: signChallenge(alice.identity, roomId, 'alice', nonce),
+    });
+    const outcome = await Promise.race([
+      connection.next().then(
+        (frame) => frame.type,
+        () => 'no frame',
+      ),
+      connection.closed,
+    ]);
+
+    // Closed without an answer: the valid signature came too late.
+    expect(outcome).toBe(CLOSE_CODE_AUTHENTICATION_TIMEOUT);
+    expect(await queryRoom(roomId, 'SELECT last_activity_at FROM room_meta')).toEqual([before]);
+  });
+
+  it('purges a room on time whatever unauthenticated connections came and sent', async () => {
     const roomId = createRoomId();
     const stub = env.ROOM_RELAY.getByName(roomId);
     const startedAt = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
-    const { connection: stranger } = await connect(roomId);
+    const { connection: first } = await connect(roomId);
+    first.send({ type: 'hello', pseudo: 'alice' });
+    await first.expect('hello.ack');
 
-    // An hour before the deadline, the connection is still talking.
+    // An hour before the deadline, another one arrives and talks.
     clock.mockReturnValue(startedAt + ROOM_INACTIVITY_TTL_MS - 60 * 60_000);
-    stranger.send({ type: 'hello', pseudo: 'alice' });
-    await stranger.expect('hello.ack');
+    const { connection: second } = await connect(roomId);
+    second.send({ type: 'hello', pseudo: 'alice' });
+    await second.expect('hello.ack');
     clock.mockReturnValue(startedAt + ROOM_INACTIVITY_TTL_MS);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
-    expect(await stranger.expectError()).toBe('ROOM_EXPIRED');
-    expect(await stranger.closed).toBe(CLOSE_CODE_ROOM_EXPIRED);
+    expect(await closeCodeOf(first)).toBe(CLOSE_CODE_AUTHENTICATION_TIMEOUT);
+    expect(await second.expectError()).toBe('ROOM_EXPIRED');
+    expect(await second.closed).toBe(CLOSE_CODE_ROOM_EXPIRED);
     expect(await listTables(roomId)).toEqual([]);
   });
 });

@@ -384,7 +384,13 @@ export const envelopeAcceptedFrameSchema = z.object({
   type: z.literal('envelope.accepted'),
   id: envelopeIdSchema,
   clientId: clientEnvelopeIdSchema,
-  /** `true` when this `clientId` was already stored: nothing was added. */
+  /**
+   * `true` when an envelope of this sender under this `clientId` is still
+   * waiting on the relay: nothing was added, and `id` is that envelope's.
+   * Only while it waits: once acknowledged the envelope is deleted and the
+   * relay keeps no trace of it, so the same `clientId` sent again is stored
+   * as a new envelope (`false`), which the recipient discards.
+   */
   duplicate: z.boolean(),
 });
 
