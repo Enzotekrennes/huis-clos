@@ -19,15 +19,16 @@ import {
   enterRoom,
   expect,
   framesOf,
+  holdsPlaintext,
   joinRoom,
-  messageTexts,
   messages,
+  messageTexts,
+  type NewContext,
   parsePayload,
   recordWire,
   rejectedMessages,
   sendMessage,
   test,
-  type NewContext,
   type WireLog,
 } from './support/room.ts';
 import type { Page } from '@playwright/test';
@@ -420,8 +421,10 @@ test.describe('F2.5 a delivered and acknowledged message is gone from the relay'
           false,
         );
       }
-      expect(JSON.stringify(waiting).includes('ZXQ')).toBe(false);
-      expect(spy.rawTraffic().includes('ZXQ')).toBe(false);
+      // Searched as 12-byte pieces of the text, plain or encoded: a few characters could match
+      // the random keys and ciphertexts of the snapshot and the traffic by chance.
+      expect(holdsPlaintext(waiting, SECRET)).toBe(false);
+      expect(holdsPlaintext(JSON.parse(spy.rawTraffic()), SECRET)).toBe(false);
       const stored = spy.journal().filter((frame) => frame.event.kind === 'envelope.stored');
       expect(stored).toHaveLength(2);
 
@@ -446,7 +449,7 @@ test.describe('F2.5 a delivered and acknowledged message is gone from the relay'
         event.kind === 'envelope.acknowledged' ? [event.id] : [],
       );
       expect(acknowledgedIds.sort()).toEqual([...storedIds].sort());
-      expect(spy.rawTraffic().includes('ZXQ')).toBe(false);
+      expect(holdsPlaintext(JSON.parse(spy.rawTraffic()), SECRET)).toBe(false);
     } finally {
       spy.close();
     }
@@ -474,7 +477,7 @@ test.describe('F2.5 a delivered and acknowledged message is gone from the relay'
       expect(kinds.indexOf('envelope.delivered')).toBeLessThan(
         kinds.indexOf('envelope.acknowledged'),
       );
-      expect(spy.rawTraffic().includes('ZXQ')).toBe(false);
+      expect(holdsPlaintext(JSON.parse(spy.rawTraffic()), SECRET)).toBe(false);
     } finally {
       spy.close();
     }

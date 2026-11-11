@@ -86,6 +86,12 @@ export interface PedagogyStrings {
     readonly explainInitiator: (peer: string, exchanges: string) => string;
     readonly explainRecipient: (peer: string, exchanges: string) => string;
     readonly signature: (recipient: string) => string;
+    /**
+     * Said once per session, while the secrets are still in the tab: the
+     * protocol forgets used keys, but the demo keeps a copy of its traces in
+     * the tab's memory (until a reload) to display them.
+     */
+    readonly memoryCopy: string;
     /** What each exchange combines; `a` opened the session, `b` answered it. */
     readonly exchanges: {
       readonly dh1: (a: string, b: string) => string;

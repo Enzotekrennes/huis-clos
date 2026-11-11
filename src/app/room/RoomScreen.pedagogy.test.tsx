@@ -119,6 +119,11 @@ describe('teaching mode', () => {
     }
     expect(screen.getByText('identité Alice × pré-clé signée Bob')).toBeInTheDocument();
     expect(screen.getAllByText(/Secret partagé SK/).length).toBeGreaterThan(0);
+    // Said once, in the session opening: the secrets shown are a copy kept by the demo, not
+    // something the session state still holds.
+    expect(
+      screen.getAllByText(/la démo garde dans la mémoire de cet onglet une copie des secrets/),
+    ).toHaveLength(1);
   });
 
   it('opens the latest trace with key, header and ciphertext, each with its location', async () => {
@@ -207,6 +212,8 @@ describe('teaching mode', () => {
       screen.getAllByText(/les secrets de ce message \(clés\) ont été effacés/).length,
     ).toBeGreaterThan(0);
     expect(screen.getAllByText('Secret effacé au rechargement').length).toBeGreaterThan(0);
+    // After a reload no copy is left in the tab, so the page no longer speaks of one.
+    expect(screen.queryByText(/une copie des secrets/)).not.toBeInTheDocument();
   });
 
   it('is translated into English', async () => {
@@ -218,6 +225,7 @@ describe('teaching mode', () => {
     expect(screen.getAllByText('Sending chain key no. 0').length).toBeGreaterThan(0);
     expect(screen.getByText('New Diffie-Hellman keys: turn of Bob')).toBeInTheDocument();
     expect(screen.getAllByText('Sent to the relay').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/the demo keeps a copy of the secrets/)).toHaveLength(1);
   });
 });
 

@@ -4,7 +4,8 @@
  * of the current address.
  *
  * Exposes `App`. Addresses (see `routing/routes.ts`): `/` home,
- * `/r/<roomId>` room, `/pourquoi-chat-control` Chat Control page; a malformed
+ * `/r/<roomId>` room, `/pourquoi-chat-control` Chat Control page,
+ * `/donnees-et-confidentialite` "Data and privacy" page; a malformed
  * room link and any other path get an explicit error page with a way home.
  * The browser tab title follows the screen and the language.
  */
@@ -19,6 +20,7 @@ import { LanguageProvider } from '../features/i18n/index.ts';
 import { StatusPage } from './chrome/StatusPage.tsx';
 import { HomeScreen } from './home/HomeScreen.tsx';
 import { ChatControlPage } from './pages/ChatControlPage.tsx';
+import { PrivacyPage } from './pages/PrivacyPage.tsx';
 import { RoomScreen } from './room/RoomScreen.tsx';
 import { Link } from './routing/Link.tsx';
 import { useAppLocation } from './routing/router.ts';
@@ -68,6 +70,8 @@ function CurrentScreen() {
       );
     case 'chat-control':
       return <ChatControlPage />;
+    case 'privacy':
+      return <PrivacyPage />;
     case 'invalid-room':
       return <ErrorPage kind="invalidRoom" />;
     case 'not-found':
@@ -93,6 +97,8 @@ function documentTitle(
       return titles.room;
     case 'chat-control':
       return titles.chatControl;
+    case 'privacy':
+      return titles.privacy;
     case 'invalid-room':
       return titles.invalidRoom;
     case 'not-found':

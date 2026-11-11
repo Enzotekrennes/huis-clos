@@ -1,0 +1,99 @@
+/*
+ * "Data and privacy" page: one centred reading column with the type of the
+ * Chat Control article (68 characters, 18 px / 1.65), level-2 headings for
+ * the sections, a plain list, back links at the top and at the bottom.
+ * Tokens only.
+ */
+
+.privacy-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  background: var(--color-bg);
+}
+
+.privacy-main {
+  padding: var(--space-6) var(--page-gutter) var(--space-8);
+}
+
+.privacy {
+  max-width: var(--measure);
+  margin: 0 auto;
+  font-size: var(--font-size-article);
+  line-height: var(--line-height-article);
+  color: var(--color-text);
+  overflow-wrap: break-word;
+}
+
+.privacy p {
+  margin: 0 0 var(--space-4);
+}
+
+.privacy__title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--font-size-display);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-display);
+}
+
+@media (max-width: 639px) {
+  .privacy__title {
+    font-size: var(--font-size-30);
+  }
+}
+
+.privacy__lede {
+  font-size: var(--font-size-20);
+  line-height: var(--line-height-body);
+}
+
+.privacy__back,
+.privacy__footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.privacy__footer {
+  margin-top: var(--space-6);
+}
+
+.privacy__section {
+  margin-top: var(--space-6);
+}
+
+.privacy__h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-tight);
+}
+
+.privacy__list {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+}
+
+.privacy__list li + li {
+  margin-top: var(--space-1);
+}
+
+.privacy__contact-label {
+  font-weight: var(--font-weight-bold);
+}
+
+/* Back link in the top bar, from 640 px; below, the buttons of the page do it. */
+.privacy-topbar-link {
+  display: none;
+  align-items: center;
+  min-height: var(--tap-target);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-accent);
+  text-underline-offset: var(--text-underline-offset);
+}
+
+@media (min-width: 640px) {
+  .privacy-topbar-link {
+    display: inline-flex;
+  }
+}

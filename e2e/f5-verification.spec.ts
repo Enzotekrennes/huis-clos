@@ -23,15 +23,16 @@ import {
   expect,
   framesOf,
   joinRoom,
-  messageTexts,
   messages,
+  messageTexts,
+  type NewContext,
+  readableWords,
   readStoredIdentity,
   recordWire,
+  selectPeer,
   sendMessage,
   test,
-  type NewContext,
   type WireLog,
-  selectPeer,
 } from './support/room.ts';
 import { readServerView, serverPanel } from './support/server-view.ts';
 import { wireCarriesBytes } from './support/teaching.ts';
@@ -679,7 +680,8 @@ test.describe('F5 during the attack the relay holds no private key, and the mali
     const latest = snapshots.at(-1);
     expect(latest).toBeDefined();
     const raw = JSON.stringify(latest);
-    expect(raw).not.toMatch(/private|secret|seed|"sk"/i);
+    // Field names and words only: a short word could turn up by chance in the random keys.
+    expect(readableWords(latest)).not.toMatch(/private|secret|seed|^sk$/im);
     const room = latest?.room as { impersonationTarget?: string | null } | undefined;
     expect(room?.impersonationTarget).toBe('Bob');
     const participants = latest?.participants as {
@@ -871,8 +873,8 @@ test.describe('F5 refusals: absent target, second intruder, intruder aimed at it
   test('a second intruder in the same language is refused for its pseudo being taken: the message must say why', async ({
     newContext,
   }) => {
-    // Regression of B2: the pseudo of the intruder is fixed, so "choose another pseudo" could not be
-    // followed; the message says that the room already has its intruder.
+    // The pseudo of the intruder is fixed, so "choose another pseudo" cannot be followed: the
+    // refusal says that the room already has its intruder, and never asks for another pseudo.
     const alice = await (await newContext()).newPage();
     const first = await (await newContext()).newPage();
     const second = await (await newContext()).newPage();
@@ -893,7 +895,7 @@ test.describe('F5 refusals: absent target, second intruder, intruder aimed at it
   test('an intruder aimed at its own pseudo is refused with a message about the target, not about characters', async ({
     newContext,
   }) => {
-    // Regression of B1: the message shown for this refusal was the one of an invalid character.
+    // The refusal speaks of the target, never of an invalid character in the pseudo.
     const alice = await (await newContext()).newPage();
     const mallory = await (await newContext()).newPage();
     const roomId = await createRoom(alice);
@@ -913,8 +915,8 @@ test.describe('F5 edge cases: odd pseudos, English, narrow screens, keyboard, re
   test('a message from the intruder can be opened from the banner that announces it, and says what it is', async ({
     newContext,
   }) => {
-    // Regression of B3: the banner "New message from Intrus" offered "Show the conversation", which
-    // showed nothing. The intruder writes under its own name, Intrus, never as Bob: the relay
+    // The banner "New message from Intrus" offers "Show the conversation", and that button must
+    // show the intruder's conversation, not an empty screen. The intruder writes under its own name, Intrus, never as Bob: the relay
     // does not rewrite senders (D10). Its reply in the session Alice opened believing it was
     // Bob's cannot be read by Alice (no session with Intrus), and her tab says so; a message it
     // writes in a session of its own, to Bob, is read in clear.

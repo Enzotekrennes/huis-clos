@@ -1166,11 +1166,9 @@ test.describe('F7.4 an ordinary outage: relay unreachable, try again, never the 
 });
 
 test.describe('F7 the outage banners in the tab of the intruder', () => {
-  // Regression of B-F7-1: the room screen was a grid of four rows and the intruder band added a
-  // fifth item, so in the intruder's tab the banners fell into the row that takes the free space
-  // and the thread into an implicit row after it. With a long thread the banners row shrank to
-  // nothing and the thread covered the quota, outage and "new message" banners; with a short
-  // thread the banners row was stretched and left a gap.
+  // The tab of the intruder has one more band than the others, above the banners. Whatever the
+  // length of the thread, its banners (quota, outage, "new message") keep their own row above the
+  // thread: a long thread must not cover them, a short one must not stretch their row into a gap.
   for (const thread of ['short', 'long'] as const) {
     test(`with a ${thread} thread, the quota banner of an intruder tab is visible above the thread and its button can be clicked, at 1440, 768 and 375 px`, async ({
       browser,

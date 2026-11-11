@@ -29,6 +29,7 @@ import {
   type NewContext,
   type WireLog,
 } from './support/room.ts';
+import { withoutOpaqueTokens } from './support/language.ts';
 import { readServerView, serverPanel, type PanelRead } from './support/server-view.ts';
 
 /** Pseudo registered by the independent client. */
@@ -96,9 +97,7 @@ test.describe('F4.1 the panel shows Alice’s public keys when she registers, an
     const stored = await readStoredIdentity(alice, roomId, 'Alice');
     expect(stored).not.toBeNull();
     expect(panel.title).toContain('Vue serveur');
-    expect(panel.subtitle).toBe(
-      'Exactement ce que le relais stocke et relaie. Aucun texte en clair.',
-    );
+    expect(panel.subtitle).toBe('Lu dans les tables du relais, en abrégé. Aucun message en clair.');
     expect(panel.participants).toHaveLength(1);
     const row = panel.participants[0];
     expect(row?.pseudo).toBe('Alice');
@@ -278,7 +277,15 @@ test.describe('F4.2 and F4.3 an envelope waits for an absent Bob, then disappear
       expect(showsFragmentOf(shown.join('\n'), SECRET)).toBe(false);
       expect(carriesPlaintext(asLog(shown), SECRET)).toBe(false);
       expect(showsFragmentOf(spy.rawTraffic(), SECRET)).toBe(false);
-      expect(JSON.stringify(snapshot)).not.toContain('ZXQ');
+      // The snapshot holds random keys and ciphertext in base64: a search for a few characters of
+      // the text could match them by chance. The search covers every string of the snapshot, as
+      // text and decoded from hexadecimal or base64, for 12 consecutive bytes of the secret.
+      expect(
+        carriesPlaintext(
+          { frames: [{ direction: 'received', text: JSON.stringify(snapshot), json: snapshot }] },
+          SECRET,
+        ),
+      ).toBe(false);
       // The journal says the relay stored an envelope, by its size only.
       expect(waiting.journal.map((line) => line.text)).toContain(
         `enveloppe Alice › Bob ${String(held?.payloadBytes)} o`,
@@ -633,8 +640,8 @@ test.describe('F4 the three layouts: column from 1024 px, dock from 640 to 1023 
     newContext,
     baseURL,
   }) => {
-    // Regression of B4: the tabs answered Enter and Space but not the arrow keys, and the hidden
-    // tab pointed to a panel that did not exist.
+    // Locks the tab pattern: the arrow keys move between the tabs, not only Enter and Space,
+    // and the tab that is not chosen still points to a panel that exists.
     const { alice, spy } = await roomWithFullPanel(newContext, baseURL, {
       width: 375,
       height: 800,
@@ -719,7 +726,7 @@ test.describe('F4 edge cases: English, odd pseudos, reload', () => {
     const panel = await readServerView(alice);
     await capture(alice, 'f4', 'f4-edge-english');
     expect(panel.title).toContain('Server view');
-    expect(panel.subtitle).toBe('Exactly what the relay stores and forwards. No plaintext.');
+    expect(panel.subtitle).toBe('Read from the relay’s tables, abridged. No message in plaintext.');
     expect(panel.envelopesHeading).toBe('Pending envelopes (1)');
     expect(panel.participants[0]?.stockLabel).toBe('10 one-time prekeys in stock');
     expect(panel.participants[0]?.signedPrekeyLabel).toBe('signed prekey no. 1');
@@ -738,7 +745,7 @@ test.describe('F4 edge cases: English, odd pseudos, reload', () => {
     );
     await expect(serverPanel(alice).getByRole('button', { name: 'Try again' })).toBeVisible();
     // No French word is left in the panel.
-    expect(failed.text).not.toMatch(
+    expect(withoutOpaqueTokens(failed.text)).not.toMatch(
       /\b(clés?|enveloppes?|relais|Vue serveur|Réessayer|trames?)\b/i,
     );
   });

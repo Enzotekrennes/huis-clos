@@ -1,7 +1,8 @@
 /**
  * Top of the conversation screen: the one-line "not audited" strip, then the
  * header with "You are Alice", the correspondent's presence, the language
- * selector and the "More" menu (Chat Control link, leave the room).
+ * selector and the "More" menu (Chat Control link, "Data and privacy" link,
+ * leave the room).
  *
  * Exposes `RoomHeader` and its props. Follows the breakpoints of
  * docs/design.md: the Chat Control link sits in the strip from 1024 px and in
@@ -25,7 +26,7 @@ import { DisclaimerStrip } from '../chrome/DisclaimerStrip.tsx';
 import { LanguageSwitch } from '../chrome/LanguageSwitch.tsx';
 import { Topbar } from '../chrome/Topbar.tsx';
 import { QUERY_FROM_SMALL, useMediaQuery } from '../chrome/useMediaQuery.ts';
-import { CHAT_CONTROL_PATH } from '../routing/routes.ts';
+import { CHAT_CONTROL_PATH, PRIVACY_PATH } from '../routing/routes.ts';
 import { Link } from '../routing/Link.tsx';
 import { useStrings } from '../strings.ts';
 import type { SelectedPeer } from './room-view.ts';
@@ -153,6 +154,10 @@ export function RoomHeader({
               <Link className="hide-on-desktop" to={CHAT_CONTROL_PATH}>
                 <Icon name="link" />
                 {strings.chatControl.link}
+              </Link>
+              <Link to={PRIVACY_PATH}>
+                <Icon name="link" />
+                {strings.privacy.link}
               </Link>
               {menuItems}
               <button type="button" className="menu-item--danger" onClick={onLeave}>

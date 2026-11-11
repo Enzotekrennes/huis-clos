@@ -92,6 +92,7 @@ test.describe('security headers of the responses', () => {
     '/',
     `/r/${UNUSED_ROOM}`,
     '/pourquoi-chat-control',
+    '/donnees-et-confidentialite',
     '/une/adresse/inconnue',
   ]) {
     test(`the page served at ${path} carries them`, async ({ request }) => {

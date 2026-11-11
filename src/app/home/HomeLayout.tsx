@@ -2,7 +2,7 @@
  * Layout shared by the home page and the room entry screen: top bar with the
  * language selector, a centred column with the promise and the long "not
  * audited" warning, the screen's own steps, then "what the demo shows" and
- * the footer.
+ * the footer (links to the Chat Control and "Data and privacy" pages).
  *
  * Exposes `HomeLayout` and its props. The only layout without the one-line
  * warning strip: the warning is given here in its long form, as a card under
@@ -13,7 +13,7 @@ import type { ReactNode } from 'react';
 import { Card, Icon } from '../../components/ui/index.ts';
 import { LanguageSwitch } from '../chrome/LanguageSwitch.tsx';
 import { Topbar } from '../chrome/Topbar.tsx';
-import { CHAT_CONTROL_PATH } from '../routing/routes.ts';
+import { CHAT_CONTROL_PATH, PRIVACY_PATH } from '../routing/routes.ts';
 import { Link } from '../routing/Link.tsx';
 import { useStrings } from '../strings.ts';
 import './home.css';
@@ -68,6 +68,7 @@ export function HomeLayout({ children }: HomeLayoutProps) {
       </section>
       <footer className="home__footer">
         <Link to={CHAT_CONTROL_PATH}>{strings.chatControl.link}</Link>
+        <Link to={PRIVACY_PATH}>{strings.privacy.link}</Link>
         <span>{footer.license}</span>
         <span>{footer.privacy}</span>
       </footer>

@@ -1,7 +1,14 @@
 /**
- * The "Server view" panel: exactly what the relay stores and relays, read
- * from its own tables and events through a `ServerViewStore` (D9). Nothing
- * here is computed, reconstructed or simulated on the tab's side.
+ * The "Server view" panel: what the relay stores and relays, read from its
+ * own tables and events through a `ServerViewStore` (D9), in abridged form.
+ * Nothing here is computed, reconstructed or simulated on the tab's side.
+ * Not shown: the relay's internal identifiers (row order, the identifier
+ * each sender gives its envelopes, the end of an envelope's own identifier),
+ * the public values of the one-time prekeys (only their count), the
+ * signature of the signed prekey, registration times, and the part of a
+ * ciphertext beyond its preview. The network
+ * address of a visitor is not in the relay's tables at all; the hosting
+ * platform sees it.
  *
  * Exposes `ServerViewPanel`, its props and `ServerViewStrings`. Shows the
  * participants with their public keys and stock of one-time prekeys, the

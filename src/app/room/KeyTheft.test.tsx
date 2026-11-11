@@ -249,6 +249,12 @@ describe('menu item', () => {
     fireEvent.click(item);
     expect(document.body.textContent).toContain('clés de chaîne, clé privée de cliquet');
     expect(document.body.textContent).toContain('Rien n’est envoyé ni enregistré');
+    // The copy is the session state only: the dialog says what a real theft of the device
+    // would add, and does not claim the simulation is that theft.
+    expect(document.body.textContent).toContain(
+      'Le vol réel de l’appareil livrerait en plus vos clés d’identité et l’historique en clair',
+    );
+    expect(document.body.textContent).not.toContain('qui volerait votre appareil');
   });
 });
 

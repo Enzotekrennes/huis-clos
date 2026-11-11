@@ -2,8 +2,9 @@
  * The addresses of the app and how a path maps to a screen.
  *
  * Exposes the `Route` union, `parseRoute`, the path builders and
- * `createRoomId`. Three screens have an address: the home page (`/`), a room
- * (`/r/<roomId>`) and the Chat Control page (`/pourquoi-chat-control`). A
+ * `createRoomId`. Four screens have an address: the home page (`/`), a room
+ * (`/r/<roomId>`), the Chat Control page (`/pourquoi-chat-control`) and the
+ * "Data and privacy" page (`/donnees-et-confidentialite`). A
  * room path with a malformed identifier is its own route, so the visitor gets
  * a clear error instead of a room that can never connect. No navigation here:
  * see `router.ts`.
@@ -13,6 +14,9 @@ import { ROOM_ID_BYTES, ROOM_ID_PATTERN } from '../../shared/limits.ts';
 
 /** Address of the Chat Control page; the one link given in the video. */
 export const CHAT_CONTROL_PATH = '/pourquoi-chat-control';
+
+/** Address of the "Data and privacy" page. */
+export const PRIVACY_PATH = '/donnees-et-confidentialite';
 
 /** Address of the home page. */
 export const HOME_PATH = '/';
@@ -26,6 +30,7 @@ export type Route =
   | { readonly name: 'room'; readonly roomId: string }
   | { readonly name: 'invalid-room' }
   | { readonly name: 'chat-control' }
+  | { readonly name: 'privacy' }
   | { readonly name: 'not-found' };
 
 /**
@@ -52,6 +57,9 @@ export function parseRoute(pathname: string): Route {
   }
   if (path === CHAT_CONTROL_PATH) {
     return { name: 'chat-control' };
+  }
+  if (path === PRIVACY_PATH) {
+    return { name: 'privacy' };
   }
   if (path.startsWith(ROOM_PATH_PREFIX)) {
     const roomId = path.slice(ROOM_PATH_PREFIX.length);

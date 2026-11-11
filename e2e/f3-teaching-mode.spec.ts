@@ -18,23 +18,26 @@ import { capture } from './support/evidence.ts';
 import { controlRelayLink, interceptDeliveries, type DeliverFrame } from './support/network.ts';
 import { RawPeer } from './support/raw-peer.ts';
 import {
+  closeAndWaitOffline,
   composer,
   createRoom,
   enterRoom,
   expect,
   framesOf,
+  holdsPlaintext,
   joinRoom,
-  messageTexts,
   messages,
+  messageTexts,
+  type NewContext,
   parsePayload,
   readStoredIdentity,
   recordWire,
   rejectedMessages,
   sendMessage,
   test,
-  type NewContext,
   type WireLog,
 } from './support/room.ts';
+import { withoutOpaqueTokens } from './support/language.ts';
 import {
   dumpKeystore,
   hexOfBase64Url,
@@ -400,8 +403,7 @@ test.describe('F3.2 the X3DH exchanges and the secret are detailed step by step'
     const roomId = await createRoom(alice);
     await enterRoom(alice, 'Alice');
     await joinRoom(bob, roomId, 'Bob');
-    await bob.close();
-    await expect(alice.getByText('Bob hors ligne')).toBeVisible();
+    await closeAndWaitOffline(bob, alice, 'Bob');
     await setTeaching(alice, true);
     await sendMessage(alice, 'Bob', 'Pendant ton absence ZXQ-2201');
     await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(1);
@@ -432,8 +434,7 @@ test.describe('F3.2 the X3DH exchanges and the secret are detailed step by step'
     await enterRoom(alice, 'Alice');
     await joinRoom(bob, roomId, 'Bob');
     // Bob has 10 one-time prekeys on the relay: a raw client drains them all while he is away.
-    await bob.close();
-    await expect(alice.getByText('Bob hors ligne')).toBeVisible();
+    await closeAndWaitOffline(bob, alice, 'Bob');
     const drained = await drainOneTimePrekeys(baseURL ?? '', roomId, 'Bob');
     expect(drained.served).toBeGreaterThanOrEqual(10);
     expect(drained.lastHadOneTimeKey).toBe(false);
@@ -631,8 +632,7 @@ async function bobReceivesThroughInterference(
   const roomId = await createRoom(alice);
   await enterRoom(alice, 'Alice');
   await joinRoom(first, roomId, 'Bob');
-  await first.close();
-  await expect(alice.getByText('Bob hors ligne')).toBeVisible();
+  await closeAndWaitOffline(first, alice, 'Bob');
   for (const [index, text] of ['un ZXQ-4401', DESTROYED, 'trois ZXQ-4403'].entries()) {
     await sendMessage(alice, 'Bob', text);
     await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(index + 1);
@@ -675,8 +675,9 @@ test.describe('F3.4 a rejected message explains why, without any plaintext', () 
     expect(page).not.toContain(DESTROYED);
     expect(page).not.toContain('QWZ-5521');
     const keystore = await dumpKeystore(bob);
-    expect(JSON.stringify(keystore)).not.toContain('QWZ');
-    expect(Buffer.from(keystore.bytes.join(''), 'hex').toString('latin1')).not.toContain('QWZ');
+    // Searched as 12-byte pieces, plain or encoded, in every string and in the bytes: three
+    // characters could turn up by chance in random keys.
+    expect(holdsPlaintext([keystore, keystore.bytes.join('')], DESTROYED)).toBe(false);
 
     // After a reload the rejection and its reason stay; its secrets are said to be erased.
     await bob.reload();
@@ -1174,7 +1175,7 @@ test.describe('F3 edge cases: widths, English, keyboard, odd pseudos, relay cut'
     const french =
       /\b(clés?|chiffré|déchiffré|octets|onglet|Envoyé au relais|Retenir|Réseau|Pédagogie|échanges|tour d[e’])/i;
     for (const text of await alice.locator('.thread__log, .capricious').allInnerTexts()) {
-      expect(text).not.toMatch(french);
+      expect(withoutOpaqueTokens(text)).not.toMatch(french);
     }
     await expect(alice.locator('.capricious')).toContainText('Capricious network');
     // The same bytes as in French: the tab shows the real values, whatever the language.

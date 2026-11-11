@@ -30,12 +30,13 @@ import {
   joinRoom,
   messages,
   messageTexts,
+  type NewContext,
+  readableWords,
   recordWire,
   rejectedMessages,
   sendMessage,
   submitPseudo,
   test,
-  type NewContext,
   type WireLog,
 } from './support/room.ts';
 import { tamperDeliveries } from './support/tamper.ts';
@@ -594,7 +595,9 @@ test.describe('F6 nothing of the simulation is stored or sent', () => {
         expect(frame.json?.type, `frame received: ${frame.text.slice(0, 80)}`).toBe(
           'serverview.event',
         );
-        expect(frame.text).not.toMatch(/theft|stolen|attacker|attaquant/i);
+        expect(readableWords(frame.json ?? frame.text)).not.toMatch(
+          /theft|stolen|attacker|attaquant/i,
+        );
       }
     }
     expect(requests, 'no HTTP request').toEqual([]);
@@ -624,12 +627,12 @@ test.describe('F6 nothing of the simulation is stored or sent', () => {
     expect(after.records.messages).toBe((before.records.messages ?? 0) + 3);
     expect(after.records.sessions).toBe(before.records.sessions);
     expect(after.records.identity).toBe(before.records.identity);
+    // Storage names as they are, stored values without their random tokens (keys, room
+    // identifier), in which a short word could turn up by chance.
     const everything = [
-      ...after.strings,
-      ...Object.keys(after.session),
-      ...Object.values(after.session),
-      ...Object.keys(after.local),
-      ...Object.values(after.local),
+      readableWords(after.strings),
+      readableWords(after.session),
+      readableWords(after.local),
     ].join('\n');
     expect(everything).not.toMatch(/theft|vol de cl|stolen|attacker|attaquant|lisible|readable/i);
 
@@ -639,7 +642,9 @@ test.describe('F6 nothing of the simulation is stored or sent', () => {
       expect(Object.keys(frame).sort()).toEqual(ordinaryShape);
     }
     for (const frame of duo.aliceWire.frames) {
-      expect(frame.text).not.toMatch(/theft|stolen|attacker|attaquant/i);
+      expect(readableWords(frame.json ?? frame.text)).not.toMatch(
+        /theft|stolen|attacker|attaquant/i,
+      );
     }
   });
 

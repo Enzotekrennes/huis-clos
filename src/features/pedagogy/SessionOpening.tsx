@@ -6,6 +6,9 @@
  * Exposes `SessionOpening` and its props. The pill is a fact of the
  * conversation and is always shown; the detail appears in teaching mode
  * only. Every value comes from the engine's X3DH trace (`viewSessionOpening`).
+ * The detail is also where the teaching mode says, once per session, that
+ * the secrets it shows are a copy kept in the tab's memory until a reload,
+ * not something the session state still holds (D15).
  */
 import { Icon } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../conversation/index.ts';
@@ -70,9 +73,9 @@ export function SessionOpening({
               ? texts.explainInitiator(peer, exchanges)
               : texts.explainRecipient(peer, exchanges)}
           </p>
-          {view.secretsErased ? (
-            <p className="trace__explain">{strings.message.explain.erased}</p>
-          ) : null}
+          <p className="trace__explain">
+            {view.secretsErased ? strings.message.explain.erased : texts.memoryCopy}
+          </p>
           {view.signatureChecked ? (
             <p className="session-opening__check">
               <Icon name="shield-check" size="small" />

@@ -183,8 +183,8 @@ test.describe('F8.1 from the main screen to a page with a clean address, no room
 });
 
 test.describe('F8 a link to a source or a section of the page', () => {
-  // Regression of B-F8-1: opened cold or reloaded, an address with a fragment such as `#source-7`
-  // did not scroll to its target, because the page is drawn after the browser looked for it.
+  // Opened cold or reloaded, an address with a fragment such as `#source-7` scrolls to its
+  // target, although the page is drawn after the browser has looked for it.
   test('opened cold, an address with a fragment lands on its source', async ({
     browser,
     baseURL,

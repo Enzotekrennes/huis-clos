@@ -19,6 +19,173 @@ import type { VerificationStrings } from '../features/verification/index.ts';
 /** No-break space: French punctuation never starts a line on its own. */
 const NBSP = ' ';
 
+/**
+ * A piece of a paragraph of the "Data and privacy" page: plain text, or a
+ * link to another site (opened in a new tab, without referrer).
+ */
+export type TextRun = string | { readonly text: string; readonly href: string };
+
+/** Paragraphs of the "Data and privacy" page, each a list of runs. */
+export type Paragraphs = readonly (readonly TextRun[])[];
+
+/** Privacy policy of the hosting platform, linked from the "Data and privacy" page. */
+const HOST_PRIVACY_POLICY_URL = 'https://www.cloudflare.com/privacypolicy/';
+
+/** Complaint page of the French data protection authority (CNIL). */
+const CNIL_COMPLAINT_URL = 'https://www.cnil.fr/fr/plaintes';
+
+/** Texts of the "Data and privacy" page, in one language. */
+export interface PrivacyStrings {
+  /** Text of every link to the page. */
+  readonly link: string;
+  /** Page title. */
+  readonly title: string;
+  /** One sentence under the title. */
+  readonly lede: string;
+  /** Links back to the demo. */
+  readonly back: string;
+  /** Said after the name of a link that opens in a new tab. */
+  readonly opensNewTab: string;
+  /** Who is responsible for the data. */
+  readonly controller: PrivacySection;
+  /** What the relay receives and keeps: an introduction, a list, then paragraphs. */
+  readonly relay: PrivacySection & { readonly intro: string; readonly items: readonly string[] };
+  /** What stays in the browser. */
+  readonly browser: PrivacySection;
+  /** The hosting platform. */
+  readonly host: PrivacySection;
+  /** What the demo does not have: accounts, cookies, audience measurement, trackers. */
+  readonly absent: PrivacySection;
+  /** Purpose and legal basis. */
+  readonly purpose: PrivacySection;
+  /**
+   * Rights of the visitor. `contactIntro` and the contact line appear only
+   * when the build sets a contact address; `after` follows in every case.
+   */
+  readonly rights: PrivacySection & {
+    readonly contactIntro: string;
+    /** Label of the contact line, before the address. */
+    readonly contactLabel: string;
+    readonly after: Paragraphs;
+  };
+}
+
+/** One titled section of the "Data and privacy" page. */
+export interface PrivacySection {
+  readonly title: string;
+  readonly paragraphs: Paragraphs;
+}
+
+/**
+ * Texts of the "Data and privacy" page: who runs the demo, what the relay
+ * and the browser keep and for how long, the host, the rights of the
+ * visitor. Each statement rests on the code; `PrivacyPage.tsx` says where.
+ */
+const PRIVACY: PrivacyStrings = {
+  link: 'Données et confidentialité',
+  title: 'Données et confidentialité',
+  lede: 'Ce que la démo enregistre, où, combien de temps, et pourquoi.',
+  back: 'Retour à la démo',
+  opensNewTab: '(s’ouvre dans un nouvel onglet)',
+  controller: {
+    title: 'Qui est responsable',
+    paragraphs: [
+      [
+        'Enzo Monnier, auteur de cette démonstration pédagogique. C’est un projet personnel, sans but commercial.',
+      ],
+    ],
+  },
+  relay: {
+    title: 'Ce que le relais reçoit et garde',
+    intro: `Le relais est le serveur qui fait passer les messages entre les onglets d’une salle. Pour chaque participant, il enregistre${NBSP}:`,
+    items: [
+      `le pseudo choisi à l’entrée de la salle et l’heure de l’inscription${NBSP};`,
+      `ses clés publiques${NBSP}: clé d’identité, pré-clé signée et sa signature, clés à usage unique${NBSP};`,
+      'les enveloppes chiffrées qui attendent leur destinataire, avec le pseudo de l’expéditeur, celui du destinataire et l’heure d’arrivée.',
+    ],
+    paragraphs: [
+      [
+        `Il ne reçoit jamais le texte des messages${NBSP}: chaque message est chiffré dans votre onglet avant d’être envoyé, et le relais ne détient aucune clé privée.`,
+      ],
+      [
+        `Une clé à usage unique est supprimée dès qu’elle est remise à un correspondant. Une enveloppe est supprimée dès que son destinataire en accuse réception${NBSP}; le relais ne garde alors rien d’elle, pas même son identifiant.`,
+      ],
+      [
+        `Tout le reste, pseudos et clés publiques compris, est effacé avec la salle, 24${NBSP}h après la dernière activité d’un participant connecté. Une salle expirée n’est plus jamais servie${NBSP}; si le quota gratuit du jour empêche de l’effacer à l’heure prévue, l’effacement est retenté toutes les heures.`,
+      ],
+      [
+        'Les autres participants de la salle voient votre pseudo et vos clés publiques dans la vue serveur. Si l’un d’eux prend le rôle d’intrus, le relais, dans un mode malveillant annoncé à tous, lui remet les messages chiffrés destinés à sa cible. Choisissez un pseudo qui ne vous identifie pas.',
+      ],
+    ],
+  },
+  browser: {
+    title: 'Ce qui reste dans votre navigateur',
+    paragraphs: [
+      [
+        'Vos clés privées, l’état de vos sessions et l’historique de vos messages en clair sont enregistrés dans le stockage local du site (IndexedDB). Ils ne sont jamais envoyés et y restent sans limite de durée, jusqu’à ce que vous les effaciez.',
+      ],
+      [
+        'L’onglet retient aussi, jusqu’à sa fermeture (sessionStorage), la salle et le pseudo qu’il joue, l’état du mode pédagogique et, pour l’intrus, sa cible. La langue choisie est gardée dans localStorage.',
+      ],
+      [
+        `«${NBSP}Quitter la salle${NBSP}» efface de ce navigateur les clés, les sessions et l’historique de cette salle. Pour tout effacer, supprimez les données de ce site dans les réglages de votre navigateur.`,
+      ],
+    ],
+  },
+  host: {
+    title: 'L’hébergeur',
+    paragraphs: [
+      [
+        'Le site et le relais sont hébergés par Cloudflare. À ce titre, Cloudflare traite votre adresse IP et les données techniques de la connexion.',
+      ],
+      [
+        `Le relais lui-même n’enregistre pas votre adresse IP. Les lignes qu’il écrit dans ses journaux ne contiennent que des noms d’événements, des codes d’erreur et des comptes${NBSP}: ni pseudo, ni clé, ni identifiant de salle. Le journal automatique de chaque requête est désactivé.`,
+      ],
+      [
+        'Pour savoir ce que Cloudflare conserve, où et combien de temps, consultez sa ',
+        { text: 'politique de confidentialité', href: HOST_PRIVACY_POLICY_URL },
+        '.',
+      ],
+    ],
+  },
+  absent: {
+    title: 'Ce qui n’existe pas',
+    paragraphs: [
+      [
+        'Pas de compte, pas de cookie déposé par le site, pas de mesure d’audience, pas de traceur. Les polices sont servies par le site lui-même, et sa politique de sécurité des contenus (CSP) interdit au navigateur de charger quoi que ce soit depuis un autre domaine.',
+      ],
+    ],
+  },
+  purpose: {
+    title: 'Pourquoi ces données',
+    paragraphs: [
+      [
+        `Elles servent uniquement à faire fonctionner la démonstration${NBSP}: publier les clés publiques et faire passer les messages chiffrés entre les participants d’une salle. Base légale${NBSP}: l’intérêt légitime de l’auteur à montrer le fonctionnement du chiffrement de bout en bout.`,
+      ],
+    ],
+  },
+  rights: {
+    title: 'Vos droits',
+    paragraphs: [
+      [
+        'Vous pouvez demander l’accès à vos données, leur rectification ou leur effacement, et vous opposer à leur traitement.',
+      ],
+    ],
+    contactIntro: 'Pour exercer ces droits, écrivez à l’auteur.',
+    contactLabel: `Contact${NBSP}:`,
+    after: [
+      [
+        `En pratique, les données du relais s’effacent d’elles-mêmes 24${NBSP}h après la dernière activité de la salle, et celles de votre navigateur s’effacent depuis ses réglages.`,
+      ],
+      [
+        'Vous pouvez aussi adresser une réclamation à la ',
+        { text: 'CNIL', href: CNIL_COMPLAINT_URL },
+        ', l’autorité française de protection des données.',
+      ],
+    ],
+  },
+};
+
 /** Texts of the language selector. */
 const LANGUAGE: LanguageToggleStrings = {
   legend: 'Langue de l’interface',
@@ -104,19 +271,19 @@ const PEDAGOGY: PedagogyStrings = {
     },
     explain: {
       encryptFirst: (peer) =>
-        `Premier message de la session${NBSP}: la chaîne d’envoi vient du secret X3DH. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée. L’en-tête porte aussi les clés publiques dont ${peer} a besoin pour retrouver le secret.`,
+        `Premier message de la session${NBSP}: la chaîne d’envoi vient du secret X3DH. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran${NBSP}: l’état de la session ne garde que la nouvelle. L’en-tête porte aussi les clés publiques dont ${peer} a besoin pour retrouver le secret.`,
       encryptNewChain: (peer) =>
-        `${peer} a écrit avec une nouvelle clé de cliquet${NBSP}: cet onglet a alors tiré une nouvelle paire Diffie-Hellman, donc une chaîne d’envoi neuve. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée.`,
+        `${peer} a écrit avec une nouvelle clé de cliquet${NBSP}: cet onglet a alors tiré une nouvelle paire Diffie-Hellman, donc une chaîne d’envoi neuve. La clé de chaîne n°0 a produit la clé de ce seul message, puis elle a avancé d’un cran${NBSP}: l’état de la session ne garde que la nouvelle.`,
       encrypt: (messageNumber) =>
-        `La clé de chaîne n°${messageNumber} a produit la clé de ce seul message, puis elle a avancé d’un cran et l’ancienne a été effacée. Le texte est chiffré avec XChaCha20-Poly1305, qui authentifie aussi l’en-tête.`,
+        `La clé de chaîne n°${messageNumber} a produit la clé de ce seul message, puis elle a avancé d’un cran${NBSP}: l’état de la session ne garde que la nouvelle. Le texte est chiffré avec XChaCha20-Poly1305, qui authentifie aussi l’en-tête.`,
       decryptFirst: (peer) =>
         `Premier message ${of(peer)}${NBSP}: cet onglet a d’abord retrouvé le secret X3DH, puis la chaîne de réception a donné la clé de ce message. L’en-tête et le texte chiffré ont été authentifiés avant l’affichage.`,
       decryptRatchet: (peer, messageNumber) =>
         `${peer} a changé de paire Diffie-Hellman${NBSP}: cet onglet a fait avancer sa clé racine, ouvert une nouvelle chaîne de réception et tiré à son tour une paire neuve pour sa prochaine réponse. La clé de chaîne n°${messageNumber} a donné la clé de ce message.`,
       decryptSkipped: (messageNumber) =>
-        `Ce message est arrivé après un message plus récent${NBSP}: sa clé (n°${messageNumber}) avait été mise de côté à ce moment-là. Elle a servi une fois, puis a été effacée.`,
+        `Ce message est arrivé après un message plus récent${NBSP}: sa clé (n°${messageNumber}) avait été mise de côté à ce moment-là. Elle a servi une fois, puis l’état de la session l’a retirée.`,
       decrypt: (messageNumber) =>
-        `La clé de chaîne de réception n°${messageNumber} a donné la clé de ce message${NBSP}; l’en-tête et le texte chiffré ont été authentifiés, puis la clé a été effacée.`,
+        `La clé de chaîne de réception n°${messageNumber} a donné la clé de ce message${NBSP}; l’en-tête et le texte chiffré ont été authentifiés. L’état de la session ne garde pas cette clé.`,
       skippedStored: (count) =>
         `Des messages précédents ne sont pas encore arrivés${NBSP}: ${count}${NBSP}clé(s) de message ont été mises de côté pour les déchiffrer à leur arrivée.`,
       rejected: (reason) =>
@@ -140,6 +307,7 @@ const PEDAGOGY: PedagogyStrings = {
       dh3: (a, b) => `éphémère ${a} × pré-clé signée ${b}`,
       dh4: (a, b) => `éphémère ${a} × clé à usage unique ${b}`,
     },
+    memoryCopy: `Pour vous les montrer, la démo garde dans la mémoire de cet onglet une copie des secrets de cette session et de ses messages${NBSP}; un rechargement de la page l’efface. L’état de la session, lui, ne garde que les clés dont il a encore besoin.`,
     sharedKey: 'Secret partagé SK',
     sharedKeyFormula: 'HKDF(DH1 ‖ DH2 ‖ DH3 [‖ DH4])',
   },
@@ -163,7 +331,7 @@ const PEDAGOGY: PedagogyStrings = {
 /** Texts of the server view panel. */
 const SERVER_VIEW: ServerViewStrings = {
   title: 'Vue serveur',
-  subtitle: 'Exactement ce que le relais stocke et relaie. Aucun texte en clair.',
+  subtitle: 'Lu dans les tables du relais, en abrégé. Aucun message en clair.',
   room: (shortId) => `salle ${shortId}`,
   collapse: 'Replier la vue serveur',
   expand: 'Déplier la vue serveur',
@@ -303,7 +471,7 @@ const KEY_THEFT: KeyTheftStrings = {
   dialog: {
     title: `Simuler un vol de clé${NBSP}?`,
     body: (peer) => [
-      `Cet onglet va copier l’état actuel de votre session avec ${peer}${NBSP}: clés de chaîne, clé privée de cliquet, clés de messages mises de côté. C’est ce qu’obtiendrait quelqu’un qui volerait votre appareil à cet instant.`,
+      `Cet onglet va copier l’état actuel de votre session avec ${peer}${NBSP}: clés de chaîne, clé privée de cliquet, clés de messages mises de côté. Le vol réel de l’appareil livrerait en plus vos clés d’identité et l’historique en clair enregistré dans ce navigateur.`,
       'L’attaquant tentera ensuite, avec cette copie, de déchiffrer chaque message de la conversation, passé et à venir. Chaque message affichera le résultat de cette tentative.',
       `Rien n’est envoyé ni enregistré${NBSP}: la copie reste dans la mémoire de cet onglet et votre vraie session n’est pas modifiée.`,
     ],
@@ -407,6 +575,7 @@ export const STRINGS_FR = {
     home: 'Huis clos',
     room: 'Salle · Huis clos',
     chatControl: 'Chat Control et le chiffrement de bout en bout · Huis clos',
+    privacy: 'Données et confidentialité · Huis clos',
     invalidRoom: 'Lien de salle invalide · Huis clos',
     error: 'Page introuvable · Huis clos',
   },
@@ -439,6 +608,9 @@ export const STRINGS_FR = {
     title: 'Chat Control et le chiffrement de bout en bout',
   },
 
+  /** "Data and privacy" page. */
+  privacy: PRIVACY,
+
   /** Home page. */
   home: {
     title: 'Une messagerie chiffrée de bout en bout, faite pour être lue.',
@@ -455,7 +627,7 @@ export const STRINGS_FR = {
       },
       serverView: {
         title: 'Ce que voit le serveur',
-        text: 'La vue serveur montre exactement ce que le relais stocke et relaie. Aucun texte en clair n’y passe.',
+        text: 'La vue serveur montre, lus dans les tables du relais, les pseudos, les clés publiques et les enveloppes chiffrées qu’il garde et relaie. Aucun message en clair n’y passe.',
       },
       verify: {
         title: 'Vérifier, puis attaquer',

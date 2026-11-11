@@ -11,6 +11,8 @@ describe('parseRoute', () => {
     ['/', { name: 'home' }],
     ['/pourquoi-chat-control', { name: 'chat-control' }],
     ['/pourquoi-chat-control/', { name: 'chat-control' }],
+    ['/donnees-et-confidentialite', { name: 'privacy' }],
+    ['/donnees-et-confidentialite/', { name: 'privacy' }],
     ['/r/IeICPRuCyUkmLY-SatAD_Q', { name: 'room', roomId: 'IeICPRuCyUkmLY-SatAD_Q' }],
     ['/r/too-short', { name: 'invalid-room' }],
     ['/r/', { name: 'not-found' }],

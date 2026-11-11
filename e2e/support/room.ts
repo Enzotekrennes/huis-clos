@@ -18,6 +18,7 @@ import {
 } from '@playwright/test';
 
 import { encodeBase64Url } from '../../src/shared/base64url.ts';
+import { withoutOpaqueTokens } from './language.ts';
 
 export { expect };
 
@@ -205,21 +206,61 @@ function decodings(text: string): string[] {
  * @throws {Error} When the plaintext is too short to be searched for safely.
  */
 export function carriesPlaintext(log: WireLog, plaintext: string): boolean {
+  return log.frames.some((frame) => holdsPlaintext([frame.text, frame.json], plaintext));
+}
+
+/**
+ * Tells whether a value holds a plaintext, or a piece of it, in any of its
+ * strings (property names included), as text or encoded in hexadecimal,
+ * base64 or base64url. Unlike a search for a few characters, it cannot match
+ * random keys or ciphertexts by chance.
+ *
+ * @param value - A string, or any parsed JSON value (a frame, a snapshot, a
+ *   dump of the browser's storage).
+ * @param plaintext - Text that must not be there; at least
+ *   `PLAINTEXT_FRAGMENT_BYTES` bytes of UTF-8.
+ * @returns `true` when a string of the value holds `PLAINTEXT_FRAGMENT_BYTES`
+ *   consecutive bytes of the plaintext.
+ * @throws {Error} When the plaintext is too short to be searched for safely.
+ */
+export function holdsPlaintext(value: unknown, plaintext: string): boolean {
   const bytes = Buffer.from(plaintext, 'utf8');
   if (bytes.length < PLAINTEXT_FRAGMENT_BYTES) {
     throw new Error(
-      `A plaintext searched for on the wire needs at least ${String(PLAINTEXT_FRAGMENT_BYTES)} bytes: "${plaintext}" is too short.`,
+      `A plaintext searched for needs at least ${String(PLAINTEXT_FRAGMENT_BYTES)} bytes: "${plaintext}" is too short.`,
     );
   }
   const fragments = Array.from(
     { length: bytes.length - PLAINTEXT_FRAGMENT_BYTES + 1 },
     (_, start) => bytes.subarray(start, start + PLAINTEXT_FRAGMENT_BYTES).toString('latin1'),
   );
-  return log.frames.some((frame) =>
-    [frame.text, ...stringsOf(frame.json)].some((text) =>
-      decodings(text).some((decoded) => fragments.some((fragment) => decoded.includes(fragment))),
-    ),
+  return stringsOf(value).some((text) =>
+    decodings(text).some((decoded) => fragments.some((fragment) => decoded.includes(fragment))),
   );
+}
+
+/**
+ * Lists the words a value can say, so that a search for a word cannot match
+ * random bytes: its property names as they are (they are chosen by the code,
+ * never random), and its strings with their long opaque tokens (keys,
+ * ciphertexts, identifiers) left out.
+ *
+ * @param value - A string, or any parsed JSON value.
+ * @returns One line per property name or string, joined by line breaks.
+ */
+export function readableWords(value: unknown): string {
+  if (typeof value === 'string') {
+    return withoutOpaqueTokens(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(readableWords).join('\n');
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value)
+      .map(([name, child]) => `${name}\n${readableWords(child)}`)
+      .join('\n');
+  }
+  return '';
 }
 
 /**
@@ -315,6 +356,37 @@ export async function selectPeer(page: Page, peer: string): Promise<void> {
  */
 export function composer(page: Page, peer: string): ReturnType<Page['getByRole']> {
   return page.getByRole('textbox', { name: `Message pour ${peer}` });
+}
+
+/**
+ * Longest wait, in milliseconds, between closing the tab of a participant and
+ * the other tab saying it is offline. No timer of the app stands in between:
+ * the relay announces a departure as soon as the runtime reports the closed
+ * socket (`webSocketClose` in `worker/room-relay.ts`), and the page shows the
+ * presence it receives. What remains is the time the browser takes to close
+ * the tab and the local runtime takes to run the handler, which only depends
+ * on how busy the machine is: Playwright's default of 5 s was exceeded once
+ * on a loaded machine. 15 s is three times that default.
+ */
+const DEPARTURE_TIMEOUT_MS = 15_000;
+
+/**
+ * Closes the tab of a participant and waits until another tab shows them
+ * offline, so that what follows runs with the participant away.
+ *
+ * @param leaving - Tab of the participant who leaves; closed by this call.
+ * @param observer - Tab that must show the departure.
+ * @param pseudo - Pseudo of the participant who leaves.
+ */
+export async function closeAndWaitOffline(
+  leaving: Page,
+  observer: Page,
+  pseudo: string,
+): Promise<void> {
+  await leaving.close();
+  await expect(observer.getByText(`${pseudo} hors ligne`)).toBeVisible({
+    timeout: DEPARTURE_TIMEOUT_MS,
+  });
 }
 
 /**

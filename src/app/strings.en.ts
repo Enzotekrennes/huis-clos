@@ -12,7 +12,127 @@ import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { ServerViewStrings } from '../features/server-view/index.ts';
 import type { KeyTheftStrings } from '../features/key-theft/index.ts';
 import type { VerificationStrings } from '../features/verification/index.ts';
-import type { AppStrings } from './strings.fr.ts';
+import type { AppStrings, PrivacyStrings } from './strings.fr.ts';
+
+/** Privacy policy of the hosting platform, linked from the "Data and privacy" page. */
+const HOST_PRIVACY_POLICY_URL = 'https://www.cloudflare.com/privacypolicy/';
+
+/**
+ * English home page of the French data protection authority (CNIL). Its
+ * complaint page has no stable English address: the English path serves the
+ * French page, so the link leads to the English home of the site instead.
+ */
+const CNIL_HOME_URL_EN = 'https://www.cnil.fr/en';
+
+/**
+ * Texts of the "Data and privacy" page, saying the same things as the
+ * French page, statement for statement.
+ */
+const PRIVACY: PrivacyStrings = {
+  link: 'Data and privacy',
+  title: 'Data and privacy',
+  lede: 'What the demo records, where, for how long, and why.',
+  back: 'Back to the demo',
+  opensNewTab: '(opens in a new tab)',
+  controller: {
+    title: 'Who is responsible',
+    paragraphs: [
+      [
+        'Enzo Monnier, author of this educational demonstration. It is a personal project, with no commercial purpose.',
+      ],
+    ],
+  },
+  relay: {
+    title: 'What the relay receives and keeps',
+    intro:
+      'The relay is the server that passes messages between the tabs of a room. For each participant, it records:',
+    items: [
+      'the pseudo chosen on entering the room, and the time of registration;',
+      'their public keys: identity key, signed prekey and its signature, one-time prekeys;',
+      'the encrypted envelopes waiting for their recipient, with the pseudo of the sender, that of the recipient and the time of arrival.',
+    ],
+    paragraphs: [
+      [
+        'It never receives the text of the messages: each message is encrypted in your tab before it is sent, and the relay holds no private key.',
+      ],
+      [
+        'A one-time prekey is deleted as soon as it is handed to a correspondent. An envelope is deleted as soon as its recipient acknowledges it; the relay then keeps nothing of it, not even its identifier.',
+      ],
+      [
+        'Everything else, pseudos and public keys included, is erased with the room, 24 h after the last activity of a connected participant. An expired room is never served again; if the free daily quota prevents erasing it on time, the erasure is tried again every hour.',
+      ],
+      [
+        'The other participants of the room see your pseudo and your public keys in the server view. If one of them takes the intruder role, the relay, in a malicious mode announced to everyone, hands them the encrypted messages meant for their target. Choose a pseudo that does not identify you.',
+      ],
+    ],
+  },
+  browser: {
+    title: 'What stays in your browser',
+    paragraphs: [
+      [
+        'Your private keys, the state of your sessions and the plaintext history of your messages are saved in the local storage of the site (IndexedDB). They are never sent and stay there with no time limit, until you erase them.',
+      ],
+      [
+        'The tab also keeps, until it is closed (sessionStorage), the room and the pseudo it plays, whether teaching mode is on and, for the intruder, its target. The chosen language is kept in localStorage.',
+      ],
+      [
+        '“Leave the room” erases the keys, sessions and history of that room from this browser. To erase everything, delete the data of this site in the settings of your browser.',
+      ],
+    ],
+  },
+  host: {
+    title: 'The host',
+    paragraphs: [
+      [
+        'The site and the relay are hosted by Cloudflare. As such, Cloudflare processes your IP address and the technical data of the connection.',
+      ],
+      [
+        'The relay itself does not record your IP address. The lines it writes to its logs hold only event names, error codes and counts: no pseudo, no key, no room identifier. The automatic log of each request is switched off.',
+      ],
+      [
+        'To find out what Cloudflare keeps, where and for how long, see its ',
+        { text: 'privacy policy', href: HOST_PRIVACY_POLICY_URL },
+        '.',
+      ],
+    ],
+  },
+  absent: {
+    title: 'What does not exist',
+    paragraphs: [
+      [
+        'No account, no cookie set by the site, no audience measurement, no tracker. The fonts are served by the site itself, and its Content Security Policy (CSP) forbids the browser to load anything from another domain.',
+      ],
+    ],
+  },
+  purpose: {
+    title: 'Why this data',
+    paragraphs: [
+      [
+        'It is used only to run the demonstration: publish the public keys and pass the encrypted messages between the participants of a room. Legal basis: the legitimate interest of the author in showing how end-to-end encryption works.',
+      ],
+    ],
+  },
+  rights: {
+    title: 'Your rights',
+    paragraphs: [
+      [
+        'You may ask for access to your data, for its correction or its erasure, and object to its processing.',
+      ],
+    ],
+    contactIntro: 'To exercise these rights, write to the author.',
+    contactLabel: 'Contact:',
+    after: [
+      [
+        'In practice, the data of the relay erases itself 24 h after the last activity of the room, and the data in your browser is erased from its settings.',
+      ],
+      [
+        'You may also lodge a complaint with the ',
+        { text: 'CNIL', href: CNIL_HOME_URL_EN },
+        ', the French data protection authority.',
+      ],
+    ],
+  },
+};
 
 /** Texts of the language selector. */
 const LANGUAGE: LanguageToggleStrings = {
@@ -74,19 +194,19 @@ const PEDAGOGY: PedagogyStrings = {
     },
     explain: {
       encryptFirst: (peer) =>
-        `First message of the session: the sending chain comes from the X3DH secret. Chain key no. 0 produced the key of this single message, then moved one step forward and the old one was erased. The header also carries the public keys ${peer} needs to recover the secret.`,
+        `First message of the session: the sending chain comes from the X3DH secret. Chain key no. 0 produced the key of this single message, then moved one step forward: the session state keeps only the new one. The header also carries the public keys ${peer} needs to recover the secret.`,
       encryptNewChain: (peer) =>
-        `${peer} wrote with a new ratchet key: this tab then drew a new Diffie-Hellman key pair, hence a brand-new sending chain. Chain key no. 0 produced the key of this single message, then moved one step forward and the old one was erased.`,
+        `${peer} wrote with a new ratchet key: this tab then drew a new Diffie-Hellman key pair, hence a brand-new sending chain. Chain key no. 0 produced the key of this single message, then moved one step forward: the session state keeps only the new one.`,
       encrypt: (messageNumber) =>
-        `Chain key no. ${messageNumber} produced the key of this single message, then moved one step forward and the old one was erased. The text is encrypted with XChaCha20-Poly1305, which also authenticates the header.`,
+        `Chain key no. ${messageNumber} produced the key of this single message, then moved one step forward: the session state keeps only the new one. The text is encrypted with XChaCha20-Poly1305, which also authenticates the header.`,
       decryptFirst: (peer) =>
         `First message from ${peer}: this tab first recovered the X3DH secret, then the receiving chain gave the key of this message. The header and the ciphertext were authenticated before anything was shown.`,
       decryptRatchet: (peer, messageNumber) =>
         `${peer} switched to a new Diffie-Hellman key pair: this tab moved its root key forward, opened a new receiving chain and drew a fresh pair of its own for its next reply. Chain key no. ${messageNumber} gave the key of this message.`,
       decryptSkipped: (messageNumber) =>
-        `This message arrived after a newer one: its key (no. ${messageNumber}) had been set aside at that moment. It was used once, then erased.`,
+        `This message arrived after a newer one: its key (no. ${messageNumber}) had been set aside at that moment. It was used once, then the session state dropped it.`,
       decrypt: (messageNumber) =>
-        `Receiving chain key no. ${messageNumber} gave the key of this message; the header and the ciphertext were authenticated, then the key was erased.`,
+        `Receiving chain key no. ${messageNumber} gave the key of this message; the header and the ciphertext were authenticated. The session state does not keep that key.`,
       skippedStored: (count) =>
         `Earlier messages have not arrived yet: ${count} message key(s) were set aside to decrypt them when they do.`,
       rejected: (reason) =>
@@ -111,6 +231,8 @@ const PEDAGOGY: PedagogyStrings = {
       dh3: (a, b) => `ephemeral of ${a} × signed prekey of ${b}`,
       dh4: (a, b) => `ephemeral of ${a} × one-time prekey of ${b}`,
     },
+    memoryCopy:
+      'To show them to you, the demo keeps a copy of the secrets of this session and of its messages in the memory of this tab; reloading the page erases it. The session state itself keeps only the keys it still needs.',
     sharedKey: 'Shared secret SK',
     sharedKeyFormula: 'HKDF(DH1 ‖ DH2 ‖ DH3 [‖ DH4])',
   },
@@ -136,7 +258,7 @@ const PEDAGOGY: PedagogyStrings = {
 /** Texts of the server view panel. */
 const SERVER_VIEW: ServerViewStrings = {
   title: 'Server view',
-  subtitle: 'Exactly what the relay stores and forwards. No plaintext.',
+  subtitle: 'Read from the relay’s tables, abridged. No message in plaintext.',
   room: (shortId) => `room ${shortId}`,
   collapse: 'Collapse the server view',
   expand: 'Expand the server view',
@@ -274,7 +396,7 @@ const KEY_THEFT: KeyTheftStrings = {
   dialog: {
     title: 'Simulate a key theft?',
     body: (peer) => [
-      `This tab will copy the current state of your session with ${peer}: chain keys, ratchet private key, message keys set aside. That is what someone stealing your device at this instant would get.`,
+      `This tab will copy the current state of your session with ${peer}: chain keys, ratchet private key, message keys set aside. Actually stealing the device would also hand over your identity keys and the plaintext history stored in this browser.`,
       'With that copy, the attacker will then try to decrypt every message of the conversation, past and future. Each message will show the outcome of that attempt.',
       'Nothing is sent or stored: the copy stays in the memory of this tab and your real session is not changed.',
     ],
@@ -375,6 +497,7 @@ export const STRINGS_EN: AppStrings = {
     home: 'Huis clos',
     room: 'Room · Huis clos',
     chatControl: 'Chat Control and end-to-end encryption · Huis clos',
+    privacy: 'Data and privacy · Huis clos',
     invalidRoom: 'Invalid room link · Huis clos',
     error: 'Page not found · Huis clos',
   },
@@ -394,6 +517,8 @@ export const STRINGS_EN: AppStrings = {
     title: 'Chat Control and end-to-end encryption',
   },
 
+  privacy: PRIVACY,
+
   home: {
     title: 'An end-to-end encrypted messenger, built to be read.',
     lede: 'Open a room in two tabs, write as Alice and Bob, and watch what the server sees go by: public keys and noise.',
@@ -407,7 +532,7 @@ export const STRINGS_EN: AppStrings = {
       },
       serverView: {
         title: 'What the server sees',
-        text: 'The server view shows exactly what the relay stores and forwards. No plaintext ever goes through it.',
+        text: 'The server view shows, read from the relay’s tables, the names, public keys and encrypted envelopes it keeps and forwards. No message in plaintext ever goes through it.',
       },
       verify: {
         title: 'Verify, then attack',
