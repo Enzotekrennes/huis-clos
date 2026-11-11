@@ -4,10 +4,12 @@
  *
  * Exposes `STRINGS_FR` and its type `AppStrings`, the shape the English
  * dictionary (`strings.en.ts`) must satisfy key for key. Texts that depend on
- * a value are functions of that value. French typography is written here:
- * a no-break space before `: ; ! ?` and inside guillemets, a typographic
- * apostrophe.
+ * a value are functions of that value; numbers arrive already formatted for
+ * the language. French typography is written here: a no-break space before
+ * `: ; ! ?`, inside guillemets and between a number and its unit, a
+ * typographic apostrophe.
  */
+import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 
 /** No-break space: French punctuation never starts a line on its own. */
@@ -20,22 +22,315 @@ const LANGUAGE: LanguageToggleStrings = {
   names: { fr: 'Français', en: 'English' },
 };
 
+/**
+ * Why a received envelope was refused, one sentence per engine code. Typed
+ * as a complete record: a new rejection code fails to compile until it is
+ * explained here.
+ */
+const REJECTIONS: Readonly<Record<RejectionReason, string>> = {
+  INVALID_PAYLOAD: 'l’enveloppe ne respecte pas le format attendu.',
+  NO_SESSION: 'aucune session n’existe avec cet expéditeur.',
+  SESSION_SUPERSEDED:
+    'il appartient à une session abandonnée après une ouverture simultanée des deux côtés.',
+  INVALID_PLAINTEXT: 'le message déchiffré ne respecte pas le format attendu.',
+  INVALID_INPUT: 'l’en-tête d’ouverture de session est invalide.',
+  INVALID_PREKEY_SIGNATURE: 'la signature de la pré-clé ne correspond pas.',
+  INVALID_PUBLIC_KEY: 'une clé publique de l’en-tête est inutilisable.',
+  UNKNOWN_SIGNED_PREKEY: 'il vise une pré-clé signée inconnue de cet onglet.',
+  UNKNOWN_ONE_TIME_PREKEY: 'il vise une clé à usage unique déjà consommée ou inconnue.',
+  AUTHENTICATION_FAILED: 'authentification invalide, le message a été altéré.',
+  DUPLICATE_MESSAGE: 'ce message a déjà été reçu, il s’agit d’un rejeu.',
+  INVALID_HEADER: 'l’en-tête du message est invalide.',
+  TOO_MANY_SKIPPED_MESSAGES: 'trop de messages manquent avant celui-ci.',
+  SENDING_CHAIN_NOT_READY: 'la chaîne de clés n’était pas prête.',
+  CHAIN_EXHAUSTED: 'la chaîne de clés est épuisée.',
+  INVALID_RATCHET_KEY: 'la clé Diffie-Hellman de l’en-tête est inutilisable.',
+  INVALID_STATE: 'l’état de la session est incohérent.',
+};
+
 /** The French dictionary. */
 export const STRINGS_FR = {
   /** Identity of the app. */
   app: {
-    /** Project name, shown as the page heading. */
+    /** Project name, shown as the brand link of every screen. */
     name: 'Huis clos',
+    /** Accessible name of the brand link. */
+    homeLink: 'Huis clos, retour à l’accueil',
+  },
+
+  /** Titles of the browser tab, per screen. */
+  documentTitle: {
+    home: 'Huis clos',
+    room: 'Salle · Huis clos',
+    chatControl: 'Pourquoi Chat Control casse ce modèle · Huis clos',
+    invalidRoom: 'Lien de salle invalide · Huis clos',
+    error: 'Page introuvable · Huis clos',
   },
 
   /** Educational warning, shown on every screen. */
   disclaimer: {
-    /** The warning itself. */
+    /** One-line version of the warning strip. */
     text: `Projet pédagogique, non audité${NBSP}: ne l’utilisez pas pour des échanges sensibles.`,
+    /** Version of the strip under 640 px. */
+    short: 'Projet pédagogique, non audité.',
+    /** Title of the long version (home card). */
+    title: 'Projet pédagogique, non audité',
+    /** Body of the long version (home card). */
+    details:
+      'Le protocole suit le modèle de Signal (X3DH et Double Ratchet) avec des primitives reconnues, mais personne n’en a fait l’audit. Ne l’utilisez pas pour des échanges sensibles.',
   },
 
   /** Language selector. */
   language: LANGUAGE,
+
+  /** Chat Control page and the links that lead to it. */
+  chatControl: {
+    /** Text of every link to the page. */
+    link: 'Pourquoi Chat Control casse ce modèle',
+    /** Page title. */
+    title: 'Pourquoi Chat Control casse ce modèle',
+    /** Provisional content until the article is written. */
+    pending:
+      'Cette page est en cours de rédaction. Elle montrera, sources à l’appui, où se trouve le texte en clair dans une messagerie chiffrée de bout en bout, et où un scan côté client devrait s’insérer.',
+    /** Link back to the demo. */
+    back: 'Retour à la démo',
+  },
+
+  /** Home page. */
+  home: {
+    title: 'Une messagerie chiffrée de bout en bout, faite pour être lue.',
+    lede: `Ouvrez une salle dans deux onglets, écrivez entre Alice et Bob, et regardez ce que le serveur voit passer${NBSP}: des clés publiques et du bruit.`,
+    /** Main action. */
+    create: 'Créer une salle',
+    /** How to play, under the main action. */
+    howTo: `Créez une salle, puis ouvrez son lien dans un second onglet${NBSP}: un onglet joue Alice, l’autre Bob.`,
+    showcase: {
+      title: 'Ce que montre la démo',
+      perMessageKey: {
+        title: 'Une clé par message',
+        text: 'Le mode pédagogique affiche la clé de chaîne, l’en-tête et le texte chiffré de chaque message, avec une phrase pour le lire.',
+      },
+      serverView: {
+        title: 'Ce que voit le serveur',
+        text: 'La vue serveur montre exactement ce que le relais stocke et relaie. Aucun texte en clair n’y passe.',
+      },
+      verify: {
+        title: 'Vérifier, puis attaquer',
+        text: 'Comparez vos numéros de sécurité, laissez un intrus s’interposer, simulez un vol de clé.',
+      },
+    },
+    footer: {
+      license: 'Code source sous licence MIT',
+      privacy: 'Aucun traceur, aucun compte',
+    },
+  },
+
+  /** Room entry: room link and pseudo choice. */
+  join: {
+    /** Step title for the visitor who just created the room. */
+    createdStep: 'Salle créée',
+    /** Step title for the visitor who opened a link. */
+    linkStep: 'Lien de la salle',
+    linkLabel: 'Lien de la salle',
+    linkHelp: `Ouvrez ce lien dans un second onglet pour jouer l’autre personne. La salle s’efface après 24${NBSP}h sans activité.`,
+    copy: 'Copier le lien',
+    copied: 'Lien copié.',
+    copyFailed: `Copie impossible${NBSP}: sélectionnez le lien et copiez-le.`,
+    pseudoStep: `Qui êtes-vous dans cet onglet${NBSP}?`,
+    alice: { title: 'Alice', description: 'Ouvre la conversation' },
+    bob: { title: 'Bob', description: 'Peut être hors ligne au début' },
+    other: { title: 'Autre pseudo', description: 'À choisir librement' },
+    customLabel: 'Votre pseudo',
+    customHint: `1 à 24 caractères${NBSP}: lettres sans accent, chiffres, tiret ou tiret bas.`,
+    errors: {
+      empty: 'Indiquez un pseudo.',
+      invalid: `Ce pseudo contient un caractère refusé${NBSP}: utilisez des lettres sans accent, des chiffres, un tiret ou un tiret bas.`,
+      taken: (pseudo: string) =>
+        `«${NBSP}${pseudo}${NBSP}» est déjà utilisé dans cette salle, par une autre personne ou dans un autre onglet de ce navigateur. Choisissez un autre pseudo.`,
+    },
+    enter: (pseudo: string) => `Entrer comme ${pseudo}`,
+    enterGeneric: 'Entrer dans la salle',
+    keysHelp:
+      'Vos clés sont générées dans cet onglet. Seules les clés publiques partent vers le relais.',
+    progress: {
+      starting: 'Génération de vos clés dans cet onglet…',
+      connecting: 'Publication de vos clés publiques sur le relais…',
+      reconnecting: (seconds: string) =>
+        `Le relais ne répond pas. Nouvel essai dans ${seconds}${NBSP}s.`,
+    },
+  },
+
+  /** Conversation screen. */
+  room: {
+    /** Followed by the pseudo of the tab: "Vous êtes Alice". */
+    youAre: 'Vous êtes',
+    // Visually hidden page headings of the conversation screen.
+    heading: (peer: string) => `Conversation avec ${peer}`,
+    headingAlone: 'Salle de conversation',
+    peerPicker: {
+      label: 'Correspondant',
+      online: (peer: string) => `${peer}, en ligne`,
+      offline: (peer: string) => `${peer}, hors ligne`,
+    },
+    newMessage: {
+      title: (peer: string) => `Nouveau message de ${peer}`,
+      show: 'Afficher la conversation',
+    },
+    closed: {
+      title: 'Salle fermée dans cet onglet',
+      text: 'Cet onglet n’est plus relié à la salle. Vos clés et votre historique, s’ils n’ont pas été effacés, restent dans ce navigateur.',
+    },
+    crash: {
+      title: 'Cet écran a rencontré une erreur',
+      text: 'Une donnée de la salle n’a pas pu être affichée. Revenez à l’accueil, ou, si l’erreur revient à chaque chargement, quittez la salle en effaçant les données de cet onglet.',
+      leave: 'Quitter la salle et effacer mes données',
+      failed: `L’effacement a échoué${NBSP}: rien n’a été supprimé. Réessayez.`,
+    },
+    presence: {
+      online: (peer: string) => `${peer} en ligne`,
+      offline: (peer: string) => `${peer} hors ligne`,
+      alone: 'Seul dans la salle',
+    },
+    menu: {
+      label: 'Plus d’options',
+      leave: 'Quitter la salle',
+    },
+    leaveDialog: {
+      title: `Quitter la salle${NBSP}?`,
+      body: 'Vos clés privées, vos sessions et l’historique de cette salle seront effacés de ce navigateur. Cette action est définitive.',
+      relayNote: 'Le relais garde vos clés publiques jusqu’à l’expiration de la salle.',
+      cancel: 'Annuler',
+      confirm: 'Quitter et effacer',
+      failed: `L’effacement a échoué${NBSP}: rien n’a été supprimé. Réessayez.`,
+    },
+    connection: {
+      starting: 'Ouverture de vos clés dans cet onglet…',
+      connecting: 'Connexion au relais…',
+      reconnectingTitle: 'Connexion au relais perdue',
+      causes: {
+        'connect-failed': 'Le relais ne répond pas.',
+        'handshake-failed': 'La connexion au relais n’a pas abouti.',
+        'connection-lost': 'La connexion au relais a été coupée.',
+      },
+      retryIn: (seconds: string, attempt: string) =>
+        `Nouvel essai dans ${seconds}${NBSP}s (tentative ${attempt}).`,
+      keepNote: 'Vos messages restent dans cet onglet et partiront à la reconnexion.',
+      /** Short sentences for the screen-reader status region. */
+      announce: {
+        starting: 'Ouverture de vos clés.',
+        connecting: 'Connexion au relais.',
+        online: 'Connecté au relais.',
+        reconnecting: 'Connexion au relais perdue, nouvel essai automatique.',
+      },
+    },
+    backgroundError: {
+      title: 'Une opération en arrière-plan a échoué',
+      text: `Aucun message n’est perdu${NBSP}: l’enveloppe concernée sera relivrée. Si cela se répète, rechargez la page.`,
+      dismiss: 'Masquer',
+    },
+    thread: {
+      /** Accessible name of the message list. */
+      label: 'Messages',
+      you: 'Vous',
+      emptyTitle: 'Aucun message',
+      emptyText: 'Le premier sera chiffré avant de quitter cet onglet.',
+      peerOffline: (peer: string) =>
+        `${peer} est hors ligne${NBSP}: vos messages l’attendront sur le relais.`,
+      waitingTitle: 'En attente du correspondant',
+      waitingText:
+        'Personne d’autre n’est encore entré dans cette salle. Ouvrez son lien dans un second onglet et choisissez un autre pseudo.',
+    },
+    message: {
+      delivery: {
+        pending: 'En attente du relais',
+        held: 'Retenu avant l’envoi',
+        sent: 'Envoyé',
+        failed: 'Non envoyé',
+      },
+      failure: {
+        dropped: 'l’enveloppe a été perdue en route.',
+        'relay-refused': 'le relais a refusé l’enveloppe.',
+        'session-superseded':
+          'il a été chiffré dans une session abandonnée, le correspondant ne peut pas le lire.',
+        unknown: 'la raison n’a pas été conservée.',
+      },
+      unknownTime: 'heure inconnue',
+      rejectedTitle: 'Message rejeté.',
+      rejectedBecause: (reason: string) => `Message rejeté${NBSP}: ${reason}`,
+      failedBecause: (reason: string) => `Non envoyé${NBSP}: ${reason}`,
+      rejection: REJECTIONS,
+      sessionContinues: 'Aucun texte n’est affiché. La session continue.',
+    },
+    composer: {
+      label: (peer: string) => `Message pour ${peer}`,
+      placeholder: (peer: string) => `Écrire à ${peer}…`,
+      labelNoPeer: 'Message',
+      placeholderNoPeer: 'En attente d’un correspondant…',
+      send: 'Envoyer',
+      hint: 'Chiffré dans cet onglet avant l’envoi.',
+      keys: 'Entrée envoie, Maj + Entrée passe à la ligne.',
+      limit: (max: string) => `${max}${NBSP}octets au plus par message.`,
+      counter: (used: string, max: string) => `${used} / ${max}${NBSP}octets`,
+      tooLong: (used: string, max: string) =>
+        `Message trop long${NBSP}: ${used}${NBSP}octets sur ${max}${NBSP}autorisés.`,
+      noPeer: 'Vous pourrez écrire dès qu’une autre personne sera entrée dans la salle.',
+      errors: {
+        RELAY_OFFLINE: `Relais injoignable${NBSP}: le premier message a besoin des clés publiques du correspondant. Réessayez une fois reconnecté.`,
+        UNKNOWN_PEER: 'Ce correspondant n’est pas inscrit dans la salle.',
+        BUNDLE_REQUEST_FAILED:
+          'Le relais n’a pas remis les clés publiques du correspondant. Réessayez.',
+        INVALID_BUNDLE:
+          'Les clés publiques du correspondant ont été refusées (signature invalide). Aucun message n’est parti.',
+        MESSAGE_TOO_LONG: 'Message trop long.',
+        STORAGE_FAILED: 'Le stockage local a refusé l’enregistrement. Aucun message n’est parti.',
+        generic: 'L’envoi a échoué. Aucun message n’est parti.',
+      },
+    },
+  },
+
+  /** Screens shown when the room cannot be used from this tab. */
+  exit: {
+    roomFull: {
+      title: 'Salle pleine',
+      text: 'Cette salle accueille déjà le nombre maximal de participants. Créez une nouvelle salle pour jouer la démo.',
+    },
+    roomExpired: {
+      title: 'Salle expirée',
+      text: `Le relais a effacé cette salle après 24${NBSP}h sans activité, avec les clés publiques et les enveloppes qu’il détenait. Créez une nouvelle salle pour recommencer.`,
+    },
+    sessionReplaced: {
+      title: 'Session ouverte dans un autre onglet',
+      text: (pseudo: string) =>
+        `Le pseudo ${pseudo} est maintenant utilisé par un autre onglet de ce navigateur, ou après un rechargement. Le relais n’accepte qu’une connexion par pseudo${NBSP}: cet onglet s’est retiré.`,
+    },
+    failed: {
+      title: 'Impossible d’ouvrir vos clés dans cet onglet',
+      text: 'Le stockage local du navigateur (IndexedDB) a refusé l’accès. Vérifiez que le site peut enregistrer des données, puis réessayez.',
+    },
+    rejected: {
+      title: 'Le relais a refusé cet onglet',
+      text: (code: string) => `Le relais a refusé l’identité de cet onglet (code ${code}).`,
+    },
+    actions: {
+      home: 'Retour à l’accueil',
+      newRoom: 'Créer une nouvelle salle',
+      resume: 'Reprendre dans cet onglet',
+      retry: 'Réessayer',
+    },
+  },
+
+  /** Addresses that lead nowhere. */
+  errors: {
+    invalidRoom: {
+      title: 'Lien de salle invalide',
+      text: 'Ce lien ne contient pas un identifiant de salle valide. Vérifiez qu’il a été copié en entier, ou créez une nouvelle salle.',
+    },
+    notFound: {
+      title: 'Page introuvable',
+      text: 'Cette adresse ne correspond à aucune page de la démo.',
+    },
+    home: 'Retour à l’accueil',
+  },
 };
 
 /** Shape every interface dictionary must have. */

@@ -1,46 +1,130 @@
 /**
- * Root component of the app. Loads the design tokens, holds the interface
- * language in a `LanguageProvider` and shows the frame common to every
- * screen: project name, educational warning and language selector, all read
- * from the dictionaries. Screens and routes are added on top of it.
+ * Root component of the app: loads the fonts, tokens and global styles,
+ * holds the interface language in a `LanguageProvider`, and shows the screen
+ * of the current address.
+ *
+ * Exposes `App`. Addresses (see `routing/routes.ts`): `/` home,
+ * `/r/<roomId>` room, `/pourquoi-chat-control` Chat Control page; a malformed
+ * room link and any other path get an explicit error page with a way home.
+ * The browser tab title follows the screen and the language.
  */
+import '../styles/fonts.css';
 import '../styles/tokens.css';
+import '../styles/global.css';
 
-import { LanguageProvider, LanguageToggle, useLanguage } from '../features/i18n/index.ts';
+import { useEffect } from 'react';
+
+import { buttonClassName } from '../components/ui/index.ts';
+import { LanguageProvider } from '../features/i18n/index.ts';
+import { StatusPage } from './chrome/StatusPage.tsx';
+import { HomeScreen } from './home/HomeScreen.tsx';
+import { ChatControlPlaceholder } from './pages/ChatControlPlaceholder.tsx';
+import { RoomScreen } from './room/RoomScreen.tsx';
+import { Link } from './routing/Link.tsx';
+import { useAppLocation } from './routing/router.ts';
+import { HOME_PATH, parseRoute, type Route } from './routing/routes.ts';
 import { useStrings } from './strings.ts';
 
 /**
  * Root of the React tree.
  *
- * @returns The app frame inside the language provider.
+ * @returns The screen of the current address inside the language provider.
  */
 export function App() {
   return (
     <LanguageProvider>
-      <AppFrame />
+      <CurrentScreen />
     </LanguageProvider>
   );
 }
 
 /**
- * Renders the frame in the current interface language.
+ * Picks the screen of the current address and titles the browser tab.
  *
- * @returns A header with the language selector, then the main landmark with
- *   the project name as its level-one heading and the educational warning.
+ * @returns The screen.
+ * @remarks Sets `document.title` when the screen or the language changes.
  */
-function AppFrame() {
+function CurrentScreen() {
   const strings = useStrings();
-  const { language, setLanguage } = useLanguage();
+  const location = useAppLocation();
+  const route = parseRoute(location.pathname);
+  const title = documentTitle(route, strings.documentTitle);
 
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+
+  switch (route.name) {
+    case 'home':
+      return <HomeScreen />;
+    case 'room':
+      // Keyed by room: another room starts from a clean state.
+      return (
+        <RoomScreen
+          key={route.roomId}
+          roomId={route.roomId}
+          roomCreated={location.state.roomCreated === true}
+        />
+      );
+    case 'chat-control':
+      return <ChatControlPlaceholder />;
+    case 'invalid-room':
+      return <ErrorPage kind="invalidRoom" />;
+    case 'not-found':
+      return <ErrorPage kind="notFound" />;
+  }
+}
+
+/**
+ * Title of the browser tab for a route.
+ *
+ * @param route - Current route.
+ * @param titles - Tab titles of the current language.
+ * @returns The title.
+ */
+function documentTitle(
+  route: Route,
+  titles: ReturnType<typeof useStrings>['documentTitle'],
+): string {
+  switch (route.name) {
+    case 'home':
+      return titles.home;
+    case 'room':
+      return titles.room;
+    case 'chat-control':
+      return titles.chatControl;
+    case 'invalid-room':
+      return titles.invalidRoom;
+    case 'not-found':
+      return titles.error;
+  }
+}
+
+/** Props of `ErrorPage`. */
+interface ErrorPageProps {
+  /** Which address problem to explain. */
+  readonly kind: 'invalidRoom' | 'notFound';
+}
+
+/**
+ * Page of an address that leads nowhere, with the way back home.
+ *
+ * @returns A status page.
+ */
+function ErrorPage({ kind }: ErrorPageProps) {
+  const strings = useStrings().errors;
   return (
-    <>
-      <header>
-        <LanguageToggle value={language} onChange={setLanguage} strings={strings.language} />
-      </header>
-      <main>
-        <h1>{strings.app.name}</h1>
-        <p>{strings.disclaimer.text}</p>
-      </main>
-    </>
+    <StatusPage
+      title={strings[kind].title}
+      icon="alert"
+      tone="warning"
+      actions={
+        <Link className={buttonClassName({ variant: 'primary' })} to={HOME_PATH}>
+          {strings.home}
+        </Link>
+      }
+    >
+      <p>{strings[kind].text}</p>
+    </StatusPage>
   );
 }

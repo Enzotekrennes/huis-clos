@@ -1,0 +1,91 @@
+/* "Not audited" strip and status banners. */
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--notice-height);
+  padding: var(--space-1) var(--page-gutter);
+  background: var(--color-warning-subtle);
+  font-size: var(--font-size-14);
+}
+
+.notice__icon {
+  color: var(--color-warning);
+}
+
+.notice__text {
+  min-width: 0;
+}
+
+.notice__trailing {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--page-gutter);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.banner__icon {
+  margin-top: var(--space-1);
+}
+
+.banner__body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.banner__title {
+  font-weight: var(--font-weight-bold);
+}
+
+.banner__text {
+  font-size: var(--font-size-14);
+  max-width: var(--measure);
+}
+
+.banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.banner--info {
+  background: var(--color-info-subtle);
+}
+
+.banner--info .banner__icon {
+  color: var(--color-info);
+}
+
+.banner--warning {
+  background: var(--color-warning-subtle);
+}
+
+.banner--warning .banner__icon {
+  color: var(--color-warning);
+}
+
+.banner--error {
+  background: var(--color-error-subtle);
+}
+
+.banner--error .banner__icon {
+  color: var(--color-error);
+}
+
+.banner--success {
+  background: var(--color-success-subtle);
+}
+
+.banner--success .banner__icon {
+  color: var(--color-success);
+}

@@ -1,0 +1,204 @@
+/* Home page and room entry: one centred column, showcase strip, footer. */
+
+.home {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+}
+
+.home__main {
+  width: 100%;
+  max-width: var(--home-column-width);
+  margin: 0 auto;
+  padding: var(--space-7) var(--page-gutter) var(--space-6);
+  display: grid;
+  align-content: start;
+  gap: var(--space-5);
+}
+
+.home__title {
+  font-size: var(--font-size-display);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-display);
+}
+
+.home__lede {
+  font-size: var(--font-size-18);
+  color: var(--color-text-muted);
+}
+
+.home__warning-title {
+  font-weight: var(--font-weight-bold);
+}
+
+.home__warning-text {
+  font-size: var(--font-size-14);
+}
+
+/* Steps of the room entry and the create action. */
+.step {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.step__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
+}
+
+.step__badge {
+  width: var(--step-badge-size);
+  height: var(--step-badge-size);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--font-size-12);
+}
+
+.step__badge--done {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+}
+
+.step__badge--current {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.step__help {
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.step__status {
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.step__status:empty {
+  display: none;
+}
+
+.step__alert {
+  display: flex;
+  gap: var(--space-2);
+  font-size: var(--font-size-14);
+  color: var(--color-error);
+}
+
+.step__alert:empty {
+  display: none;
+}
+
+/* Pseudo choice. */
+.join__fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+
+.join__choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+.join__choices > :last-child {
+  grid-column: 1 / -1;
+}
+
+.join__form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* "What the demo shows". */
+.showcase {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
+
+.showcase__inner {
+  max-width: var(--showcase-width);
+  margin: 0 auto;
+  padding: var(--space-6) var(--page-gutter);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-5);
+}
+
+.showcase__title {
+  grid-column: 1 / -1;
+  font-size: var(--font-size-overline);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: var(--letter-spacing-overline);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.showcase__item {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  color: var(--color-accent);
+}
+
+.showcase__item--relay {
+  color: var(--color-relay-text);
+}
+
+.showcase__item h3 {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text);
+}
+
+.showcase__item p {
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.home__footer {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  padding: var(--space-4) var(--page-gutter);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.home__footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-target);
+}
+
+@media (max-width: 639px) {
+  .home__main {
+    padding-top: var(--space-6);
+  }
+
+  .home__title {
+    font-size: var(--font-size-30);
+  }
+
+  .showcase__inner {
+    grid-template-columns: 1fr;
+  }
+}

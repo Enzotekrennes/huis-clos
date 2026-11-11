@@ -1,0 +1,30 @@
+/* Cards: surface block, or warning block with its alert icon. */
+
+.card {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border-subtle);
+}
+
+.card__icon {
+  margin-top: var(--space-1);
+}
+
+.card__body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.card--warning {
+  background: var(--color-warning-subtle);
+  border-color: transparent;
+}
+
+.card--warning .card__icon {
+  color: var(--color-warning);
+}

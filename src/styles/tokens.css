@@ -12,8 +12,8 @@
  * The single accent (lamp amber) belongs to the room and to focus rings; it
  * never colors relay content. Contrast ratios are listed in docs/design.md.
  *
- * Does not declare @font-face rules (a fonts.css next to this file will) and
- * does not style any element. Breakpoints cannot be custom properties inside
+ * Does not declare @font-face rules (fonts.css next to this file does) and
+ * does not style any element (global.css does). Breakpoints cannot be custom properties inside
  * media queries; they are listed below as a comment and must be repeated
  * literally: 640, 768, 1024, 1280 px.
  */
@@ -62,7 +62,9 @@
   --color-intruder: var(--color-error); /* malicious-relay tab chrome */
   --color-attacker-readable: var(--color-error); /* key theft: attacker can read */
   --color-attacker-unreadable: var(--color-text-muted); /* key theft: attacker cannot read */
-  --color-scan-zone: var(--color-warning); /* client-side scanning spot on the Chat Control diagram */
+  --color-scan-zone: var(
+    --color-warning
+  ); /* client-side scanning spot on the Chat Control diagram */
 
   /* Diagonal hatching: the non-color cue for intruder, readable-by-attacker and scan zone. */
   --pattern-hatch-error: repeating-linear-gradient(
@@ -80,10 +82,11 @@
   --color-backdrop: rgb(13 12 11 / 0.82);
 
   /* Typography: two OFL families from the same designers, served locally. */
-  --font-sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto,
-    sans-serif;
-  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono",
-    Consolas, monospace;
+  --font-sans:
+    "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    "Atkinson Hyperlegible Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas,
+    monospace;
 
   --font-size-12: 0.75rem;
   --font-size-14: 0.875rem;
@@ -138,6 +141,19 @@
   --relay-side-width: 22.5rem; /* 360, server view docked right from 1024 px */
   --relay-dock-height: 40dvh; /* server view docked under the thread, 640 to 1023 px */
   --relay-dock-min-height: 12rem; /* 192, three rows stay visible on short windows */
+  --home-column-width: 36rem; /* home and room entry: one centred column */
+  --showcase-width: 60rem; /* "what the demo shows" strip on the home page */
+  --event-max-width: 34rem; /* centred event cards and empty states in the thread */
+  --menu-min-width: 15rem; /* "More" menu panel */
+  --dialog-max-width: 30rem; /* confirmation dialogs */
+  --composer-max-height: 10rem; /* the message field grows up to about six lines */
+  --thread-fade: var(--space-5); /* faded top edge of a scrolled thread */
+  --step-badge-size: 1.5rem; /* 24, numbered step on the room entry screen */
+  --presence-dot-size: 0.5rem; /* 8 */
+  --presence-ring-width: 1.5px; /* hollow dot of an offline correspondent */
+  --spinner-size: 1rem; /* loading indicator inside a button */
+  --text-underline-offset: 3px;
+  --letter-spacing-display: -0.01em; /* large titles only */
 
   /* Radii: soft but not rounded-app; the pill is for tags and the presence dot. */
   --radius-field: 4px;

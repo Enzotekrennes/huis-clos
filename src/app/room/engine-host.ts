@@ -1,0 +1,331 @@
+/**
+ * React binding of the conversation engine: an `EngineHost` owns the engine
+ * of one tab identity for as long as a screen shows it, and exposes its state
+ * as an external store for `useSyncExternalStore`.
+ *
+ * Exposes `EngineHost`, `useEngineHost`, the `EngineHandle` and
+ * `EngineFactory` types and `defaultEngineFactory`. The host creates the
+ * engine and starts it when the screen mounts (`attach`), and stops it — not
+ * leaves — when the screen unmounts, so a reload or a route change keeps the
+ * keys and the history. A second mount (React development mode mounts twice)
+ * simply builds a fresh engine on the same identity. No protocol logic here:
+ * the host forwards `sendMessage` and `leave` and keeps the view state the
+ * interface needs beyond the engine snapshot: first time online, last
+ * background error, progress of "leave the room", the correspondent shown
+ * (with the visitor's choice) and the messages that arrived in a
+ * conversation that was not shown. That last part is computed here, as each
+ * engine snapshot arrives, so no decrypted message can stay unseen.
+ */
+import { useEffect, useSyncExternalStore } from 'react';
+
+import {
+  createConversationEngine,
+  type ConversationEngine,
+  type ConversationEngineState,
+  type ConversationError,
+} from '../../features/conversation/index.ts';
+import type { TabIdentity } from '../../features/keystore/index.ts';
+import { otherParticipants, selectPeer, type SelectedPeer } from './room-view.ts';
+
+/** The part of `ConversationEngine` the interface uses; tests pass a fake. */
+export type EngineHandle = Pick<
+  ConversationEngine,
+  'getState' | 'subscribe' | 'onEvent' | 'start' | 'stop' | 'leave' | 'sendMessage'
+>;
+
+/**
+ * Builds the engine of an identity.
+ *
+ * @param identity - Room and pseudo of the tab.
+ * @returns An engine that has not been started.
+ */
+export type EngineFactory = (identity: TabIdentity) => EngineHandle;
+
+/**
+ * Builds the real engine with the browser defaults (IndexedDB,
+ * `sessionStorage`, WebSocket on the page's origin).
+ *
+ * @param identity - Room and pseudo of the tab.
+ * @returns A new, idle engine.
+ */
+export const defaultEngineFactory: EngineFactory = (identity) =>
+  createConversationEngine({ identity });
+
+/** What the screens read from the host. */
+export interface EngineSnapshot {
+  /** Engine state; `null` before the engine is attached. */
+  readonly state: ConversationEngineState | null;
+  /** Whether the engine reached `online` at least once since it was attached. */
+  readonly hasBeenOnline: boolean;
+  /** Last failure reported in the background, until the visitor dismisses it. */
+  readonly backgroundError: ConversationError | null;
+  /**
+   * Progress of "leave the room": `leaving` while the engine erases the local
+   * data, `failed` when the erasure was refused (the engine is closed).
+   */
+  readonly leave: 'idle' | 'leaving' | 'failed';
+  /** Correspondent shown by the conversation screen; `null` while alone. */
+  readonly peer: SelectedPeer | null;
+  /** Every other participant, for the correspondent picker. */
+  readonly others: readonly SelectedPeer[];
+  /**
+   * Correspondent whose conversation received the latest message not seen
+   * yet because another conversation was shown; `null` when there is none.
+   */
+  readonly unseenFrom: string | null;
+}
+
+/** Snapshot before anything is attached. */
+const EMPTY_SNAPSHOT: EngineSnapshot = {
+  state: null,
+  hasBeenOnline: false,
+  backgroundError: null,
+  leave: 'idle',
+  peer: null,
+  others: [],
+  unseenFrom: null,
+};
+
+/**
+ * Owner of the engine of one identity, shaped as an external store.
+ *
+ * Methods are bound properties, so they can be passed to React as they are.
+ */
+export class EngineHost {
+  /** Room and pseudo the engines of this host run as. */
+  readonly identity: TabIdentity;
+  private readonly factory: EngineFactory;
+  private engine: EngineHandle | null = null;
+  private snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  /** Pseudo the visitor picked in this tab, or `null` to let the rules decide. */
+  private chosen: string | null = null;
+  /** Live messages already counted, as `peer`, direction and identifier. */
+  private readonly knownMessages = new Set<string>();
+  /** Counter of live messages, in the order this tab saw them. */
+  private arrivals = 0;
+  /** Arrival order of the last live message of each conversation. */
+  private readonly recency: Record<string, number> = {};
+  /** Arrival order of the last unseen received message, by correspondent. */
+  private readonly unseen: Record<string, number> = {};
+
+  /**
+   * Prepares a host; no engine exists until `attach`.
+   *
+   * @param identity - Room and pseudo of the tab.
+   * @param factory - Builds the engine; the real one by default.
+   */
+  constructor(identity: TabIdentity, factory: EngineFactory = defaultEngineFactory) {
+    this.identity = identity;
+    this.factory = factory;
+  }
+
+  /**
+   * Creates the engine, subscribes to it and starts it.
+   *
+   * @returns The detach function: unsubscribes and stops the engine,
+   *   keeping every local data.
+   * @remarks Opens IndexedDB and a WebSocket through the engine. A failed
+   *   start needs no handling here: the engine publishes it as a `closed`
+   *   state with reason `failed`, which the screen shows.
+   */
+  attach = (): (() => void) => {
+    const engine = this.factory(this.identity);
+    this.engine = engine;
+    this.receive(engine.getState());
+    const unsubscribeState = engine.subscribe((state) => {
+      this.receive(state);
+    });
+    const unsubscribeEvents = engine.onEvent((event) => {
+      if (event.type === 'error') {
+        console.warn(`Conversation engine background failure (${event.error.code}).`, event.error);
+        this.update({ backgroundError: event.error });
+      }
+    });
+    engine.start().catch(() => {
+      // Already published by the engine as `closed` with reason `failed`.
+    });
+    return () => {
+      unsubscribeState();
+      unsubscribeEvents();
+      if (this.engine === engine) {
+        this.engine = null;
+      }
+      engine.stop().catch((error: unknown) => {
+        console.warn('Stopping the conversation engine failed; local data is kept.', error);
+      });
+    };
+  };
+
+  /**
+   * Subscribes to snapshot changes (for `useSyncExternalStore`).
+   *
+   * @param listener - Called after each change.
+   * @returns The unsubscribe function.
+   */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  /**
+   * Returns the current snapshot (for `useSyncExternalStore`).
+   *
+   * @returns The same object until something changes.
+   */
+  getSnapshot = (): EngineSnapshot => this.snapshot;
+
+  /**
+   * Encrypts and queues a message through the attached engine.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @param text - Text to send.
+   * @returns The message identifier once it is stored.
+   * @throws {ConversationError} What `ConversationEngine.sendMessage` throws.
+   * @throws {Error} When no engine is attached (the screen is unmounting).
+   */
+  sendMessage = (peer: string, text: string): Promise<string> =>
+    this.requireEngine().sendMessage(peer, text);
+
+  /**
+   * Leaves the room: the engine erases keys, sessions and history.
+   *
+   * @returns Resolves once everything is erased.
+   * @throws {ConversationError} `STORAGE_FAILED` when nothing could be erased.
+   * @throws {Error} When no engine is attached.
+   */
+  leave = async (): Promise<void> => {
+    const engine = this.requireEngine();
+    this.update({ leave: 'leaving' });
+    try {
+      await engine.leave();
+    } catch (error) {
+      this.update({ leave: 'failed' });
+      throw error;
+    }
+  };
+
+  /**
+   * Shows the conversation with a correspondent, by the visitor's choice; it
+   * stays shown as long as that correspondent is in the room.
+   *
+   * @param pseudo - Pseudo of the correspondent.
+   */
+  choosePeer = (pseudo: string): void => {
+    this.chosen = pseudo;
+    if (this.snapshot.state !== null) {
+      this.receive(this.snapshot.state);
+    }
+  };
+
+  /** Forgets the background error once the visitor has dismissed it. */
+  dismissBackgroundError = (): void => {
+    this.update({ backgroundError: null });
+  };
+
+  /**
+   * Takes in an engine snapshot: counts the live messages that appeared,
+   * picks the correspondent to show, and remembers the received messages
+   * that arrived in another conversation.
+   *
+   * @param state - New engine snapshot.
+   */
+  private receive(state: ConversationEngineState): void {
+    const arrived: { peer: string; received: boolean }[] = [];
+    for (const [peer, conversation] of Object.entries(state.conversations)) {
+      for (const message of conversation.messages) {
+        // History restored from the key store is not news.
+        if (message.trace.secretsErased) {
+          continue;
+        }
+        const key = `${peer}/${message.direction}/${message.id}`;
+        if (this.knownMessages.has(key)) {
+          continue;
+        }
+        this.knownMessages.add(key);
+        this.arrivals += 1;
+        this.recency[peer] = this.arrivals;
+        arrived.push({ peer, received: message.direction === 'received' });
+      }
+    }
+    const peer = selectPeer(state, this.chosen, this.recency);
+    for (const arrival of arrived) {
+      if (arrival.received && arrival.peer !== peer?.pseudo) {
+        this.unseen[arrival.peer] = this.recency[arrival.peer] ?? this.arrivals;
+      }
+    }
+    if (peer !== null) {
+      // Delete on a plain record: the key is a pseudo, never a prototype name.
+      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+      delete this.unseen[peer.pseudo];
+    }
+    let unseenFrom: string | null = null;
+    let latest = -Infinity;
+    for (const [pseudo, order] of Object.entries(this.unseen)) {
+      if (order > latest) {
+        unseenFrom = pseudo;
+        latest = order;
+      }
+    }
+    this.update({
+      state,
+      hasBeenOnline: this.snapshot.hasBeenOnline || state.connection.status === 'online',
+      peer,
+      others: otherParticipants(state),
+      unseenFrom,
+    });
+  }
+
+  /**
+   * Returns the attached engine.
+   *
+   * @returns The engine.
+   * @throws {Error} When none is attached.
+   */
+  private requireEngine(): EngineHandle {
+    if (this.engine === null) {
+      throw new Error('No conversation engine is attached to this room screen.');
+    }
+    return this.engine;
+  }
+
+  /**
+   * Publishes a new snapshot with some fields changed.
+   *
+   * @param change - Fields to replace.
+   */
+  private update(change: Partial<EngineSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...change };
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+/**
+ * Subscription used while there is no host.
+ *
+ * @returns An unsubscribe function that does nothing.
+ */
+const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
+
+/**
+ * Snapshot getter used while there is no host.
+ *
+ * @returns The empty snapshot.
+ */
+const NO_SNAPSHOT = (): EngineSnapshot => EMPTY_SNAPSHOT;
+
+/**
+ * Attaches a host while the calling component is mounted and reads its snapshot.
+ *
+ * @param host - Host to run; `null` while the visitor has not chosen a pseudo.
+ * @returns The host's snapshot, empty without a host.
+ * @remarks Starts an engine on mount and stops it on unmount or when `host` changes.
+ */
+export function useEngineHost(host: EngineHost | null): EngineSnapshot {
+  useEffect(() => host?.attach(), [host]);
+  return useSyncExternalStore(host?.subscribe ?? NO_SUBSCRIPTION, host?.getSnapshot ?? NO_SNAPSHOT);
+}

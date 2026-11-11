@@ -1,0 +1,41 @@
+/* Modal dialog: overlay shadow with its hairline, veil behind. */
+
+.dialog {
+  width: calc(100% - 2 * var(--page-gutter));
+  max-width: var(--dialog-max-width);
+  padding: var(--space-5);
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-overlay);
+}
+
+.dialog[open] {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.dialog::backdrop {
+  background: var(--color-backdrop);
+}
+
+.dialog__title {
+  font-size: var(--font-size-20);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+}
+
+.dialog__body {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

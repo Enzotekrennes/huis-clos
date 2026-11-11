@@ -4,10 +4,12 @@
  */
 import { expect, test } from '@playwright/test';
 
-test('the page shows the project name', async ({ page }) => {
+test('the home page shows the project name and its warning', async ({ page }) => {
   await page.goto('/');
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Huis clos');
+  await expect(page.getByRole('link', { name: /^Huis clos/ })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(page.getByText('Projet pédagogique, non audité', { exact: true })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
 });
 

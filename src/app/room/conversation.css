@@ -1,0 +1,295 @@
+/*
+ * Conversation screen: full-height grid (strip, header, banners, work area),
+ * thread of bubbles, composer docked at the bottom. The work area already
+ * follows the server-view layout of docs/design.md (column from 1024 px, dock
+ * from 640 to 1023 px) through `.room-screen__work--with-relay`; without the
+ * panel the thread takes the whole area.
+ */
+
+.room-screen {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+
+/* Identity line of the header: "You are Alice · Bob online". */
+.room-who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.room-who__self b {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.room-who__presence {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Presence dot: filled when online, hollow when offline; the text says it too. */
+.room-who__presence::before {
+  content: "";
+  width: var(--presence-dot-size);
+  height: var(--presence-dot-size);
+  flex: none;
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 0 0 var(--presence-ring-width) var(--color-text-muted);
+}
+
+.room-who__presence--online::before {
+  background: var(--color-success);
+  box-shadow: none;
+}
+
+/* Correspondent picker, from two other participants. */
+.room-who__picker {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tap-target);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-field);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--font-size-14);
+  cursor: pointer;
+}
+
+.room-who__picker:hover {
+  border-color: var(--color-text-muted);
+}
+
+.room-who__picker option {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
+/* Work area: thread alone today, server view beside or under it later (T14). */
+.room-screen__work {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .room-screen__work--with-relay {
+    grid-template-rows:
+      minmax(0, 1fr)
+      minmax(var(--relay-dock-min-height), var(--relay-dock-height));
+  }
+}
+
+@media (min-width: 1024px) {
+  .room-screen__work--with-relay {
+    grid-template-columns: minmax(0, 1fr) var(--relay-side-width);
+  }
+}
+
+.room-screen__room {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+.room-screen__leave-error {
+  color: var(--color-error);
+}
+
+.room-screen__leave-error:empty {
+  display: none;
+}
+
+/* Thread. */
+.thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Scrolled thread: the top edge fades so a clipped message reads as "more above". */
+.thread--scrolled {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, currentColor var(--thread-fade));
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor var(--thread-fade));
+}
+
+.thread__inner {
+  max-width: var(--thread-max-width);
+  margin: 0 auto;
+  padding: var(--space-5) var(--page-gutter);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.thread__empty {
+  align-self: center;
+  width: 100%;
+  max-width: var(--event-max-width);
+  font-size: var(--font-size-14);
+  color: var(--color-text-muted);
+}
+
+.thread__empty .card__icon {
+  color: var(--color-accent);
+}
+
+.thread__empty-title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text);
+}
+
+.thread__log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Messages. */
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  max-width: var(--bubble-max-width);
+}
+
+.message--sent {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.message__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-1);
+  font-size: var(--font-size-12);
+  color: var(--color-text-muted);
+}
+
+.message__delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+}
+
+.message--failed .message__delivery {
+  color: var(--color-error);
+}
+
+.message__bubble {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-bubble);
+  background: var(--color-surface-raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.message--sent .message__bubble {
+  background: var(--color-accent-subtle);
+}
+
+.message--failed .message__bubble {
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-error);
+}
+
+.message__failure {
+  font-size: var(--font-size-12);
+  color: var(--color-error);
+}
+
+/* Rejected envelope: error outline, reason, never any text. */
+.message--rejected .message__bubble {
+  display: grid;
+  gap: var(--space-1);
+  background: var(--color-error-subtle);
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-error);
+  white-space: normal;
+}
+
+.message__rejected-title {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--color-error);
+  font-weight: var(--font-weight-medium);
+}
+
+.message__rejected-title .icon {
+  margin-top: var(--space-1);
+}
+
+.message__rejected-note {
+  font-size: var(--font-size-14);
+  color: var(--color-text);
+}
+
+/* Composer. */
+.composer-wrap {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+
+.composer {
+  max-width: var(--thread-max-width);
+  margin: 0 auto;
+  padding: var(--space-3) var(--page-gutter) var(--space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.composer__field {
+  resize: none;
+  field-sizing: content;
+  max-height: var(--composer-max-height);
+  overflow-y: auto;
+}
+
+.composer__hint {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--font-size-12);
+  color: var(--color-text-muted);
+}
+
+.composer__counter {
+  margin-left: auto;
+  font-family: var(--font-mono);
+}
+
+.composer__error {
+  grid-column: 1 / -1;
+  font-size: var(--font-size-14);
+  color: var(--color-error);
+}
+
+.composer__error:empty {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .room-who {
+    gap: var(--space-1);
+  }
+}

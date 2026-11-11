@@ -1,0 +1,15 @@
+/* Room link: read-only field with its copy button, and the copy result. */
+
+.room-link {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.room-link__result {
+  font-size: var(--font-size-14);
+  color: var(--color-success);
+}
+
+.room-link__result:empty {
+  display: none;
+}

@@ -6,6 +6,7 @@
  * missing or extra key against the French dictionary (`strings.fr.ts`).
  * Written as natural English rather than a word-for-word copy of the French.
  */
+import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { AppStrings } from './strings.fr.ts';
 
@@ -16,15 +17,280 @@ const LANGUAGE: LanguageToggleStrings = {
   names: { fr: 'Français', en: 'English' },
 };
 
+/** Why a received envelope was refused, one sentence per engine code. */
+const REJECTIONS: Readonly<Record<RejectionReason, string>> = {
+  INVALID_PAYLOAD: 'the envelope does not follow the expected format.',
+  NO_SESSION: 'there is no session with this sender.',
+  SESSION_SUPERSEDED: 'it belongs to a session dropped after both sides opened one at once.',
+  INVALID_PLAINTEXT: 'the decrypted message does not follow the expected format.',
+  INVALID_INPUT: 'the session-opening header is invalid.',
+  INVALID_PREKEY_SIGNATURE: 'the prekey signature does not match.',
+  INVALID_PUBLIC_KEY: 'a public key in the header is unusable.',
+  UNKNOWN_SIGNED_PREKEY: 'it targets a signed prekey this tab does not know.',
+  UNKNOWN_ONE_TIME_PREKEY: 'it targets a one-time prekey already used or unknown.',
+  AUTHENTICATION_FAILED: 'authentication failed, the message was tampered with.',
+  DUPLICATE_MESSAGE: 'this message was already received: it is a replay.',
+  INVALID_HEADER: 'the message header is invalid.',
+  TOO_MANY_SKIPPED_MESSAGES: 'too many messages are missing before this one.',
+  SENDING_CHAIN_NOT_READY: 'the key chain was not ready.',
+  CHAIN_EXHAUSTED: 'the key chain is exhausted.',
+  INVALID_RATCHET_KEY: 'the Diffie-Hellman key in the header is unusable.',
+  INVALID_STATE: 'the session state is inconsistent.',
+};
+
 /** The English dictionary. */
 export const STRINGS_EN: AppStrings = {
   app: {
     name: 'Huis clos',
+    homeLink: 'Huis clos, back to the home page',
+  },
+
+  documentTitle: {
+    home: 'Huis clos',
+    room: 'Room · Huis clos',
+    chatControl: 'Why Chat Control breaks this model · Huis clos',
+    invalidRoom: 'Invalid room link · Huis clos',
+    error: 'Page not found · Huis clos',
   },
 
   disclaimer: {
     text: 'Educational project, not audited: do not use it for sensitive conversations.',
+    short: 'Educational project, not audited.',
+    title: 'Educational project, not audited',
+    details:
+      'The protocol follows the Signal model (X3DH and Double Ratchet) with well-known primitives, but nobody has audited it. Do not use it for sensitive conversations.',
   },
 
   language: LANGUAGE,
+
+  chatControl: {
+    link: 'Why Chat Control breaks this model',
+    title: 'Why Chat Control breaks this model',
+    pending:
+      'This page is being written. It will show, with sources, where the plaintext lives in an end-to-end encrypted messenger, and where client-side scanning would have to sit.',
+    back: 'Back to the demo',
+  },
+
+  home: {
+    title: 'An end-to-end encrypted messenger, built to be read.',
+    lede: 'Open a room in two tabs, write as Alice and Bob, and watch what the server sees go by: public keys and noise.',
+    create: 'Create a room',
+    howTo: 'Create a room, then open its link in a second tab: one tab plays Alice, the other Bob.',
+    showcase: {
+      title: 'What the demo shows',
+      perMessageKey: {
+        title: 'One key per message',
+        text: 'Teaching mode shows the chain key, the header and the ciphertext of every message, with one sentence to read them.',
+      },
+      serverView: {
+        title: 'What the server sees',
+        text: 'The server view shows exactly what the relay stores and forwards. No plaintext ever goes through it.',
+      },
+      verify: {
+        title: 'Verify, then attack',
+        text: 'Compare your safety numbers, let an intruder step in, simulate a key theft.',
+      },
+    },
+    footer: {
+      license: 'Source code under the MIT license',
+      privacy: 'No trackers, no accounts',
+    },
+  },
+
+  join: {
+    createdStep: 'Room created',
+    linkStep: 'Room link',
+    linkLabel: 'Room link',
+    linkHelp:
+      'Open this link in a second tab to play the other person. The room is erased after 24 h without activity.',
+    copy: 'Copy link',
+    copied: 'Link copied.',
+    copyFailed: 'Cannot copy: select the link and copy it.',
+    pseudoStep: 'Who are you in this tab?',
+    alice: { title: 'Alice', description: 'Opens the conversation' },
+    bob: { title: 'Bob', description: 'May be offline at first' },
+    other: { title: 'Other name', description: 'Your own choice' },
+    customLabel: 'Your name',
+    customHint: '1 to 24 characters: unaccented letters, digits, hyphen or underscore.',
+    errors: {
+      empty: 'Enter a name.',
+      invalid:
+        'This name contains a character that is not allowed: use unaccented letters, digits, a hyphen or an underscore.',
+      taken: (pseudo: string) =>
+        `“${pseudo}” is already in use in this room, by someone else or in another tab of this browser. Choose another name.`,
+    },
+    enter: (pseudo: string) => `Enter as ${pseudo}`,
+    enterGeneric: 'Enter the room',
+    keysHelp: 'Your keys are generated in this tab. Only the public keys go to the relay.',
+    progress: {
+      starting: 'Generating your keys in this tab…',
+      connecting: 'Publishing your public keys on the relay…',
+      reconnecting: (seconds: string) => `The relay does not answer. Retrying in ${seconds} s.`,
+    },
+  },
+
+  room: {
+    youAre: 'You are',
+    heading: (peer: string) => `Conversation with ${peer}`,
+    headingAlone: 'Conversation room',
+    peerPicker: {
+      label: 'Correspondent',
+      online: (peer: string) => `${peer}, online`,
+      offline: (peer: string) => `${peer}, offline`,
+    },
+    newMessage: {
+      title: (peer: string) => `New message from ${peer}`,
+      show: 'Show the conversation',
+    },
+    closed: {
+      title: 'Room closed in this tab',
+      text: 'This tab is no longer connected to the room. Your keys and history, unless they were erased, stay in this browser.',
+    },
+    crash: {
+      title: 'This screen ran into an error',
+      text: 'Some data of the room could not be displayed. Go back home, or, if the error comes back on every load, leave the room and erase the data of this tab.',
+      leave: 'Leave the room and erase my data',
+      failed: 'Erasing failed: nothing was deleted. Try again.',
+    },
+    presence: {
+      online: (peer: string) => `${peer} online`,
+      offline: (peer: string) => `${peer} offline`,
+      alone: 'Alone in the room',
+    },
+    menu: {
+      label: 'More options',
+      leave: 'Leave the room',
+    },
+    leaveDialog: {
+      title: 'Leave the room?',
+      body: 'Your private keys, your sessions and the history of this room will be erased from this browser. This cannot be undone.',
+      relayNote: 'The relay keeps your public keys until the room expires.',
+      cancel: 'Cancel',
+      confirm: 'Leave and erase',
+      failed: 'Erasing failed: nothing was deleted. Try again.',
+    },
+    connection: {
+      starting: 'Opening your keys in this tab…',
+      connecting: 'Connecting to the relay…',
+      reconnectingTitle: 'Connection to the relay lost',
+      causes: {
+        'connect-failed': 'The relay does not answer.',
+        'handshake-failed': 'The connection to the relay did not complete.',
+        'connection-lost': 'The connection to the relay was cut.',
+      },
+      retryIn: (seconds: string, attempt: string) =>
+        `Retrying in ${seconds} s (attempt ${attempt}).`,
+      keepNote: 'Your messages stay in this tab and will leave once reconnected.',
+      announce: {
+        starting: 'Opening your keys.',
+        connecting: 'Connecting to the relay.',
+        online: 'Connected to the relay.',
+        reconnecting: 'Connection to the relay lost, retrying automatically.',
+      },
+    },
+    backgroundError: {
+      title: 'A background operation failed',
+      text: 'No message is lost: the envelope involved will be delivered again. If this keeps happening, reload the page.',
+      dismiss: 'Dismiss',
+    },
+    thread: {
+      label: 'Messages',
+      you: 'You',
+      emptyTitle: 'No messages yet',
+      emptyText: 'The first one will be encrypted before it leaves this tab.',
+      peerOffline: (peer: string) => `${peer} is offline: your messages will wait on the relay.`,
+      waitingTitle: 'Waiting for someone to talk to',
+      waitingText:
+        'Nobody else has entered this room yet. Open its link in a second tab and pick another name.',
+    },
+    message: {
+      delivery: {
+        pending: 'Waiting for the relay',
+        held: 'Held before sending',
+        sent: 'Sent',
+        failed: 'Not sent',
+      },
+      failure: {
+        dropped: 'the envelope was lost on the way.',
+        'relay-refused': 'the relay refused the envelope.',
+        'session-superseded':
+          'it was encrypted in a dropped session; the correspondent cannot read it.',
+        unknown: 'the reason was not kept.',
+      },
+      unknownTime: 'unknown time',
+      rejectedTitle: 'Message rejected.',
+      rejectedBecause: (reason: string) => `Message rejected: ${reason}`,
+      failedBecause: (reason: string) => `Not sent: ${reason}`,
+      rejection: REJECTIONS,
+      sessionContinues: 'No text is shown. The session goes on.',
+    },
+    composer: {
+      label: (peer: string) => `Message to ${peer}`,
+      placeholder: (peer: string) => `Write to ${peer}…`,
+      labelNoPeer: 'Message',
+      placeholderNoPeer: 'Waiting for someone to talk to…',
+      send: 'Send',
+      hint: 'Encrypted in this tab before it is sent.',
+      keys: 'Enter sends, Shift + Enter starts a new line.',
+      limit: (max: string) => `${max} bytes at most per message.`,
+      counter: (used: string, max: string) => `${used} / ${max} bytes`,
+      tooLong: (used: string, max: string) =>
+        `Message too long: ${used} bytes out of ${max} allowed.`,
+      noPeer: 'You can write as soon as someone else enters the room.',
+      errors: {
+        RELAY_OFFLINE:
+          'The relay is unreachable: the first message needs the correspondent’s public keys. Try again once reconnected.',
+        UNKNOWN_PEER: 'This correspondent is not registered in the room.',
+        BUNDLE_REQUEST_FAILED:
+          'The relay did not hand over the correspondent’s public keys. Try again.',
+        INVALID_BUNDLE:
+          'The correspondent’s public keys were refused (invalid signature). No message was sent.',
+        MESSAGE_TOO_LONG: 'Message too long.',
+        STORAGE_FAILED: 'Local storage refused to save. No message was sent.',
+        generic: 'Sending failed. No message was sent.',
+      },
+    },
+  },
+
+  exit: {
+    roomFull: {
+      title: 'Room full',
+      text: 'This room already holds the maximum number of participants. Create a new room to play the demo.',
+    },
+    roomExpired: {
+      title: 'Room expired',
+      text: 'The relay erased this room after 24 h without activity, along with the public keys and envelopes it held. Create a new room to start again.',
+    },
+    sessionReplaced: {
+      title: 'Session opened in another tab',
+      text: (pseudo: string) =>
+        `${pseudo} connected from another tab of this browser, or after a reload. The relay accepts one connection per name, so this tab stepped back.`,
+    },
+    failed: {
+      title: 'Cannot open your keys in this tab',
+      text: 'The browser’s local storage (IndexedDB) refused access. Check that the site may store data, then try again.',
+    },
+    rejected: {
+      title: 'The relay refused this tab',
+      text: (code: string) => `The relay refused the identity of this tab (code ${code}).`,
+    },
+    actions: {
+      home: 'Back to the home page',
+      newRoom: 'Create a new room',
+      resume: 'Resume in this tab',
+      retry: 'Try again',
+    },
+  },
+
+  errors: {
+    invalidRoom: {
+      title: 'Invalid room link',
+      text: 'This link does not hold a valid room identifier. Check that it was copied in full, or create a new room.',
+    },
+    notFound: {
+      title: 'Page not found',
+      text: 'This address does not match any page of the demo.',
+    },
+    home: 'Back to the home page',
+  },
 };

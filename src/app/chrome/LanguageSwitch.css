@@ -1,0 +1,74 @@
+/*
+ * Look of the language selector (a fieldset of two native radios rendered by
+ * features/i18n/LanguageToggle): two joined 44 px segments, the current one
+ * raised with an amber underline. The radios stay in the page, invisible,
+ * so keyboard and screen readers keep their native behaviour.
+ */
+
+.language-switch fieldset {
+  display: inline-flex;
+  margin: 0;
+  padding: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-field);
+  overflow: hidden;
+}
+
+.language-switch legend {
+  /* Kept as the accessible name of the group, hidden on screen. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.language-switch label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap-target);
+  min-height: calc(var(--tap-target) - 2 * var(--border-width));
+  padding: 0 var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.language-switch label + label {
+  border-left: var(--border-width) solid var(--color-border-subtle);
+}
+
+.language-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.language-switch label:hover {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
+.language-switch label:has(:checked) {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: inset 0 calc(-1 * var(--focus-ring-width)) 0 var(--color-accent);
+}
+
+.language-switch label:active {
+  background: var(--color-surface);
+}
+
+.language-switch label:has(:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
