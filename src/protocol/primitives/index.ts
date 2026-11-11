@@ -11,6 +11,7 @@ export { concatBytes, constantTimeEqual } from './bytes.ts';
 export {
   ED25519_SIGNATURE_LENGTH,
   ed25519PrivateKeyToX25519,
+  ed25519PublicKeyFromPrivate,
   ed25519PublicKeyToX25519,
   ed25519Sign,
   ed25519Verify,
@@ -45,4 +46,9 @@ export {
   type X25519PrivateKey,
   type X25519PublicKey,
 } from './types.ts';
-export { generateX25519KeyPair, x25519DiffieHellman, type X25519KeyPair } from './x25519.ts';
+export {
+  generateX25519KeyPair,
+  x25519DiffieHellman,
+  x25519PublicKeyFromPrivate,
+  type X25519KeyPair,
+} from './x25519.ts';

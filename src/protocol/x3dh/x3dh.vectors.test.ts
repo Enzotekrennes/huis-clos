@@ -2,10 +2,11 @@
  * Published X3DH test vectors: generation and replay.
  *
  * The first test builds the vectors from fixed seeds and compares them with
- * `test-vectors/x3dh.json`; run `npx vitest run -u src/protocol/x3dh` to
- * rewrite the file after a deliberate protocol change. The other tests read
- * the published file and replay each vector from its private keys alone, as
- * an independent implementation would.
+ * `test-vectors/x3dh.json`; run
+ * `npx vitest run src/protocol/x3dh/x3dh.vectors.test.ts -u` to rewrite the
+ * file after a deliberate protocol change. The other tests read the published
+ * file and replay each vector from its private keys alone, as an independent
+ * implementation would.
  *
  * The X3DH specification publishes no official vectors, so these are the
  * project's own. Every key in the file is a test key.
@@ -15,14 +16,19 @@ import { describe, expect, it } from 'vitest';
 
 import publishedVectors from '../../../test-vectors/x3dh.json';
 import {
+  asEd25519PrivateKey,
   asEd25519PublicKey,
+  asX25519PrivateKey,
   asX25519PublicKey,
   bytesToHex,
   ed25519PrivateKeyToX25519,
+  ed25519PublicKeyFromPrivate,
   ed25519PublicKeyToX25519,
   generateEd25519KeyPair,
-  generateX25519KeyPair,
   hexToBytes,
+  x25519PublicKeyFromPrivate,
+  type Ed25519KeyPair,
+  type X25519KeyPair,
 } from '../primitives/index.ts';
 import {
   generateRecipientKeys,
@@ -56,6 +62,28 @@ const VECTOR_CASES = [
 function traceHex(trace: X3dhTrace, name: X3dhValueName): string | null {
   const bytes = traceBytes(trace, name);
   return bytes === undefined ? null : bytesToHex(bytes);
+}
+
+/**
+ * Rebuilds an Ed25519 key pair from its private key alone.
+ *
+ * @param privateKeyHex - 32-byte private key (seed), in hex.
+ * @returns The private key and the public key recomputed from it.
+ */
+function ed25519KeyPairOf(privateKeyHex: string): Ed25519KeyPair {
+  const privateKey = asEd25519PrivateKey(hexToBytes(privateKeyHex));
+  return { privateKey, publicKey: ed25519PublicKeyFromPrivate(privateKey) };
+}
+
+/**
+ * Rebuilds an X25519 key pair from its private key alone.
+ *
+ * @param privateKeyHex - 32-byte private key, in hex.
+ * @returns The private key and the public key recomputed from it.
+ */
+function x25519KeyPairOf(privateKeyHex: string): X25519KeyPair {
+  const privateKey = asX25519PrivateKey(hexToBytes(privateKeyHex));
+  return { privateKey, publicKey: x25519PublicKeyFromPrivate(privateKey) };
 }
 
 /**
@@ -194,12 +222,12 @@ describe('published X3DH vectors', () => {
     const { alice, bob, initialHeader, intermediate } = vector;
     // Key pairs are rebuilt from the private keys alone; the public keys of
     // the file are then checked against them.
-    const aliceIdentity = generateEd25519KeyPair(() => hexToBytes(alice.identityKey.privateKey));
+    const aliceIdentity = ed25519KeyPairOf(alice.identityKey.privateKey);
     const bobKeys: RecipientPrivateKeys = {
-      identityKeyPair: generateEd25519KeyPair(() => hexToBytes(bob.identityKey.privateKey)),
+      identityKeyPair: ed25519KeyPairOf(bob.identityKey.privateKey),
       signedPrekey: {
         id: bob.signedPrekey.id,
-        keyPair: generateX25519KeyPair(() => hexToBytes(bob.signedPrekey.privateKey)),
+        keyPair: x25519KeyPairOf(bob.signedPrekey.privateKey),
         signature: hexToBytes(bob.signedPrekey.signature),
       },
       oneTimePrekeys:
@@ -208,7 +236,7 @@ describe('published X3DH vectors', () => {
           : [
               {
                 id: bob.oneTimePrekey.id,
-                keyPair: generateX25519KeyPair(() => hexToBytes(bob.oneTimePrekey.privateKey)),
+                keyPair: x25519KeyPairOf(bob.oneTimePrekey.privateKey),
               },
             ],
     };

@@ -1,6 +1,6 @@
 /**
- * Tests of X25519 against the RFC 7748 vectors, plus key generation and the
- * rejection of low-order peer keys.
+ * Tests of X25519 against the RFC 7748 vectors, plus key generation, public
+ * key derivation and the rejection of low-order peer keys.
  */
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import {
   hexToBytes,
   PrimitiveError,
   x25519DiffieHellman,
+  x25519PublicKeyFromPrivate,
 } from './index.ts';
 
 /**
@@ -127,6 +128,30 @@ describe('generateX25519KeyPair', () => {
     expect(thrownCode(() => generateX25519KeyPair(() => new Uint8Array(16)))).toBe(
       'INVALID_LENGTH',
     );
+  });
+});
+
+describe('x25519PublicKeyFromPrivate', () => {
+  it.each([
+    ['Alice', RFC7748_DH_VECTOR.alicePrivate, RFC7748_DH_VECTOR.alicePublic],
+    ['Bob', RFC7748_DH_VECTOR.bobPrivate, RFC7748_DH_VECTOR.bobPublic],
+  ])('gives the public key of %s in RFC 7748 §6.1', (_name, privateKey, publicKey) => {
+    const derived = x25519PublicKeyFromPrivate(asX25519PrivateKey(hexToBytes(privateKey)));
+
+    expect(bytesToHex(derived)).toBe(publicKey);
+  });
+
+  it('agrees with key generation on a random key pair', () => {
+    const { privateKey, publicKey } = generateX25519KeyPair();
+
+    expect(bytesToHex(x25519PublicKeyFromPrivate(privateKey))).toBe(bytesToHex(publicKey));
+  });
+
+  it('rejects a private key that is not 32 bytes', () => {
+    // The brand is compile-time only: a short key can still arrive at run time.
+    const shortKey = new Uint8Array(31) as Parameters<typeof x25519PublicKeyFromPrivate>[0];
+
+    expect(thrownCode(() => x25519PublicKeyFromPrivate(shortKey))).toBe('INVALID_LENGTH');
   });
 });
 

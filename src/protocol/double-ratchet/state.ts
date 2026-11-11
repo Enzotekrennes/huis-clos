@@ -17,12 +17,11 @@ import {
   asX25519PublicKey,
   bytesToHex,
   constantTimeEqual,
-  generateX25519KeyPair,
   hexToBytes,
   KEY_LENGTH,
+  x25519PublicKeyFromPrivate,
   type SymmetricKey,
   type X25519KeyPair,
-  type X25519PrivateKey,
   type X25519PublicKey,
 } from '../primitives/index.ts';
 
@@ -167,19 +166,6 @@ function nullableSymmetricKey(hex: string | null): SymmetricKey | null {
 }
 
 /**
- * Recomputes the public key of a private ratchet key, to detect a stored pair
- * whose halves do not match.
- *
- * @param privateKey - Stored private key.
- * @returns The public key it actually corresponds to.
- */
-function derivePublicKey(privateKey: X25519PrivateKey): X25519PublicKey {
-  // The primitives layer derives a public key only through key generation;
-  // feeding it the stored private key as the "random" bytes reproduces the pair.
-  return generateX25519KeyPair(() => privateKey).publicKey;
-}
-
-/**
  * Checks the relations between fields that the schema cannot express.
  *
  * @param state - Decoded state.
@@ -188,7 +174,9 @@ function derivePublicKey(privateKey: X25519PrivateKey): X25519PublicKey {
  *   skipped keys target the same message.
  */
 function assertConsistent(state: RatchetState): void {
-  if (!constantTimeEqual(derivePublicKey(state.dhSelf.privateKey), state.dhSelf.publicKey)) {
+  if (
+    !constantTimeEqual(x25519PublicKeyFromPrivate(state.dhSelf.privateKey), state.dhSelf.publicKey)
+  ) {
     throw invalidState('the local ratchet public key does not match its private key');
   }
   const hasRemoteKey = state.dhRemotePublicKey !== null;

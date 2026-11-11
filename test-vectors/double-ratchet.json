@@ -1,0 +1,1056 @@
+{
+  "description": "Deterministic Double Ratchet test vectors of the Huis clos protocol library. The Double Ratchet specification publishes none; these are produced by this implementation from fixed seeds. See README.md in this folder for the format.",
+  "warning": "TEST KEYS ONLY. Every private key, chain key and message key in this file is public by definition. Never use any of them outside tests.",
+  "generatedBy": "src/protocol/double-ratchet/double-ratchet.vectors.test.ts",
+  "encoding": "Every byte string is lowercase hexadecimal.",
+  "parameters": {
+    "dh": "X25519 (RFC 7748)",
+    "kdfRootKey": "HKDF-SHA-256(ikm = DH output, salt = root key, info = ASCII \"huis-clos/double-ratchet/v1/root-key\", length = 64) = new root key (32 bytes) || chain key (32 bytes)",
+    "kdfChainKey": "message key = HMAC-SHA-256(key = chain key, data = 0x01); next chain key = HMAC-SHA-256(key = chain key, data = 0x02)",
+    "cipherKeys": "HKDF-SHA-256(ikm = message key, salt = 32 zero bytes, info = ASCII \"huis-clos/double-ratchet/v1/message-keys\", length = 56) = AEAD key (32 bytes) || nonce (24 bytes)",
+    "aead": "XChaCha20-Poly1305; ciphertext = encrypted bytes || 16-byte tag",
+    "associatedData": "session associated data || encoded header",
+    "header": "ratchet public key (32 bytes) || PN, previous chain length (uint32 big-endian) || N, message number (uint32 big-endian); 40 bytes, sent in the clear",
+    "headerEncryption": "none",
+    "maxSkip": 1000,
+    "x3dhInfo": "HuisClos_X3DH_X25519_SHA-256_v1"
+  },
+  "conversation": {
+    "name": "scripted-conversation",
+    "covers": [
+      "several messages in a row (A1, A2)",
+      "alternation, one Diffie-Hellman ratchet step per change of direction (B1, A3, B2)",
+      "out of order inside one chain (A6 before A5)",
+      "out of order across a Diffie-Hellman ratchet step (B5 before B4)",
+      "lost message (A9), whose key remains in the final state of bob"
+    ],
+    "session": {
+      "sharedKey": "39a70df1231ac1eaac6d0d05ec84c40d1d3a0f6408c8ccc168d69444007e8ffd",
+      "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0",
+      "bobRatchetKeyPair": {
+        "privateKey": "76fa040e581df7edd6afe3d85dd8baff21cacb7608c598bd8c27774434952df9",
+        "publicKey": "1cbcd206375cbb0b2190a2be6bb0125af6d85769d2f864fcec4371cf2048c949"
+      },
+      "aliceRatchetPrivateKeys": [
+        "a920b6b6eaf8887a6cadbcf168efcf4869dcbeee97f163f5438d778d046e1419",
+        "36ccb345f1a0168a77d816eaa380ddbd86d3ca5bd1563749ef786c47ae4bae74",
+        "ecbb9473fec077cf3ccac9e917e3086e8c748d324e79fe88d47963fa97a15ca7",
+        "f181a25f957d77bcccaaa15fed561216e285c58774856668582cc97d7069520c",
+        "1f831275dcfe028bac80497448bd2f42895cd15a5cbc15db6c9548be3aef9ee3",
+        "ffd83ac3bbb2c19dec3c0bc986491fa8e8afafcc6631e745c6687aba59a1ec48"
+      ],
+      "bobRatchetPrivateKeys": [
+        "6c707a51bd17db73d13bef4e5049111f060edc14c7dff4e5817de72d8b53a604",
+        "a19274ec891b3134d197d3747b2e6aa23107db009d91fd9caab6659700001376",
+        "238718b08ab91b3fb8ac87b7b0850eb64633559d6e49403aa48cea0cb97be93d",
+        "08baf72bb3e6d706b3b35731c9a02eae948b7bbd63bc6526a5660c897beab26b",
+        "d0877633b6b9f454f4f4340c472d82f3b43c5c2715cdcdab699161380af5325e"
+      ],
+      "aliceInitialization": {
+        "ratchetKeyPair": {
+          "privateKey": "a920b6b6eaf8887a6cadbcf168efcf4869dcbeee97f163f5438d778d046e1419",
+          "publicKey": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c578"
+        },
+        "dhOutput": "c37ec57ffb72ad0a077254621a6fdf863a1d67e9f7402f888f938caa5c2cd467",
+        "rootKey": "3f8ef0064b7adebda156b746177e834b296880bb0fab9b2a16a69c74b7c10084",
+        "sendingChainKey": "02d3224990bf076d67aee66f9d79c033a9e9dbcf607eddba8209d12479ec83df"
+      }
+    },
+    "events": [
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A1",
+        "plaintextUtf8": "Hello Bob.",
+        "plaintext": "48656c6c6f20426f622e",
+        "chainKeyBefore": "02d3224990bf076d67aee66f9d79c033a9e9dbcf607eddba8209d12479ec83df",
+        "messageKey": "2d667304f3bd20f630a497312dfd816f339394a3656ebbfa294cf04f578be595",
+        "chainKeyAfter": "9af925732c85a4c22062f5d9103b64e286066319fbb6bf72e73dcb7987061a33",
+        "aeadKey": "94ae595741a82c928d4b8601f19b439d4d0c82813a4b37c4fab5a792da28931c",
+        "nonce": "78bc935324644d94cc1231cf0ea0ad0d467bca47128ce56c",
+        "header": {
+          "dhPublicKey": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c578",
+          "previousChainLength": 0,
+          "messageNumber": 0,
+          "encoded": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000000",
+        "ciphertext": "6ae480aa82c62771cf1687ff645c697b79eb99ff484ca1efd06c"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A2",
+        "plaintextUtf8": "Are you there?",
+        "plaintext": "41726520796f752074686572653f",
+        "chainKeyBefore": "9af925732c85a4c22062f5d9103b64e286066319fbb6bf72e73dcb7987061a33",
+        "messageKey": "4b576857d4086adad9bee0f23e4788685ec1ae6cd9865633a941c884657ffd3e",
+        "chainKeyAfter": "43ff4f612a011245484ea10f7c8fdd962de63ba0e3857b3386c74baaf1ed833d",
+        "aeadKey": "cef236bc1b472b51d0bb4284ba8259e315dd4d3188a934668a07a4a55c5f26b1",
+        "nonce": "68449b23f5f589d65408e85a5aa4ff057b10f3522f43ec0a",
+        "header": {
+          "dhPublicKey": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c578",
+          "previousChainLength": 0,
+          "messageNumber": 1,
+          "encoded": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000001"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000001",
+        "ciphertext": "bcaea27db2d68c07344ba6a5f49669e59192bcf69b1fdebfbf8c7c24016f"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A1",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c578",
+          "receivingChain": {
+            "dhOutput": "c37ec57ffb72ad0a077254621a6fdf863a1d67e9f7402f888f938caa5c2cd467",
+            "rootKeyBefore": "39a70df1231ac1eaac6d0d05ec84c40d1d3a0f6408c8ccc168d69444007e8ffd",
+            "rootKeyAfter": "3f8ef0064b7adebda156b746177e834b296880bb0fab9b2a16a69c74b7c10084",
+            "chainKey": "02d3224990bf076d67aee66f9d79c033a9e9dbcf607eddba8209d12479ec83df"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "6c707a51bd17db73d13bef4e5049111f060edc14c7dff4e5817de72d8b53a604",
+            "publicKey": "a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f33923"
+          },
+          "sendingChain": {
+            "dhOutput": "7e13fabab2188a76801afe485a1f82b475761d504cefa037f8a9e6f77b1f6b2b",
+            "rootKeyBefore": "3f8ef0064b7adebda156b746177e834b296880bb0fab9b2a16a69c74b7c10084",
+            "rootKeyAfter": "7008a3106c6c841435c450c90e8f5f40afb18abb669cc36f9ea77a2d7c7b50bb",
+            "chainKey": "99871b0312dbb981359ae61d7a3dc749997e8e5e9144d720620f46f15326a263"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "02d3224990bf076d67aee66f9d79c033a9e9dbcf607eddba8209d12479ec83df",
+        "chainKeyAfter": "9af925732c85a4c22062f5d9103b64e286066319fbb6bf72e73dcb7987061a33",
+        "messageKey": "2d667304f3bd20f630a497312dfd816f339394a3656ebbfa294cf04f578be595",
+        "aeadKey": "94ae595741a82c928d4b8601f19b439d4d0c82813a4b37c4fab5a792da28931c",
+        "nonce": "78bc935324644d94cc1231cf0ea0ad0d467bca47128ce56c",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000000",
+        "plaintext": "48656c6c6f20426f622e"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A2",
+        "dhRatchet": null,
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "9af925732c85a4c22062f5d9103b64e286066319fbb6bf72e73dcb7987061a33",
+        "chainKeyAfter": "43ff4f612a011245484ea10f7c8fdd962de63ba0e3857b3386c74baaf1ed833d",
+        "messageKey": "4b576857d4086adad9bee0f23e4788685ec1ae6cd9865633a941c884657ffd3e",
+        "aeadKey": "cef236bc1b472b51d0bb4284ba8259e315dd4d3188a934668a07a4a55c5f26b1",
+        "nonce": "68449b23f5f589d65408e85a5aa4ff057b10f3522f43ec0a",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0841d37e1ca2e998c441d005bfd88510220f5a96bd336822e024e472f7c36c5780000000000000001",
+        "plaintext": "41726520796f752074686572653f"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B1",
+        "plaintextUtf8": "Yes, I am here.",
+        "plaintext": "5965732c204920616d20686572652e",
+        "chainKeyBefore": "99871b0312dbb981359ae61d7a3dc749997e8e5e9144d720620f46f15326a263",
+        "messageKey": "60615bad2a60751f8aa72d8ecfe7562bdb5140e1a4d2ca7ea810403d812e0880",
+        "chainKeyAfter": "0f72b168262d278f8387a39dc5ecf0b84712c5112f00ea9581782dc44dab9f31",
+        "aeadKey": "c52978a2ab2f089a148140aa3a41d5c550ce3dd5b6ebde50671ece8afc7c6485",
+        "nonce": "e92969de4138200c81729ed93ca1655809220284cac0ed01",
+        "header": {
+          "dhPublicKey": "a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f33923",
+          "previousChainLength": 0,
+          "messageNumber": 0,
+          "encoded": "a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f339230000000000000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f339230000000000000000",
+        "ciphertext": "6c9cbe0c0633d3598f085acfe08f254b4d7ee1c67dfa5d9b65054f48a60262"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B1",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f33923",
+          "receivingChain": {
+            "dhOutput": "7e13fabab2188a76801afe485a1f82b475761d504cefa037f8a9e6f77b1f6b2b",
+            "rootKeyBefore": "3f8ef0064b7adebda156b746177e834b296880bb0fab9b2a16a69c74b7c10084",
+            "rootKeyAfter": "7008a3106c6c841435c450c90e8f5f40afb18abb669cc36f9ea77a2d7c7b50bb",
+            "chainKey": "99871b0312dbb981359ae61d7a3dc749997e8e5e9144d720620f46f15326a263"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "36ccb345f1a0168a77d816eaa380ddbd86d3ca5bd1563749ef786c47ae4bae74",
+            "publicKey": "5e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b"
+          },
+          "sendingChain": {
+            "dhOutput": "ecf5e1461d157d62d34a6d0b67679ce9a9e044ac6f3ce0aaef6106890a056e2b",
+            "rootKeyBefore": "7008a3106c6c841435c450c90e8f5f40afb18abb669cc36f9ea77a2d7c7b50bb",
+            "rootKeyAfter": "45850e3b2ad14237f4cb01cd9466cb9584dd7fbea4a1ce5b088b2a815e000182",
+            "chainKey": "0c6c77516a2a6aa19f55e5c5bec10cc2ac7903d9eb3376c8267a671137602511"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "99871b0312dbb981359ae61d7a3dc749997e8e5e9144d720620f46f15326a263",
+        "chainKeyAfter": "0f72b168262d278f8387a39dc5ecf0b84712c5112f00ea9581782dc44dab9f31",
+        "messageKey": "60615bad2a60751f8aa72d8ecfe7562bdb5140e1a4d2ca7ea810403d812e0880",
+        "aeadKey": "c52978a2ab2f089a148140aa3a41d5c550ce3dd5b6ebde50671ece8afc7c6485",
+        "nonce": "e92969de4138200c81729ed93ca1655809220284cac0ed01",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0a40fd0c32a4f5a88975e92cb5ec63cb311923185f00b7d885a8ef43141f339230000000000000000",
+        "plaintext": "5965732c204920616d20686572652e"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A3",
+        "plaintextUtf8": "Good. One question.",
+        "plaintext": "476f6f642e204f6e65207175657374696f6e2e",
+        "chainKeyBefore": "0c6c77516a2a6aa19f55e5c5bec10cc2ac7903d9eb3376c8267a671137602511",
+        "messageKey": "f9be626052b2b846badb76afefdea27f292a49ef613399103a40fe1f0093fa0d",
+        "chainKeyAfter": "dfbb23b7fa631f47ed5c3a6894a0298db587ce3a4f0545561034a33cecf883ee",
+        "aeadKey": "0e59b00ef3dd789bdc4851d1e543d92e9b98b93fe5a059fba60a54cdf6ab7796",
+        "nonce": "48b1754280eff2afef72da5484121a686e412a09d74b4fc3",
+        "header": {
+          "dhPublicKey": "5e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b",
+          "previousChainLength": 2,
+          "messageNumber": 0,
+          "encoded": "5e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b0000000200000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b05e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b0000000200000000",
+        "ciphertext": "dc064e96792b26433253ed910a46289f3771e7cbbbf8eed77d65441ec572ec7a605e5a"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A3",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "5e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b",
+          "receivingChain": {
+            "dhOutput": "ecf5e1461d157d62d34a6d0b67679ce9a9e044ac6f3ce0aaef6106890a056e2b",
+            "rootKeyBefore": "7008a3106c6c841435c450c90e8f5f40afb18abb669cc36f9ea77a2d7c7b50bb",
+            "rootKeyAfter": "45850e3b2ad14237f4cb01cd9466cb9584dd7fbea4a1ce5b088b2a815e000182",
+            "chainKey": "0c6c77516a2a6aa19f55e5c5bec10cc2ac7903d9eb3376c8267a671137602511"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "a19274ec891b3134d197d3747b2e6aa23107db009d91fd9caab6659700001376",
+            "publicKey": "d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad4524"
+          },
+          "sendingChain": {
+            "dhOutput": "c83fd96534890944a61fc5d20b1d6bee5c7842b59aae4a07406d8880038e7668",
+            "rootKeyBefore": "45850e3b2ad14237f4cb01cd9466cb9584dd7fbea4a1ce5b088b2a815e000182",
+            "rootKeyAfter": "be9591083ad037a35a3f5dd078bce6776f956d5604e09b2b45a2ac53b28b1551",
+            "chainKey": "9e707a3fdb1d31ea2ca1593767c89772a6ce268d41bce61e346680b38c29d9dc"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "0c6c77516a2a6aa19f55e5c5bec10cc2ac7903d9eb3376c8267a671137602511",
+        "chainKeyAfter": "dfbb23b7fa631f47ed5c3a6894a0298db587ce3a4f0545561034a33cecf883ee",
+        "messageKey": "f9be626052b2b846badb76afefdea27f292a49ef613399103a40fe1f0093fa0d",
+        "aeadKey": "0e59b00ef3dd789bdc4851d1e543d92e9b98b93fe5a059fba60a54cdf6ab7796",
+        "nonce": "48b1754280eff2afef72da5484121a686e412a09d74b4fc3",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b05e6c6696a300ecf22719f5a8718e722b2a4a49faef0093d8a7d9402c1e99c94b0000000200000000",
+        "plaintext": "476f6f642e204f6e65207175657374696f6e2e"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B2",
+        "plaintextUtf8": "Go ahead.",
+        "plaintext": "476f2061686561642e",
+        "chainKeyBefore": "9e707a3fdb1d31ea2ca1593767c89772a6ce268d41bce61e346680b38c29d9dc",
+        "messageKey": "fe0abf13454725824022224ea85529fa72029266536762b915e84c95e81a4961",
+        "chainKeyAfter": "31c808963514bf57ef479598c54bf38338c3821dd08aedf0d6fa8570cb3e46cc",
+        "aeadKey": "9494d48602a231345221cdc7d570066338144fb2c7f332d41388f5640af9bdbe",
+        "nonce": "60e332ac2aa108d3e9a9b9b5308cdf57cc68b279174633f6",
+        "header": {
+          "dhPublicKey": "d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad4524",
+          "previousChainLength": 1,
+          "messageNumber": 0,
+          "encoded": "d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad45240000000100000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad45240000000100000000",
+        "ciphertext": "82b63a7ef010cba62bf621c5c53d46b5e83af28545726267ab"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B2",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad4524",
+          "receivingChain": {
+            "dhOutput": "c83fd96534890944a61fc5d20b1d6bee5c7842b59aae4a07406d8880038e7668",
+            "rootKeyBefore": "45850e3b2ad14237f4cb01cd9466cb9584dd7fbea4a1ce5b088b2a815e000182",
+            "rootKeyAfter": "be9591083ad037a35a3f5dd078bce6776f956d5604e09b2b45a2ac53b28b1551",
+            "chainKey": "9e707a3fdb1d31ea2ca1593767c89772a6ce268d41bce61e346680b38c29d9dc"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "ecbb9473fec077cf3ccac9e917e3086e8c748d324e79fe88d47963fa97a15ca7",
+            "publicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e"
+          },
+          "sendingChain": {
+            "dhOutput": "8ac5a5e7d99750d9fbc4d83369c125e29921a6a203ac19035f243275470f6620",
+            "rootKeyBefore": "be9591083ad037a35a3f5dd078bce6776f956d5604e09b2b45a2ac53b28b1551",
+            "rootKeyAfter": "81653d830e42ff168ad75c934e8f819da14a0ba89057acbb4b28777a89593f4e",
+            "chainKey": "2a089b1e438cf3133941e0b6d0f62c90dc09f761a3a99c11336416d04bcc06be"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "9e707a3fdb1d31ea2ca1593767c89772a6ce268d41bce61e346680b38c29d9dc",
+        "chainKeyAfter": "31c808963514bf57ef479598c54bf38338c3821dd08aedf0d6fa8570cb3e46cc",
+        "messageKey": "fe0abf13454725824022224ea85529fa72029266536762b915e84c95e81a4961",
+        "aeadKey": "9494d48602a231345221cdc7d570066338144fb2c7f332d41388f5640af9bdbe",
+        "nonce": "60e332ac2aa108d3e9a9b9b5308cdf57cc68b279174633f6",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0d8832977a07c473b18d8ae92d48317c5a86a66e1a00c0f054240bcf2c9ad45240000000100000000",
+        "plaintext": "476f2061686561642e"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A4",
+        "plaintextUtf8": "Who holds the keys?",
+        "plaintext": "57686f20686f6c647320746865206b6579733f",
+        "chainKeyBefore": "2a089b1e438cf3133941e0b6d0f62c90dc09f761a3a99c11336416d04bcc06be",
+        "messageKey": "3a82f7b8114e2f5274c8971116fc392ffd357952bcce3d0c271efc2e071db0ec",
+        "chainKeyAfter": "8f42bb43adff5729112e6a8e5529e520d59a6decfb4fea03c2d721116951dce3",
+        "aeadKey": "d0ce36156aa754e5a8a3e4e55465a715575ca90cf96b96d469f012684b257fe0",
+        "nonce": "4e6bb94238c071fa092300e18ad68e207ad784fd7f3b5e8f",
+        "header": {
+          "dhPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+          "previousChainLength": 1,
+          "messageNumber": 0,
+          "encoded": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000000",
+        "ciphertext": "97017a38e39e663a72a148ddb4302f40f153528eb65223b9c8bb6fecbb74410f400299"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A5",
+        "plaintextUtf8": "Who sees the plaintext?",
+        "plaintext": "57686f20736565732074686520706c61696e746578743f",
+        "chainKeyBefore": "8f42bb43adff5729112e6a8e5529e520d59a6decfb4fea03c2d721116951dce3",
+        "messageKey": "901a45fcedb4748bfa8e5e15f27561d73e9d3d6d28034d2cd9cce86143460e33",
+        "chainKeyAfter": "542657c3311f15a1ab7e0bc92d504ceb29ff64143917fa3174876b1e0d1c2edf",
+        "aeadKey": "bc22a38d3020219ff0d55eef27a6b349cda96c1e8ca97080a4274e40a48e0b2e",
+        "nonce": "36f17118944a4beb18e892b79c2db7128a4a4494bc3bd913",
+        "header": {
+          "dhPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+          "previousChainLength": 1,
+          "messageNumber": 1,
+          "encoded": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000001"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000001",
+        "ciphertext": "42d7d1a536e90551dd32d12a591f48c6ca35933baf97c7c7dee251db2e54db3a06c53cd96f7466"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A6",
+        "plaintextUtf8": "Where could a scan take place?",
+        "plaintext": "576865726520636f756c642061207363616e2074616b6520706c6163653f",
+        "chainKeyBefore": "542657c3311f15a1ab7e0bc92d504ceb29ff64143917fa3174876b1e0d1c2edf",
+        "messageKey": "18adba9c801f2a139eb1840c501045f0b4779cd502a93bfaf75f289b86b9366a",
+        "chainKeyAfter": "17d317e287d7f69483d24d424a83da8c5a0381d95b0fd27752d40575b59f2370",
+        "aeadKey": "f8e1675c2cbd3868bfca34c89effbb4ae6dfc91c2228d39ac681a7379fec993e",
+        "nonce": "47379a97ccad942a065ccc278f120a06de13bde2cbae7def",
+        "header": {
+          "dhPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+          "previousChainLength": 1,
+          "messageNumber": 2,
+          "encoded": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000002"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000002",
+        "ciphertext": "88b002b5ee721bc03b6e63d258ca3de6865e8c8b0b19263ce275dacfa0e5515b61d41514a948c932a8ce1e53bfc2"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A7",
+        "plaintextUtf8": "That makes three questions.",
+        "plaintext": "54686174206d616b6573207468726565207175657374696f6e732e",
+        "chainKeyBefore": "17d317e287d7f69483d24d424a83da8c5a0381d95b0fd27752d40575b59f2370",
+        "messageKey": "4b8ca94461916acef02bf5339984c70fb0cfb7e15a047e951bb7f5aee780ca09",
+        "chainKeyAfter": "b9a4da5c773684c5ac1fa02366b74e2b5a0d460abbef4a37b33e1b9ae0b141b6",
+        "aeadKey": "99aa53a76313fae9aefe7f577245afee607f6649188a1628328384d58a8c5e50",
+        "nonce": "821208b9503df5735d6c78626c139050d5e1cc7cc64f9715",
+        "header": {
+          "dhPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+          "previousChainLength": 1,
+          "messageNumber": 3,
+          "encoded": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000003"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000003",
+        "ciphertext": "7a2563600a2bf8cc96b0306089fd1f6c9931c6053331a7fb7749fa491d4ef972b3e670c16242e30754bd84"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A4",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+          "receivingChain": {
+            "dhOutput": "8ac5a5e7d99750d9fbc4d83369c125e29921a6a203ac19035f243275470f6620",
+            "rootKeyBefore": "be9591083ad037a35a3f5dd078bce6776f956d5604e09b2b45a2ac53b28b1551",
+            "rootKeyAfter": "81653d830e42ff168ad75c934e8f819da14a0ba89057acbb4b28777a89593f4e",
+            "chainKey": "2a089b1e438cf3133941e0b6d0f62c90dc09f761a3a99c11336416d04bcc06be"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "238718b08ab91b3fb8ac87b7b0850eb64633559d6e49403aa48cea0cb97be93d",
+            "publicKey": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c8553"
+          },
+          "sendingChain": {
+            "dhOutput": "020dfa4086443b7bbb69d498a80ed2ff7715c66069d9c17b4717a121c88fd10a",
+            "rootKeyBefore": "81653d830e42ff168ad75c934e8f819da14a0ba89057acbb4b28777a89593f4e",
+            "rootKeyAfter": "fc17b1c80fdde92c820605c1f36edda378d39c4e63f604c64d9cf02aeccceb38",
+            "chainKey": "b2d3260174c95fd7aa5ab1d99f2d4958d7b5f738215959811abfa58c254ead2f"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "2a089b1e438cf3133941e0b6d0f62c90dc09f761a3a99c11336416d04bcc06be",
+        "chainKeyAfter": "8f42bb43adff5729112e6a8e5529e520d59a6decfb4fea03c2d721116951dce3",
+        "messageKey": "3a82f7b8114e2f5274c8971116fc392ffd357952bcce3d0c271efc2e071db0ec",
+        "aeadKey": "d0ce36156aa754e5a8a3e4e55465a715575ca90cf96b96d469f012684b257fe0",
+        "nonce": "4e6bb94238c071fa092300e18ad68e207ad784fd7f3b5e8f",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000000",
+        "plaintext": "57686f20686f6c647320746865206b6579733f"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A6",
+        "dhRatchet": null,
+        "skippedKeysStored": [
+          {
+            "ratchetPublicKey": "9e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e",
+            "chainKeyBefore": "8f42bb43adff5729112e6a8e5529e520d59a6decfb4fea03c2d721116951dce3",
+            "chainKeyAfter": "542657c3311f15a1ab7e0bc92d504ceb29ff64143917fa3174876b1e0d1c2edf",
+            "keys": [
+              {
+                "messageNumber": 1,
+                "messageKey": "901a45fcedb4748bfa8e5e15f27561d73e9d3d6d28034d2cd9cce86143460e33"
+              }
+            ]
+          }
+        ],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "542657c3311f15a1ab7e0bc92d504ceb29ff64143917fa3174876b1e0d1c2edf",
+        "chainKeyAfter": "17d317e287d7f69483d24d424a83da8c5a0381d95b0fd27752d40575b59f2370",
+        "messageKey": "18adba9c801f2a139eb1840c501045f0b4779cd502a93bfaf75f289b86b9366a",
+        "aeadKey": "f8e1675c2cbd3868bfca34c89effbb4ae6dfc91c2228d39ac681a7379fec993e",
+        "nonce": "47379a97ccad942a065ccc278f120a06de13bde2cbae7def",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000002",
+        "plaintext": "576865726520636f756c642061207363616e2074616b6520706c6163653f"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A5",
+        "dhRatchet": null,
+        "skippedKeysStored": [],
+        "messageKeySource": "skipped-key",
+        "chainKeyBefore": null,
+        "chainKeyAfter": null,
+        "messageKey": "901a45fcedb4748bfa8e5e15f27561d73e9d3d6d28034d2cd9cce86143460e33",
+        "aeadKey": "bc22a38d3020219ff0d55eef27a6b349cda96c1e8ca97080a4274e40a48e0b2e",
+        "nonce": "36f17118944a4beb18e892b79c2db7128a4a4494bc3bd913",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000001",
+        "plaintext": "57686f20736565732074686520706c61696e746578743f"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A7",
+        "dhRatchet": null,
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "17d317e287d7f69483d24d424a83da8c5a0381d95b0fd27752d40575b59f2370",
+        "chainKeyAfter": "b9a4da5c773684c5ac1fa02366b74e2b5a0d460abbef4a37b33e1b9ae0b141b6",
+        "messageKey": "4b8ca94461916acef02bf5339984c70fb0cfb7e15a047e951bb7f5aee780ca09",
+        "aeadKey": "99aa53a76313fae9aefe7f577245afee607f6649188a1628328384d58a8c5e50",
+        "nonce": "821208b9503df5735d6c78626c139050d5e1cc7cc64f9715",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b09e3408aeef33cc690ce2dec7031cc2a4f8d2803071e76f417902af5a5512910e0000000100000003",
+        "plaintext": "54686174206d616b6573207468726565207175657374696f6e732e"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B3",
+        "plaintextUtf8": "We hold the keys.",
+        "plaintext": "576520686f6c6420746865206b6579732e",
+        "chainKeyBefore": "b2d3260174c95fd7aa5ab1d99f2d4958d7b5f738215959811abfa58c254ead2f",
+        "messageKey": "87d23cc087bb99ab1623685a4f1076f0f01482112a57178bee08579940a9c885",
+        "chainKeyAfter": "4660d49cbbe588369a7d9a89f7413411acdda996d959a7ba9ee09c2635d17c5f",
+        "aeadKey": "d3a954b948bf1efe8d6a8b22b6e81abb288bb8d4e1ee6067f0773bb8a5f8cfc2",
+        "nonce": "2bf8ca78906a81a0c58f017da6fe74740e354359d697bf61",
+        "header": {
+          "dhPublicKey": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c8553",
+          "previousChainLength": 1,
+          "messageNumber": 0,
+          "encoded": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000000",
+        "ciphertext": "6f15e445974c858950f8cb475b732a34b95181f3317d3c303d824a763690d660a4"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B4",
+        "plaintextUtf8": "Only the two of us see the plaintext.",
+        "plaintext": "4f6e6c79207468652074776f206f66207573207365652074686520706c61696e746578742e",
+        "chainKeyBefore": "4660d49cbbe588369a7d9a89f7413411acdda996d959a7ba9ee09c2635d17c5f",
+        "messageKey": "7fcaaa9898dd45ffb4641bb7f9f54307f994d7b667c970a20ef846bb3aaf95c7",
+        "chainKeyAfter": "83dc9cf18411057c5105f178570033ec2fa1c72018ae7a0b46b929f86a7a70b3",
+        "aeadKey": "599103b7cf2fa9e7baee49c4adca9b9ac13f618220ff03521bd7a547e215d9f2",
+        "nonce": "fc0f4590e86e032a17acfa990cbc9f54e8d9ff21ee752615",
+        "header": {
+          "dhPublicKey": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c8553",
+          "previousChainLength": 1,
+          "messageNumber": 1,
+          "encoded": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000001"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000001",
+        "ciphertext": "6a10ca2f7f870c050c66fb79900ab4a354dff72bb6e516e7def88e5c59bbe0bd520a50fd2e9c0d7697a091a4b48bcfc39455e07e60"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B3",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c8553",
+          "receivingChain": {
+            "dhOutput": "020dfa4086443b7bbb69d498a80ed2ff7715c66069d9c17b4717a121c88fd10a",
+            "rootKeyBefore": "81653d830e42ff168ad75c934e8f819da14a0ba89057acbb4b28777a89593f4e",
+            "rootKeyAfter": "fc17b1c80fdde92c820605c1f36edda378d39c4e63f604c64d9cf02aeccceb38",
+            "chainKey": "b2d3260174c95fd7aa5ab1d99f2d4958d7b5f738215959811abfa58c254ead2f"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "f181a25f957d77bcccaaa15fed561216e285c58774856668582cc97d7069520c",
+            "publicKey": "ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d4567"
+          },
+          "sendingChain": {
+            "dhOutput": "e914932fb5a263995536cc60bac5a983fd9b2413d7c7b332c246c5b247892635",
+            "rootKeyBefore": "fc17b1c80fdde92c820605c1f36edda378d39c4e63f604c64d9cf02aeccceb38",
+            "rootKeyAfter": "942e4b5a33f673c99191e25cad82af27e384210991555f8fef154a023567f102",
+            "chainKey": "1f98032f4574c7823637d1d8790a73e3c6f507e41534ea6aa6c22a09d876bd19"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "b2d3260174c95fd7aa5ab1d99f2d4958d7b5f738215959811abfa58c254ead2f",
+        "chainKeyAfter": "4660d49cbbe588369a7d9a89f7413411acdda996d959a7ba9ee09c2635d17c5f",
+        "messageKey": "87d23cc087bb99ab1623685a4f1076f0f01482112a57178bee08579940a9c885",
+        "aeadKey": "d3a954b948bf1efe8d6a8b22b6e81abb288bb8d4e1ee6067f0773bb8a5f8cfc2",
+        "nonce": "2bf8ca78906a81a0c58f017da6fe74740e354359d697bf61",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000000",
+        "plaintext": "576520686f6c6420746865206b6579732e"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A8",
+        "plaintextUtf8": "And the scan?",
+        "plaintext": "416e6420746865207363616e3f",
+        "chainKeyBefore": "1f98032f4574c7823637d1d8790a73e3c6f507e41534ea6aa6c22a09d876bd19",
+        "messageKey": "74d1f060170874a316d769c6f615edb869fd7be15a3c0b8b9ab6f2b6ccde4160",
+        "chainKeyAfter": "58dcb67e91d6e5e0ca6d2c603b1478b220b6b4980a29d3e4699ca751fe9e90ff",
+        "aeadKey": "0071643a59e65bf82d69f0505f29a3ebf302816b392b68ce41f49006e22068c7",
+        "nonce": "0cda6c0a507fbc932783d99dad97fe99ff97fbfc7a32f5cc",
+        "header": {
+          "dhPublicKey": "ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d4567",
+          "previousChainLength": 4,
+          "messageNumber": 0,
+          "encoded": "ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d45670000000400000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d45670000000400000000",
+        "ciphertext": "5dbe89a32a2ede47dc0f2616df76854e185665966773f765086a1acf3a"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A8",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d4567",
+          "receivingChain": {
+            "dhOutput": "e914932fb5a263995536cc60bac5a983fd9b2413d7c7b332c246c5b247892635",
+            "rootKeyBefore": "fc17b1c80fdde92c820605c1f36edda378d39c4e63f604c64d9cf02aeccceb38",
+            "rootKeyAfter": "942e4b5a33f673c99191e25cad82af27e384210991555f8fef154a023567f102",
+            "chainKey": "1f98032f4574c7823637d1d8790a73e3c6f507e41534ea6aa6c22a09d876bd19"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "08baf72bb3e6d706b3b35731c9a02eae948b7bbd63bc6526a5660c897beab26b",
+            "publicKey": "f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e33"
+          },
+          "sendingChain": {
+            "dhOutput": "ad7da887a4cffd3c513e3fe5befa1d2ed025507dbe3cb3807c53cddfc43aff1d",
+            "rootKeyBefore": "942e4b5a33f673c99191e25cad82af27e384210991555f8fef154a023567f102",
+            "rootKeyAfter": "0b739c6b5f44b5e09ff108bb7971d4d73bb67c7f84771ccc44b71a4ea77cba54",
+            "chainKey": "25edfe987f28f2a3e6fa049b24f79fcdc3f9d612d5a4a9b93209c7d7d5f179d1"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "1f98032f4574c7823637d1d8790a73e3c6f507e41534ea6aa6c22a09d876bd19",
+        "chainKeyAfter": "58dcb67e91d6e5e0ca6d2c603b1478b220b6b4980a29d3e4699ca751fe9e90ff",
+        "messageKey": "74d1f060170874a316d769c6f615edb869fd7be15a3c0b8b9ab6f2b6ccde4160",
+        "aeadKey": "0071643a59e65bf82d69f0505f29a3ebf302816b392b68ce41f49006e22068c7",
+        "nonce": "0cda6c0a507fbc932783d99dad97fe99ff97fbfc7a32f5cc",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0ff5009b9033e0baa314cc72787149c8564434c4f8bc8b72e513d19c9307d45670000000400000000",
+        "plaintext": "416e6420746865207363616e3f"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B5",
+        "plaintextUtf8": "On the device, before encryption.",
+        "plaintext": "4f6e20746865206465766963652c206265666f726520656e6372797074696f6e2e",
+        "chainKeyBefore": "25edfe987f28f2a3e6fa049b24f79fcdc3f9d612d5a4a9b93209c7d7d5f179d1",
+        "messageKey": "9cace04154a6bff01477cc2669c46595c3531a3aaaa4dbfb6ef00d748e2159ce",
+        "chainKeyAfter": "b26b67e7b15559604fe3c0b99d01695533c1572cffe6fc6b1c471c50999ca8ac",
+        "aeadKey": "8c06877e6e66343fdde8ec8f489752502b779fadf18a4984b874987aa6faca37",
+        "nonce": "8ba5485150236f9aede6a646f836ab9b9b6c7f866cddf1c1",
+        "header": {
+          "dhPublicKey": "f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e33",
+          "previousChainLength": 2,
+          "messageNumber": 0,
+          "encoded": "f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e330000000200000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e330000000200000000",
+        "ciphertext": "07c546aea633d7830ca0d86020c7c0374823348e651745b46abe38e24f48d890aadc2be9a7dd52405bf668ee58ba0adf8e"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B5",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e33",
+          "receivingChain": {
+            "dhOutput": "ad7da887a4cffd3c513e3fe5befa1d2ed025507dbe3cb3807c53cddfc43aff1d",
+            "rootKeyBefore": "942e4b5a33f673c99191e25cad82af27e384210991555f8fef154a023567f102",
+            "rootKeyAfter": "0b739c6b5f44b5e09ff108bb7971d4d73bb67c7f84771ccc44b71a4ea77cba54",
+            "chainKey": "25edfe987f28f2a3e6fa049b24f79fcdc3f9d612d5a4a9b93209c7d7d5f179d1"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "1f831275dcfe028bac80497448bd2f42895cd15a5cbc15db6c9548be3aef9ee3",
+            "publicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c"
+          },
+          "sendingChain": {
+            "dhOutput": "6c4a37fe1dfacc47c378ac8d7b1a066f008fd295aa952486d9a0e0c99197e229",
+            "rootKeyBefore": "0b739c6b5f44b5e09ff108bb7971d4d73bb67c7f84771ccc44b71a4ea77cba54",
+            "rootKeyAfter": "3d73e06c4108e822a3e57f1148281f90bc97cc5339c72f14a2fa45362b26875c",
+            "chainKey": "55a01dda1f95adddfd3913ba485ddb1cdbae8e15ce06f584cac1a7b2d0a382b4"
+          }
+        },
+        "skippedKeysStored": [
+          {
+            "ratchetPublicKey": "583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c8553",
+            "chainKeyBefore": "4660d49cbbe588369a7d9a89f7413411acdda996d959a7ba9ee09c2635d17c5f",
+            "chainKeyAfter": "83dc9cf18411057c5105f178570033ec2fa1c72018ae7a0b46b929f86a7a70b3",
+            "keys": [
+              {
+                "messageNumber": 1,
+                "messageKey": "7fcaaa9898dd45ffb4641bb7f9f54307f994d7b667c970a20ef846bb3aaf95c7"
+              }
+            ]
+          }
+        ],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "25edfe987f28f2a3e6fa049b24f79fcdc3f9d612d5a4a9b93209c7d7d5f179d1",
+        "chainKeyAfter": "b26b67e7b15559604fe3c0b99d01695533c1572cffe6fc6b1c471c50999ca8ac",
+        "messageKey": "9cace04154a6bff01477cc2669c46595c3531a3aaaa4dbfb6ef00d748e2159ce",
+        "aeadKey": "8c06877e6e66343fdde8ec8f489752502b779fadf18a4984b874987aa6faca37",
+        "nonce": "8ba5485150236f9aede6a646f836ab9b9b6c7f866cddf1c1",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0f6cb601abf17860a23672cbf60571be4ae9b063fe37ee96ecba5b3f0c0f97e330000000200000000",
+        "plaintext": "4f6e20746865206465766963652c206265666f726520656e6372797074696f6e2e"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B4",
+        "dhRatchet": null,
+        "skippedKeysStored": [],
+        "messageKeySource": "skipped-key",
+        "chainKeyBefore": null,
+        "chainKeyAfter": null,
+        "messageKey": "7fcaaa9898dd45ffb4641bb7f9f54307f994d7b667c970a20ef846bb3aaf95c7",
+        "aeadKey": "599103b7cf2fa9e7baee49c4adca9b9ac13f618220ff03521bd7a547e215d9f2",
+        "nonce": "fc0f4590e86e032a17acfa990cbc9f54e8d9ff21ee752615",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0583055a1c185fa59ee2ddabf7084c784a956911b313de6e9ff0d2eeb1e6c85530000000100000001",
+        "plaintext": "4f6e6c79207468652074776f206f66207573207365652074686520706c61696e746578742e"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A9",
+        "plaintextUtf8": "This message is lost.",
+        "plaintext": "54686973206d657373616765206973206c6f73742e",
+        "chainKeyBefore": "55a01dda1f95adddfd3913ba485ddb1cdbae8e15ce06f584cac1a7b2d0a382b4",
+        "messageKey": "37a9f9ddf7c04d4a0e77539423c2e7247e19039d52c0af57682b21402f3897c8",
+        "chainKeyAfter": "52039be2584d92aa2435fa9a28d842aee8e69d1784f9890a82368f3be93106e8",
+        "aeadKey": "afdc2c1e75717ec1c401aa83d3d52d366730173952fc8bfd58fae4486054667a",
+        "nonce": "d97274afdf6680a1d1c52542959078ff32313c8f638a061d",
+        "header": {
+          "dhPublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+          "previousChainLength": 1,
+          "messageNumber": 0,
+          "encoded": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c0000000100000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c0000000100000000",
+        "ciphertext": "d7ab0201a7d08b564cb9ac570ecd39936afe187b29d98410af76fdef98bee607a999923eef"
+      },
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A10",
+        "plaintextUtf8": "Thank you.",
+        "plaintext": "5468616e6b20796f752e",
+        "chainKeyBefore": "52039be2584d92aa2435fa9a28d842aee8e69d1784f9890a82368f3be93106e8",
+        "messageKey": "1b1a84219b776a436712b47840ca3415d77d7569440ea18994315b23b0f89469",
+        "chainKeyAfter": "c62858e0443c8125a0f178a0ed70885f6ccdc27eda3936fd5f4da98b689a3eb6",
+        "aeadKey": "b2286fdd00d315a120b5224dd3849fda7c089c340c69a759d90736dc722e0eb8",
+        "nonce": "4600cb49f9e1f482c5f3082d9d582d3cc992c341f7901ccc",
+        "header": {
+          "dhPublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+          "previousChainLength": 1,
+          "messageNumber": 1,
+          "encoded": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c0000000100000001"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c0000000100000001",
+        "ciphertext": "4772f604cb3039da130a9b760e4f499f3c378056423c4f12f222"
+      },
+      { "type": "lost", "message": "A9" },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A10",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+          "receivingChain": {
+            "dhOutput": "6c4a37fe1dfacc47c378ac8d7b1a066f008fd295aa952486d9a0e0c99197e229",
+            "rootKeyBefore": "0b739c6b5f44b5e09ff108bb7971d4d73bb67c7f84771ccc44b71a4ea77cba54",
+            "rootKeyAfter": "3d73e06c4108e822a3e57f1148281f90bc97cc5339c72f14a2fa45362b26875c",
+            "chainKey": "55a01dda1f95adddfd3913ba485ddb1cdbae8e15ce06f584cac1a7b2d0a382b4"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "d0877633b6b9f454f4f4340c472d82f3b43c5c2715cdcdab699161380af5325e",
+            "publicKey": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d"
+          },
+          "sendingChain": {
+            "dhOutput": "a8a1b28b7ea631e1295505684f377d0b71484064dac54d3d45aef9e4e1052163",
+            "rootKeyBefore": "3d73e06c4108e822a3e57f1148281f90bc97cc5339c72f14a2fa45362b26875c",
+            "rootKeyAfter": "9998b44bdcf484e858cdd2fb5ff3408ffaefc45a452746fad8b0a63a819ea2b3",
+            "chainKey": "608a544fdcd9c546c0f9734c6a8176435c055fffe84d9188e697bca601840767"
+          }
+        },
+        "skippedKeysStored": [
+          {
+            "ratchetPublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+            "chainKeyBefore": "55a01dda1f95adddfd3913ba485ddb1cdbae8e15ce06f584cac1a7b2d0a382b4",
+            "chainKeyAfter": "52039be2584d92aa2435fa9a28d842aee8e69d1784f9890a82368f3be93106e8",
+            "keys": [
+              {
+                "messageNumber": 0,
+                "messageKey": "37a9f9ddf7c04d4a0e77539423c2e7247e19039d52c0af57682b21402f3897c8"
+              }
+            ]
+          }
+        ],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "52039be2584d92aa2435fa9a28d842aee8e69d1784f9890a82368f3be93106e8",
+        "chainKeyAfter": "c62858e0443c8125a0f178a0ed70885f6ccdc27eda3936fd5f4da98b689a3eb6",
+        "messageKey": "1b1a84219b776a436712b47840ca3415d77d7569440ea18994315b23b0f89469",
+        "aeadKey": "b2286fdd00d315a120b5224dd3849fda7c089c340c69a759d90736dc722e0eb8",
+        "nonce": "4600cb49f9e1f482c5f3082d9d582d3cc992c341f7901ccc",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c0000000100000001",
+        "plaintext": "5468616e6b20796f752e"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B6",
+        "plaintextUtf8": "You are welcome.",
+        "plaintext": "596f75206172652077656c636f6d652e",
+        "chainKeyBefore": "608a544fdcd9c546c0f9734c6a8176435c055fffe84d9188e697bca601840767",
+        "messageKey": "f1dc1ea7d92c0da7c7a6c9ca8f9b97c45641e3d135c87ad4a6c1e300f4521ffb",
+        "chainKeyAfter": "7c3c9224d519e212a431a926e5967deed93ccfd59f11dcca32969b382197c581",
+        "aeadKey": "d009688dd9485575457334bb70ae0db8ba876094ff0a6b76edafc7e0939b77aa",
+        "nonce": "b7335e4634f646a4b90123e797b6bdc4096455af17a1d9c5",
+        "header": {
+          "dhPublicKey": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d",
+          "previousChainLength": 1,
+          "messageNumber": 0,
+          "encoded": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d0000000100000000"
+        },
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d0000000100000000",
+        "ciphertext": "33d7aefe5af10ff055a9e152b3b4842671075e69ecca7a8dde51dc50ffc7fc1f"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B6",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d",
+          "receivingChain": {
+            "dhOutput": "a8a1b28b7ea631e1295505684f377d0b71484064dac54d3d45aef9e4e1052163",
+            "rootKeyBefore": "3d73e06c4108e822a3e57f1148281f90bc97cc5339c72f14a2fa45362b26875c",
+            "rootKeyAfter": "9998b44bdcf484e858cdd2fb5ff3408ffaefc45a452746fad8b0a63a819ea2b3",
+            "chainKey": "608a544fdcd9c546c0f9734c6a8176435c055fffe84d9188e697bca601840767"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "ffd83ac3bbb2c19dec3c0bc986491fa8e8afafcc6631e745c6687aba59a1ec48",
+            "publicKey": "9c7e8d209b5edb4b48b029bb776fbe52bb955af2808d89d2c94ca41a9695fe28"
+          },
+          "sendingChain": {
+            "dhOutput": "4aabd46bd76e90affcbb5181c01019d1b0bdd539971cc86cb65db9755a635d79",
+            "rootKeyBefore": "9998b44bdcf484e858cdd2fb5ff3408ffaefc45a452746fad8b0a63a819ea2b3",
+            "rootKeyAfter": "946872655177e3471421752a0e234b3ab7544b29352909ddcc340bbff0146cd7",
+            "chainKey": "03502b8e5277f7bb1b2fffddff4ff3d58fdddedafdc31e34ed921761ce733b92"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "608a544fdcd9c546c0f9734c6a8176435c055fffe84d9188e697bca601840767",
+        "chainKeyAfter": "7c3c9224d519e212a431a926e5967deed93ccfd59f11dcca32969b382197c581",
+        "messageKey": "f1dc1ea7d92c0da7c7a6c9ca8f9b97c45641e3d135c87ad4a6c1e300f4521ffb",
+        "aeadKey": "d009688dd9485575457334bb70ae0db8ba876094ff0a6b76edafc7e0939b77aa",
+        "nonce": "b7335e4634f646a4b90123e797b6bdc4096455af17a1d9c5",
+        "associatedData": "154f0977151938e0d57bac7bc1c654ac28eb7409cc0c100187a02ebaaab4bcfad75231fb6ca48911edc796461021c790a4a7f55a7b3025e504a0fb51455968b0aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d0000000100000000",
+        "plaintext": "596f75206172652077656c636f6d652e"
+      }
+    ],
+    "finalStates": {
+      "alice": {
+        "version": 1,
+        "dhSelfPrivateKey": "ffd83ac3bbb2c19dec3c0bc986491fa8e8afafcc6631e745c6687aba59a1ec48",
+        "dhSelfPublicKey": "9c7e8d209b5edb4b48b029bb776fbe52bb955af2808d89d2c94ca41a9695fe28",
+        "dhRemotePublicKey": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d",
+        "rootKey": "946872655177e3471421752a0e234b3ab7544b29352909ddcc340bbff0146cd7",
+        "sendingChainKey": "03502b8e5277f7bb1b2fffddff4ff3d58fdddedafdc31e34ed921761ce733b92",
+        "receivingChainKey": "7c3c9224d519e212a431a926e5967deed93ccfd59f11dcca32969b382197c581",
+        "sendingMessageNumber": 0,
+        "receivingMessageNumber": 1,
+        "previousSendingChainLength": 2,
+        "skippedMessageKeys": []
+      },
+      "bob": {
+        "version": 1,
+        "dhSelfPrivateKey": "d0877633b6b9f454f4f4340c472d82f3b43c5c2715cdcdab699161380af5325e",
+        "dhSelfPublicKey": "aceb2071d6e748edea811562a9adc7125fe93cfa9b037e4759b8e5f02adbba3d",
+        "dhRemotePublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+        "rootKey": "9998b44bdcf484e858cdd2fb5ff3408ffaefc45a452746fad8b0a63a819ea2b3",
+        "sendingChainKey": "7c3c9224d519e212a431a926e5967deed93ccfd59f11dcca32969b382197c581",
+        "receivingChainKey": "c62858e0443c8125a0f178a0ed70885f6ccdc27eda3936fd5f4da98b689a3eb6",
+        "sendingMessageNumber": 1,
+        "receivingMessageNumber": 2,
+        "previousSendingChainLength": 1,
+        "skippedMessageKeys": [
+          {
+            "dhPublicKey": "e5d89c6661803a58da6308a6763667675e4975d1e1c8e6e5a92e5c7f364f1e5c",
+            "messageNumber": 0,
+            "messageKey": "37a9f9ddf7c04d4a0e77539423c2e7247e19039d52c0af57682b21402f3897c8"
+          }
+        ]
+      }
+    }
+  },
+  "endToEnd": {
+    "name": "x3dh-then-first-two-messages",
+    "x3dh": {
+      "alice": {
+        "identityKey": {
+          "privateKey": "e994f3586cd89842ef739146e1e4f5f4dfb5c80068c4c9c3ca89d881c85094d1",
+          "publicKey": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107"
+        },
+        "ephemeralKey": {
+          "privateKey": "db8c8cbe997723e37557959cc82944a72d4bee32e0e24311b6deca90f3df7e2c",
+          "publicKey": "6e8868e1431d4a0cf25a300f64c5a9990517dc96ea0a8ed318dc1277964bdd5d"
+        }
+      },
+      "bob": {
+        "identityKey": {
+          "privateKey": "f259eb24ca4111fb7634d55bc8dec18d4a037d52e59b12ba2d6e6d56c9766993",
+          "publicKey": "aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd"
+        },
+        "signedPrekey": {
+          "id": 1,
+          "privateKey": "e807ea160addc96b8ee01bbe0093de692726809a71792d8e7b1cbc36f911e11f",
+          "publicKey": "5f7c062602040a02c0331e4ea8280e0b884a36dd0b1139dd1be691f5431f9d64",
+          "signature": "21afb9a08e5154caa6bcea0d07abcfef725de8feeaa538644e5016d6758dae65f43c6c33c5ef285dd305c130c4aa10cef1df5201ad33cd46325043929d9cbc0a"
+        },
+        "oneTimePrekey": {
+          "id": 1,
+          "privateKey": "3d9b80ed6cc33b30d713f9ce8b3d292345c4fcdaba332f4e33523a7e691587ed",
+          "publicKey": "951f16d3f132bc2244e81a24980a10ffaeb53b3be341f4a3c4e1eabe5574b127"
+        }
+      },
+      "initialHeader": {
+        "identityKey": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107",
+        "ephemeralKey": "6e8868e1431d4a0cf25a300f64c5a9990517dc96ea0a8ed318dc1277964bdd5d",
+        "signedPrekeyId": 1,
+        "oneTimePrekeyId": 1
+      },
+      "sharedSecret": "2308d46141d12d195ac0470b9ff0e41c9fe2e7a9f5297a013bb6d74e7b9437a8",
+      "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd"
+    },
+    "session": {
+      "sharedKey": "2308d46141d12d195ac0470b9ff0e41c9fe2e7a9f5297a013bb6d74e7b9437a8",
+      "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd",
+      "bobRatchetKeyPair": {
+        "privateKey": "e807ea160addc96b8ee01bbe0093de692726809a71792d8e7b1cbc36f911e11f",
+        "publicKey": "5f7c062602040a02c0331e4ea8280e0b884a36dd0b1139dd1be691f5431f9d64"
+      },
+      "aliceRatchetPrivateKeys": [
+        "f7475281c2c0a019a00691fed146e7b702eefd69b5e91418b3e9b97ea09ea7ab",
+        "580e4ee7bfcd5fb387740fb5d9a6c874dac0e4a2d3a00d5997513e6e9ca48ccf"
+      ],
+      "bobRatchetPrivateKeys": ["09e98aaa72ad5ccf82ee240434c1e36f06de4e36867bf82999a021f3baf9ff44"],
+      "aliceInitialization": {
+        "ratchetKeyPair": {
+          "privateKey": "f7475281c2c0a019a00691fed146e7b702eefd69b5e91418b3e9b97ea09ea7ab",
+          "publicKey": "7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d3189225"
+        },
+        "dhOutput": "fdcf2205253d4f0be22f29495f8d49cdc0f449db729809cb616322ade02dcb70",
+        "rootKey": "ca88b0568773ce37fc448ebe40aba6c3dc5c066ae70cd23231a171767a3c6e7c",
+        "sendingChainKey": "4a0775af388bfb95c25bcd3fa00840bcafddcc61ef02dbcfdccf287173c7babf"
+      }
+    },
+    "events": [
+      {
+        "type": "send",
+        "party": "alice",
+        "message": "A1",
+        "plaintextUtf8": "First message after X3DH.",
+        "plaintext": "4669727374206d65737361676520616674657220583344482e",
+        "chainKeyBefore": "4a0775af388bfb95c25bcd3fa00840bcafddcc61ef02dbcfdccf287173c7babf",
+        "messageKey": "f17243671535b741a100765b92efda25cfbfe111ba71c00220afc91a0afd7087",
+        "chainKeyAfter": "f65046457eb92d4fb73fd4d6da63994ddf090d5c87dd584352068dac6e5f3adc",
+        "aeadKey": "6ed6b235862e9de14bd0999ab1c17f2e7541bcc00607cef6614ea4a9ba5c6c8b",
+        "nonce": "eb0e62243d33af5e36f327a8e598735873ac04e530923570",
+        "header": {
+          "dhPublicKey": "7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d3189225",
+          "previousChainLength": 0,
+          "messageNumber": 0,
+          "encoded": "7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d31892250000000000000000"
+        },
+        "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d31892250000000000000000",
+        "ciphertext": "e9acf5fc44023083896182ac98b2d677a70625213459c39f70f5f611d0c971872e4f1941acd5ea1012"
+      },
+      {
+        "type": "receive",
+        "party": "bob",
+        "message": "A1",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d3189225",
+          "receivingChain": {
+            "dhOutput": "fdcf2205253d4f0be22f29495f8d49cdc0f449db729809cb616322ade02dcb70",
+            "rootKeyBefore": "2308d46141d12d195ac0470b9ff0e41c9fe2e7a9f5297a013bb6d74e7b9437a8",
+            "rootKeyAfter": "ca88b0568773ce37fc448ebe40aba6c3dc5c066ae70cd23231a171767a3c6e7c",
+            "chainKey": "4a0775af388bfb95c25bcd3fa00840bcafddcc61ef02dbcfdccf287173c7babf"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "09e98aaa72ad5ccf82ee240434c1e36f06de4e36867bf82999a021f3baf9ff44",
+            "publicKey": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f0752"
+          },
+          "sendingChain": {
+            "dhOutput": "a915bb4715d9c7eaac48f560cdc9ef3b11f8bd9de5965abfc2ed4f7ad5d1a210",
+            "rootKeyBefore": "ca88b0568773ce37fc448ebe40aba6c3dc5c066ae70cd23231a171767a3c6e7c",
+            "rootKeyAfter": "fd5b1713d42171532e01081566a263fdbff8dc7f4e3d01936b65b62310fd2ae3",
+            "chainKey": "7f4f4a99ac4e59677c95bb5882a5c2edb849ff15b2aa0cfaf6e2943d9eeb828a"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "4a0775af388bfb95c25bcd3fa00840bcafddcc61ef02dbcfdccf287173c7babf",
+        "chainKeyAfter": "f65046457eb92d4fb73fd4d6da63994ddf090d5c87dd584352068dac6e5f3adc",
+        "messageKey": "f17243671535b741a100765b92efda25cfbfe111ba71c00220afc91a0afd7087",
+        "aeadKey": "6ed6b235862e9de14bd0999ab1c17f2e7541bcc00607cef6614ea4a9ba5c6c8b",
+        "nonce": "eb0e62243d33af5e36f327a8e598735873ac04e530923570",
+        "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d31892250000000000000000",
+        "plaintext": "4669727374206d65737361676520616674657220583344482e"
+      },
+      {
+        "type": "send",
+        "party": "bob",
+        "message": "B1",
+        "plaintextUtf8": "First reply.",
+        "plaintext": "4669727374207265706c792e",
+        "chainKeyBefore": "7f4f4a99ac4e59677c95bb5882a5c2edb849ff15b2aa0cfaf6e2943d9eeb828a",
+        "messageKey": "fd5dfefdfe770a57b1f6dc05fa095151184975aab97b3787a3dd75675097469c",
+        "chainKeyAfter": "549567ccb41afbf84f6158eb53f50ed73c3d94e593bb4be3369e5b2780e7b914",
+        "aeadKey": "15a878ad1d5c4a4c9a79648e2815f8e98ea91e1cb06716f3883c71f453f36cb4",
+        "nonce": "530c780101dd388f21b9e350297c72db81741c8a785e69a5",
+        "header": {
+          "dhPublicKey": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f0752",
+          "previousChainLength": 0,
+          "messageNumber": 0,
+          "encoded": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f07520000000000000000"
+        },
+        "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f07520000000000000000",
+        "ciphertext": "ff7844f75deae8c0904b119c624c70355679563adee96de898b30378"
+      },
+      {
+        "type": "receive",
+        "party": "alice",
+        "message": "B1",
+        "dhRatchet": {
+          "remoteRatchetPublicKey": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f0752",
+          "receivingChain": {
+            "dhOutput": "a915bb4715d9c7eaac48f560cdc9ef3b11f8bd9de5965abfc2ed4f7ad5d1a210",
+            "rootKeyBefore": "ca88b0568773ce37fc448ebe40aba6c3dc5c066ae70cd23231a171767a3c6e7c",
+            "rootKeyAfter": "fd5b1713d42171532e01081566a263fdbff8dc7f4e3d01936b65b62310fd2ae3",
+            "chainKey": "7f4f4a99ac4e59677c95bb5882a5c2edb849ff15b2aa0cfaf6e2943d9eeb828a"
+          },
+          "newRatchetKeyPair": {
+            "privateKey": "580e4ee7bfcd5fb387740fb5d9a6c874dac0e4a2d3a00d5997513e6e9ca48ccf",
+            "publicKey": "fcf5ce32bcc2e6dd62cad36e12763d88034515f81fb1b1bb36f5a9aa860fba7d"
+          },
+          "sendingChain": {
+            "dhOutput": "a1c42d00cc9689d0e7361bf975abe29fcc751b44997969cba2f7c4e33a840064",
+            "rootKeyBefore": "fd5b1713d42171532e01081566a263fdbff8dc7f4e3d01936b65b62310fd2ae3",
+            "rootKeyAfter": "47c391b7c00043e12c9758bb06a243e196b3c91ace216e044f37bf92b1c68299",
+            "chainKey": "a1d3a96aed05410d43c29894b95cab0be15460602ac6adefbd9430e85732edcf"
+          }
+        },
+        "skippedKeysStored": [],
+        "messageKeySource": "receiving-chain",
+        "chainKeyBefore": "7f4f4a99ac4e59677c95bb5882a5c2edb849ff15b2aa0cfaf6e2943d9eeb828a",
+        "chainKeyAfter": "549567ccb41afbf84f6158eb53f50ed73c3d94e593bb4be3369e5b2780e7b914",
+        "messageKey": "fd5dfefdfe770a57b1f6dc05fa095151184975aab97b3787a3dd75675097469c",
+        "aeadKey": "15a878ad1d5c4a4c9a79648e2815f8e98ea91e1cb06716f3883c71f453f36cb4",
+        "nonce": "530c780101dd388f21b9e350297c72db81741c8a785e69a5",
+        "associatedData": "1577af678bf858e6f2a1715564da6efdf941ebf9d203a02359c8c484e46b2107aa87a7d9cd36c842da90c6a919ba42ef6aa8761f275018df02f99b1b0ad833dd5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f07520000000000000000",
+        "plaintext": "4669727374207265706c792e"
+      }
+    ],
+    "finalStates": {
+      "alice": {
+        "version": 1,
+        "dhSelfPrivateKey": "580e4ee7bfcd5fb387740fb5d9a6c874dac0e4a2d3a00d5997513e6e9ca48ccf",
+        "dhSelfPublicKey": "fcf5ce32bcc2e6dd62cad36e12763d88034515f81fb1b1bb36f5a9aa860fba7d",
+        "dhRemotePublicKey": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f0752",
+        "rootKey": "47c391b7c00043e12c9758bb06a243e196b3c91ace216e044f37bf92b1c68299",
+        "sendingChainKey": "a1d3a96aed05410d43c29894b95cab0be15460602ac6adefbd9430e85732edcf",
+        "receivingChainKey": "549567ccb41afbf84f6158eb53f50ed73c3d94e593bb4be3369e5b2780e7b914",
+        "sendingMessageNumber": 0,
+        "receivingMessageNumber": 1,
+        "previousSendingChainLength": 1,
+        "skippedMessageKeys": []
+      },
+      "bob": {
+        "version": 1,
+        "dhSelfPrivateKey": "09e98aaa72ad5ccf82ee240434c1e36f06de4e36867bf82999a021f3baf9ff44",
+        "dhSelfPublicKey": "5f4a80fec93c7826570b89ba124958ef7fc2c6634ff0c175ae170b3af37f0752",
+        "dhRemotePublicKey": "7825ee27367605c24b984aa3add28bef798a1dd6b20a2b8b4a8d4009d3189225",
+        "rootKey": "fd5b1713d42171532e01081566a263fdbff8dc7f4e3d01936b65b62310fd2ae3",
+        "sendingChainKey": "549567ccb41afbf84f6158eb53f50ed73c3d94e593bb4be3369e5b2780e7b914",
+        "receivingChainKey": "f65046457eb92d4fb73fd4d6da63994ddf090d5c87dd584352068dac6e5f3adc",
+        "sendingMessageNumber": 1,
+        "receivingMessageNumber": 1,
+        "previousSendingChainLength": 0,
+        "skippedMessageKeys": []
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@ import {
   asEd25519PublicKey,
   bytesToHex,
   ed25519PrivateKeyToX25519,
+  ed25519PublicKeyFromPrivate,
   ed25519PublicKeyToX25519,
   ed25519Sign,
   ed25519Verify,
@@ -83,6 +84,15 @@ describe('Ed25519 against RFC 8032 §7.1', () => {
     expect(bytesToHex(keyPair.privateKey)).toBe(secretKey);
     expect(bytesToHex(keyPair.publicKey)).toBe(publicKey);
   });
+
+  it.each(RFC8032_VECTORS)(
+    '$name: recomputes the public key from the private key',
+    ({ secretKey, publicKey }) => {
+      const derived = ed25519PublicKeyFromPrivate(asEd25519PrivateKey(hexToBytes(secretKey)));
+
+      expect(bytesToHex(derived)).toBe(publicKey);
+    },
+  );
 
   it.each(RFC8032_VECTORS)('$name: produces the signature', ({ secretKey, message, signature }) => {
     const produced = ed25519Sign(asEd25519PrivateKey(hexToBytes(secretKey)), hexToBytes(message));

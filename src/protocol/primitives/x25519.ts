@@ -1,5 +1,6 @@
 /**
- * X25519 Diffie-Hellman (RFC 7748): key pair generation and shared secret.
+ * X25519 Diffie-Hellman (RFC 7748): key pair generation, public key of a
+ * private key, and shared secret.
  *
  * Thin typed wrapper over `@noble/curves`; the curve arithmetic is entirely
  * the library's. Signatures live in `ed25519.ts`.
@@ -39,6 +40,21 @@ export function generateX25519KeyPair(random: RandomSource = systemRandomSource)
     privateKey: asX25519PrivateKey(secretKey),
     publicKey: asX25519PublicKey(publicKey),
   };
+}
+
+/**
+ * Computes the X25519 public key of a private key (RFC 7748 §6.1: the base
+ * point multiplied by the clamped scalar). Used to rebuild a key pair from a
+ * stored private key and to check that a stored pair is consistent.
+ *
+ * @param privateKey - 32-byte private key.
+ * @returns The matching public key; the same one `generateX25519KeyPair`
+ *   returns when its source yields these 32 bytes.
+ * @throws {PrimitiveError} `INVALID_LENGTH` when the private key is not 32 bytes.
+ */
+export function x25519PublicKeyFromPrivate(privateKey: X25519PrivateKey): X25519PublicKey {
+  assertLength(privateKey, KEY_LENGTH, 'X25519 private key');
+  return asX25519PublicKey(x25519.getPublicKey(privateKey));
 }
 
 /**

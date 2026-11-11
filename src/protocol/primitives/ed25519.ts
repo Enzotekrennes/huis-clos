@@ -1,5 +1,5 @@
 /**
- * Ed25519 signatures (RFC 8032) and conversion of an Ed25519 identity key to
+ * Ed25519 signatures (RFC 8032), public key of a private key, and conversion of an Ed25519 identity key to
  * X25519.
  *
  * Thin typed wrapper over `@noble/curves`. The conversion lets one identity
@@ -9,6 +9,7 @@
  */
 import { ed25519 } from '@noble/curves/ed25519.js';
 
+import { assertLength } from './bytes.ts';
 import { PrimitiveError } from './errors.ts';
 import { drawRandomBytes, systemRandomSource, type RandomSource } from './random.ts';
 import {
@@ -45,6 +46,20 @@ export function generateEd25519KeyPair(random: RandomSource = systemRandomSource
     privateKey: asEd25519PrivateKey(secretKey),
     publicKey: asEd25519PublicKey(publicKey),
   };
+}
+
+/**
+ * Computes the Ed25519 public key of a private key (RFC 8032 §5.1.5). Used to
+ * rebuild an identity key pair from a stored or published private key.
+ *
+ * @param privateKey - 32-byte private key (seed).
+ * @returns The matching public key; the same one `generateEd25519KeyPair`
+ *   returns when its source yields these 32 bytes.
+ * @throws {PrimitiveError} `INVALID_LENGTH` when the private key is not 32 bytes.
+ */
+export function ed25519PublicKeyFromPrivate(privateKey: Ed25519PrivateKey): Ed25519PublicKey {
+  assertLength(privateKey, KEY_LENGTH, 'Ed25519 private key');
+  return asEd25519PublicKey(ed25519.getPublicKey(privateKey));
 }
 
 /**
