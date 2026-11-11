@@ -103,6 +103,11 @@ const DENIED_BROWSER_FEATURES = [
  *   `DENIED_BROWSER_FEATURES`.
  * - `Cross-Origin-Opener-Policy: same-origin`: a page of another origin that
  *   opens this one, or is opened by it, gets no handle on its window.
+ * - `Cross-Origin-Resource-Policy: same-origin`: a page of another origin
+ *   cannot load a response of this one as a script, an image or any other
+ *   subresource, so nothing served here ends up in a foreign page's process.
+ *   Nothing is meant to be embedded elsewhere: the page, its files and the
+ *   health check are only ever read by this origin.
  */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': CONTENT_SECURITY_POLICY,
@@ -110,4 +115,5 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Content-Type-Options': 'nosniff',
   'Permissions-Policy': DENIED_BROWSER_FEATURES.map((feature) => `${feature}=()`).join(', '),
   'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
 };

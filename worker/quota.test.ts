@@ -87,7 +87,7 @@ describe('isQuotaError', () => {
 describe('a connection the relay cannot prepare', () => {
   it('is accepted, gets no challenge and is closed with the quota code', async () => {
     const roomId = createRoomId();
-    await breakRelay(roomId, 'recordActivity', QUOTA_MESSAGE);
+    await breakRelay(roomId, 'openRoom', QUOTA_MESSAGE);
 
     const response = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
       headers: { Upgrade: 'websocket', Origin: ORIGIN },
@@ -105,12 +105,12 @@ describe('a connection the relay cannot prepare', () => {
 
   it('is served again once the quota is back', async () => {
     const roomId = createRoomId();
-    await breakRelay(roomId, 'recordActivity', QUOTA_MESSAGE);
+    await breakRelay(roomId, 'openRoom', QUOTA_MESSAGE);
     const refused = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
       headers: { Upgrade: 'websocket', Origin: ORIGIN },
     });
     refused.webSocket?.accept();
-    await repairRelay(roomId, 'recordActivity');
+    await repairRelay(roomId, 'openRoom');
 
     const { nonce } = await connect(roomId);
 
@@ -119,7 +119,7 @@ describe('a connection the relay cannot prepare', () => {
 
   it('gets the Worker 503 "unavailable", not the quota code, for any other failure', async () => {
     const roomId = createRoomId();
-    await breakRelay(roomId, 'recordActivity', OTHER_MESSAGE);
+    await breakRelay(roomId, 'openRoom', OTHER_MESSAGE);
 
     const response = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
       headers: { Upgrade: 'websocket', Origin: ORIGIN },

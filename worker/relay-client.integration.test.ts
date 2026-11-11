@@ -26,6 +26,10 @@
  * arrive: the relay turns it away, the client waits for the window to end
  * without reporting anything, and gets in.
  *
+ * A seventh test keeps a client from answering the relay's challenge: the
+ * relay closes the connection that did not authenticate in time, and the
+ * client connects again as after any failed handshake.
+ *
  * The client's socket factory is replaced by one that upgrades through the
  * Worker's own `fetch` handler; everything else is the production client.
  */
@@ -35,6 +39,7 @@ import { env, exports } from 'cloudflare:workers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  HANDSHAKE_TIMEOUT_MS,
   RECONNECT_BASE_DELAY_MS,
   ROOM_BUSY_RETRY_DELAY_MS,
   SNAPSHOT_REQUEST_WINDOW_MS,
@@ -48,6 +53,7 @@ import type {
   RelayParticipant,
   RelayRegistration,
   RelaySocket,
+  RelaySocketFactory,
   RelaySocketHandlers,
 } from '../src/features/relay-client/types.ts';
 import { ServerViewStore } from '../src/features/server-view/store.ts';
@@ -55,11 +61,13 @@ import type { ServerViewState } from '../src/features/server-view/types.ts';
 import { encodeBase64Url } from '../src/shared/base64url.ts';
 import type { IntruderDeclaration } from '../src/shared/frames.ts';
 import {
+  CLOSE_CODE_AUTHENTICATION_TIMEOUT,
   CLOSE_CODE_ROOM_BUSY,
   MAX_NEW_CONNECTIONS_PER_WINDOW,
   NEW_CONNECTION_WINDOW_MS,
   ROOM_ID_BYTES,
   SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW,
+  UNAUTHENTICATED_CONNECTION_TTL_MS,
 } from '../src/shared/limits.ts';
 import type { RoomRelay } from './room-relay.ts';
 
@@ -158,6 +166,8 @@ function openWorkerSocket(url: string, handlers: RelaySocketHandlers): RelaySock
  * @param intruder - Declaration that registers the pseudo as the room's
  *   intruder; left out for a member.
  * @param clock - Clock of the client; the runtime's real one by default.
+ * @param createSocket - Socket factory of the client; by default the one
+ *   that upgrades through the Worker.
  * @returns The client, not connected yet, and what its listeners collect.
  */
 function createParticipant(
@@ -166,6 +176,7 @@ function createParticipant(
   secretKey = ed25519.keygen().secretKey,
   intruder?: IntruderDeclaration,
   clock: RelayClock = runtimeClock,
+  createSocket: RelaySocketFactory = openWorkerSocket,
 ) {
   const signedPrekey = x25519.keygen().publicKey;
   const registration: RelayRegistration = {
@@ -184,7 +195,7 @@ function createParticipant(
     url: `${ORIGIN}/ws/${roomId}`,
     sign: (message) => ed25519.sign(message, secretKey),
     registration: () => registration,
-    createSocket: openWorkerSocket,
+    createSocket,
     clock,
     random: () => 0,
   });
@@ -246,6 +257,19 @@ function waitForStatus<S extends RelayConnectionState['status']>(
 function countStoredEnvelopes(roomId: string): Promise<number> {
   return runInDurableObject(env.ROOM_RELAY.getByName(roomId), (_relay: RoomRelay, state) =>
     Number(state.storage.sql.exec('SELECT COUNT(*) AS total FROM envelopes').one().total),
+  );
+}
+
+/**
+ * Counts the sockets the relay of a room holds open.
+ *
+ * @param roomId - Room to inspect.
+ * @returns The number of accepted sockets the runtime lists.
+ */
+function countOpenSockets(roomId: string): Promise<number> {
+  return runInDurableObject(
+    env.ROOM_RELAY.getByName(roomId),
+    (_relay: RoomRelay, state) => state.getWebSockets().length,
   );
 }
 
@@ -569,6 +593,67 @@ describe('RelayClient against RoomRelay', () => {
     expect(online.step).toBe('register');
     expect(statuses).not.toContain('reconnecting');
     expect(errors).toEqual([]);
+  });
+
+  it('connects again, as after any failed handshake, when the relay closes a connection that did not authenticate in time', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    // Two clocks moved by hand: the client's, and the relay's (`Date.now`).
+    const clock = new ManualClock();
+    const relayStartedAt = Date.now();
+    let relayElapsed = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => relayStartedAt + relayElapsed);
+    // The first socket never hands the relay's challenge to the client, which
+    // therefore never answers; the next ones are ordinary.
+    let sockets = 0;
+    const alice = createParticipant(
+      roomId,
+      'alice',
+      undefined,
+      undefined,
+      clock,
+      (url, handlers) => {
+        sockets += 1;
+        return openWorkerSocket(
+          url,
+          sockets === 1 ? { ...handlers, onMessage: () => undefined } : handlers,
+        );
+      },
+    );
+    const errors: string[] = [];
+    alice.client.onError((error) => errors.push(error.code));
+
+    alice.client.connect();
+    await vi.waitFor(async () => {
+      expect(await countOpenSockets(roomId)).toBe(1);
+    });
+    // The delay passes for the relay, which notices at the next connection.
+    relayElapsed += UNAUTHENTICATED_CONNECTION_TTL_MS;
+    const other = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
+      headers: { Upgrade: 'websocket', Origin: ORIGIN },
+    });
+    other.webSocket?.accept();
+    other.webSocket?.close(1000, 'Done');
+    await vi.waitFor(() => {
+      expect(closeCodes).toEqual([CLOSE_CODE_AUTHENTICATION_TIMEOUT]);
+    });
+
+    // Not a final state and not a quota: one more attempt, after the backoff.
+    expect(alice.client.getState()).toMatchObject({
+      status: 'reconnecting',
+      attempt: 1,
+      cause: 'handshake-failed',
+      paused: false,
+    });
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const online = await waitForStatus(alice.client, 'online');
+
+    expect(online.step).toBe('register');
+    expect(errors).toEqual([]);
+  });
+
+  it('gives a connection more time to authenticate than the client grants its own handshake', () => {
+    // The relay must never cut a handshake its client is still waiting for.
+    expect(UNAUTHENTICATED_CONNECTION_TTL_MS).toBeGreaterThanOrEqual(2 * HANDSHAKE_TIMEOUT_MS);
   });
 
   it('serves participants, requests and identifiers named like members of Object.prototype', async () => {

@@ -5,8 +5,15 @@
  * pseudo to the first Ed25519 identity key that registers it, serves public
  * key bundles, and stores opaque envelopes until their recipient acknowledges
  * them. State lives in the object's SQLite database and in each connection's
- * attachment, so it survives hibernation; an alarm purges the whole room
- * after 24 hours without activity.
+ * attachment, so it survives hibernation.
+ *
+ * The whole room is purged after 24 hours without activity, and only an
+ * authenticated connection counts as activity. The purge does not depend on
+ * the alarm alone: every connection and every frame that reaches a room
+ * whose deadline has passed purges it first, and an alarm whose handler
+ * failed is scheduled again. A connection that does not authenticate within
+ * `UNAUTHENTICATED_CONNECTION_TTL_MS` is closed, so such connections cannot
+ * hold the places of a room.
  *
  * It also feeds the server view: a subscribed, authenticated connection gets
  * a snapshot read from the tables, then one event per action, built from the
@@ -55,6 +62,7 @@ import {
 } from '../src/shared/frames.ts';
 import {
   CHALLENGE_NONCE_BYTES,
+  CLOSE_CODE_AUTHENTICATION_TIMEOUT,
   CLOSE_CODE_QUOTA_EXCEEDED,
   CLOSE_CODE_ROOM_BUSY,
   CLOSE_CODE_ROOM_EXPIRED,
@@ -67,6 +75,7 @@ import {
   ROOM_ID_PATTERN,
   ROOM_INACTIVITY_TTL_MS,
   SERVER_VIEW_MAX_ENVELOPES,
+  UNAUTHENTICATED_CONNECTION_TTL_MS,
 } from '../src/shared/limits.ts';
 import { actualCounterpart, type Impersonation } from '../src/shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
@@ -92,6 +101,17 @@ import {
  * this delay, negligible against 24 hours.
  */
 const ACTIVITY_WRITE_INTERVAL_MS = 60_000;
+
+/**
+ * Delay after which an alarm whose handler failed runs again, in
+ * milliseconds (one hour). The platform retries a failed alarm a few times
+ * within about two minutes, then drops it; a failure that lasts longer is
+ * most likely a free daily quota that is used up, which only ends at
+ * 00:00 UTC. Trying again every hour purges an expired room at most one hour
+ * after the reset, and costs at most 24 requests a day per room: no tight
+ * loop against a quota that is already exhausted.
+ */
+export const ALARM_RETRY_DELAY_MS = 60 * 60 * 1000;
 
 /** Schema of the room database. Every statement is idempotent. */
 const SCHEMA_SQL = `
@@ -131,7 +151,11 @@ const SCHEMA_SQL = `
     recipient TEXT NOT NULL,
     -- The recipient column holds the pseudo the sender addressed, also when
     -- the malicious mode delivers the envelope to the intruder instead.
-    -- Sender-chosen identifier: a resend does not create a second row.
+    -- Sender-chosen identifier. While the row waits here, a resend under the
+    -- same identifier creates no second row. Once the envelope is
+    -- acknowledged the row is deleted and nothing remembers it: a later
+    -- resend is stored as a new envelope, and it is the recipient that
+    -- discards the duplicate.
     client_id TEXT NOT NULL,
     -- Message header and ciphertext, opaque to the relay.
     payload TEXT NOT NULL,
@@ -166,6 +190,11 @@ const connectionStateSchema = z.object({
   nonce: z.string(),
   /** Authenticated pseudo, `null` until `register` or `auth` succeeds. */
   pseudo: z.string().nullable(),
+  /**
+   * Time the relay accepted the socket, Unix milliseconds. A connection
+   * still unauthenticated `UNAUTHENTICATED_CONNECTION_TTL_MS` later is closed.
+   */
+  acceptedAt: z.number(),
   /** Rate-limit window start, Unix milliseconds. */
   windowStartedAt: z.number(),
   /** Frames received in the rate-limit window. */
@@ -302,6 +331,35 @@ function readConnection(ws: WebSocket): ConnectionState | null {
 }
 
 /**
+ * Tells whether a connection has not proved an identity. A socket without a
+ * readable state counts as one: it can never authenticate.
+ *
+ * @param connection - State of the connection, `null` when unreadable.
+ * @returns `true` until `register` or `auth` succeeded on the connection.
+ */
+function isUnauthenticated(connection: ConnectionState | null): boolean {
+  return typeof connection?.pseudo !== 'string';
+}
+
+/**
+ * Tells whether a connection ran out of time to authenticate.
+ *
+ * @param connection - State of the connection, `null` when unreadable.
+ * @param now - Current time, Unix milliseconds.
+ * @returns `true` for an unauthenticated connection accepted
+ *   `UNAUTHENTICATED_CONNECTION_TTL_MS` ago or more, and for a socket without
+ *   a readable state, whatever its age.
+ */
+function isAuthenticationOverdue(connection: ConnectionState | null, now: number): boolean {
+  if (connection === null) {
+    return true;
+  }
+  return (
+    connection.pseudo === null && now - connection.acceptedAt >= UNAUTHENTICATED_CONNECTION_TTL_MS
+  );
+}
+
+/**
  * Parses and validates an incoming message as a client frame.
  *
  * @param message - Raw WebSocket message.
@@ -352,11 +410,30 @@ export class RoomRelay extends DurableObject<Env> {
   private activityWrittenAt = 0;
 
   /**
+   * `last_activity_at` of the room row, kept in memory once read or written
+   * so that checking the purge deadline on each frame costs no row read;
+   * `null` while it has not been read since the object woke or was purged.
+   * Only this instance writes the row, so the copy never lags behind it.
+   */
+  private lastActivityAt: number | null = null;
+
+  /**
    * Count of the connections accepted in the current window. In memory only:
    * it starts over when the object wakes from hibernation, which takes as
    * long without any activity as the window lasts (`NEW_CONNECTION_WINDOW_MS`).
    */
   private newConnections: FixedWindowState = { windowStartedAt: 0, count: 0 };
+
+  /**
+   * Timer that closes the connections that did not authenticate in time;
+   * `null` while every open connection is authenticated. A timer, not the
+   * alarm: arming the alarm is a row written, which would make each new
+   * connection cost one. A pending timer keeps the object in memory, so it
+   * cannot be lost to hibernation, and it is cancelled as soon as no
+   * connection is waiting to authenticate, so that it does not keep an idle
+   * room awake.
+   */
+  private authenticationTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * Creates the tables if they are missing. Runs again each time the object
@@ -377,6 +454,12 @@ export class RoomRelay extends DurableObject<Env> {
    * room identifier are checked again because the object must not rely on
    * its caller.
    *
+   * A room whose purge deadline has passed is purged first, whatever became
+   * of its alarm: the connection then finds the empty room it would have
+   * found after the alarm. Connections that ran out of time to authenticate
+   * are closed before the open ones are counted, so they never keep a
+   * newcomer out.
+   *
    * @param request - Upgrade request on `/ws/<roomId>`.
    * @returns 101 with the client socket; 426 when the request is not an
    *   upgrade, 400 for a malformed room identifier, 429 when the room already
@@ -387,10 +470,13 @@ export class RoomRelay extends DurableObject<Env> {
    *   already accepted `MAX_NEW_CONNECTIONS_PER_WINDOW` connections in the
    *   current window, `CLOSE_CODE_QUOTA_EXCEEDED` when a free daily quota
    *   stops the relay from preparing the room.
-   * @throws {Error} Any other storage failure; the Worker answers it.
+   * @throws {Error} Any other storage failure, and any failure to purge an
+   *   expired room; the Worker answers it and nothing of the room is served.
    * @remarks Counts the connection in the room's window of new connections,
-   *   records room activity and re-arms the purge alarm. A connection
-   *   refused for the window reads and writes nothing.
+   *   creates the room row and arms the purge alarm when the room is new,
+   *   and starts the timer the connection must authenticate before. It never
+   *   records activity: only an authenticated connection pushes the purge
+   *   back, so a connection to an existing room writes nothing.
    */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -400,11 +486,14 @@ export class RoomRelay extends DurableObject<Env> {
     if (!ROOM_ID_PATTERN.test(roomId)) {
       return new Response('Invalid room identifier', { status: 400 });
     }
-    if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS_PER_ROOM) {
+    const now = Date.now();
+    await this.purgeIfExpired(now);
+    this.closeOverdueConnections(now);
+    if (this.openSockets().length >= MAX_CONNECTIONS_PER_ROOM) {
       logEvent('warn', 'connection_refused', { reason: 'open_connections' });
       return new Response('Too many connections on this room', { status: 429 });
     }
-    const admission = consumeFixedWindow(this.newConnections, Date.now(), NEW_CONNECTION_LIMIT);
+    const admission = consumeFixedWindow(this.newConnections, now, NEW_CONNECTION_LIMIT);
     this.newConnections = admission.state;
 
     const pair = new WebSocketPair();
@@ -418,6 +507,7 @@ export class RoomRelay extends DurableObject<Env> {
       roomId,
       nonce,
       pseudo: null,
+      acceptedAt: now,
       windowStartedAt: 0,
       frameCount: 0,
       serverViewSeq: null,
@@ -432,8 +522,7 @@ export class RoomRelay extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
     try {
-      this.ensureSchema();
-      await this.recordActivity(Date.now());
+      await this.openRoom(now);
     } catch (error) {
       if (!isQuotaError(error)) {
         throw error;
@@ -443,6 +532,7 @@ export class RoomRelay extends DurableObject<Env> {
       this.refuseForQuota(server, 'connect');
       return new Response(null, { status: 101, webSocket: client });
     }
+    this.watchUnauthenticatedConnections(now);
     sendFrame(server, { type: 'challenge', nonce });
 
     return new Response(null, { status: 101, webSocket: client });
@@ -456,6 +546,14 @@ export class RoomRelay extends DurableObject<Env> {
    * daily quota used up while the frame was handled: no later frame could be
    * served either, so the socket is closed with `CLOSE_CODE_QUOTA_EXCEEDED`
    * and the client waits for the daily reset.
+   *
+   * A frame that reaches a room whose purge deadline has passed is not
+   * handled: the room is purged, as its alarm would have done, and the
+   * connection is closed with `CLOSE_CODE_ROOM_EXPIRED` like every other.
+   *
+   * Only a frame of an authenticated connection, or the frame that
+   * authenticates one, records activity: a connection that proved no identity
+   * cannot push the purge back, whatever it sends.
    *
    * @param ws - Socket the frame arrived on.
    * @param message - Raw message; only JSON text is accepted.
@@ -472,6 +570,26 @@ export class RoomRelay extends DurableObject<Env> {
     }
 
     const now = Date.now();
+    try {
+      if (await this.purgeIfExpired(now)) {
+        return;
+      }
+    } catch (error) {
+      // Nothing of an expired room is served: the frame is dropped, and the
+      // next entry or alarm tries the purge again. The purge closes every
+      // socket before it deletes anything, so the answer below only reaches
+      // a connection when the failure came before that.
+      logEvent('error', 'purge_failed', {
+        errorName: error instanceof Error ? error.name : 'unknown',
+      });
+      sendFrame(ws, {
+        type: 'error',
+        code: 'INTERNAL_ERROR',
+        message: 'The relay failed to handle the frame; send it again.',
+      });
+      return;
+    }
+
     const rateLimit = consumeRateLimit(connection, now);
     Object.assign(connection, rateLimit.state);
     ws.serializeAttachment(connection);
@@ -487,8 +605,17 @@ export class RoomRelay extends DurableObject<Env> {
     }
 
     try {
-      await this.recordActivity(now);
+      const authenticatedBefore = !isUnauthenticated(connection);
+      if (authenticatedBefore) {
+        await this.recordActivity(now);
+      }
       this.dispatch(ws, connection, parsed.frame, now);
+      if (!authenticatedBefore && !isUnauthenticated(connection)) {
+        // The frame authenticated the connection: it has no deadline to meet
+        // any more, and counts as activity from here on.
+        this.watchUnauthenticatedConnections(now);
+        await this.recordActivity(now);
+      }
     } catch (error) {
       if (isQuotaError(error)) {
         this.refuseForQuota(ws, parsed.frame.type);
@@ -528,24 +655,103 @@ export class RoomRelay extends DurableObject<Env> {
    * If the alarm fires early (activity was recorded since it was set), it is
    * re-armed for the right instant instead.
    *
-   * @remarks On purge: tells the server-view subscribers `room.purged`, tells
-   *   every open connection `ROOM_EXPIRED`, closes it with
-   *   `CLOSE_CODE_ROOM_EXPIRED`, then deletes the whole database, which also
-   *   clears the alarm.
+   * A handler that fails is not left to the platform alone, which retries a
+   * few times and then drops the alarm for good: the alarm is scheduled again
+   * `ALARM_RETRY_DELAY_MS` later, so an expired room is purged once the
+   * failure has passed, also when nobody ever comes back to it.
+   *
+   * @throws {Error} When scheduling the alarm again fails as well; the
+   *   platform's own retries then apply, and the purge at the next entry in
+   *   the room remains.
+   * @remarks See `purge` for what purging does. A failure writes one log
+   *   line with the error class name, and whether it is an exhausted quota.
    */
   override async alarm(): Promise<void> {
-    this.ensureSchema();
-    const now = Date.now();
-    const meta = this.ctx.storage.sql
-      .exec<{ last_activity_at: number }>('SELECT last_activity_at FROM room_meta WHERE id = 1')
-      .toArray()[0];
-    if (meta !== undefined && now - meta.last_activity_at < ROOM_INACTIVITY_TTL_MS) {
-      await this.ctx.storage.setAlarm(meta.last_activity_at + ROOM_INACTIVITY_TTL_MS);
-      return;
+    try {
+      this.ensureSchema();
+      const now = Date.now();
+      // Read from the row, not from memory: the alarm decides a deletion.
+      this.lastActivityAt = null;
+      const lastActivityAt = this.readLastActivityAt();
+      if (lastActivityAt !== null && now - lastActivityAt < ROOM_INACTIVITY_TTL_MS) {
+        await this.ctx.storage.setAlarm(lastActivityAt + ROOM_INACTIVITY_TTL_MS);
+        return;
+      }
+      await this.purge(now);
+    } catch (error) {
+      logEvent('error', 'alarm_failed', {
+        reason: isQuotaError(error) ? 'quota' : 'error',
+        errorName: error instanceof Error ? error.name : 'unknown',
+      });
+      await this.ctx.storage.setAlarm(Date.now() + ALARM_RETRY_DELAY_MS);
     }
+  }
 
+  /**
+   * Tells whether the purge deadline of the room has passed.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @returns `true` when the room row says the last activity is
+   *   `ROOM_INACTIVITY_TTL_MS` old or more; `false` for a room without a row
+   *   (never opened, or already purged), which holds nothing to purge.
+   */
+  private isExpired(now: number): boolean {
+    // A purged room has no tables left to read.
+    if (!this.schemaReady) {
+      return false;
+    }
+    const lastActivityAt = this.readLastActivityAt();
+    return lastActivityAt !== null && now - lastActivityAt >= ROOM_INACTIVITY_TTL_MS;
+  }
+
+  /**
+   * Reads when the room was last active, from memory when this instance
+   * already knows it.
+   *
+   * @returns `last_activity_at` of the room row, Unix milliseconds; `null`
+   *   when the room has no row.
+   * @remarks Reads one row the first time after the object woke.
+   */
+  private readLastActivityAt(): number | null {
+    this.lastActivityAt ??=
+      this.ctx.storage.sql
+        .exec<{ last_activity_at: number }>('SELECT last_activity_at FROM room_meta WHERE id = 1')
+        .toArray()[0]?.last_activity_at ?? null;
+    return this.lastActivityAt;
+  }
+
+  /**
+   * Purges the room if its deadline has passed, whether or not its alarm
+   * ran. Called on every entry in the room, before anything is served.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @returns `true` when the room was purged, in which case every socket,
+   *   the one the entry came from included, is closed.
+   * @throws {Error} When the purge fails; the caller must then serve nothing.
+   */
+  private async purgeIfExpired(now: number): Promise<boolean> {
+    if (!this.isExpired(now)) {
+      return false;
+    }
+    await this.purge(now);
+    return true;
+  }
+
+  /**
+   * Deletes everything the room holds and closes its connections.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @throws {Error} When the storage refuses the deletion. The connections
+   *   are closed by then, and the room is still expired: the next entry or
+   *   alarm purges it again.
+   * @remarks Tells the server-view subscribers `room.purged`, tells every
+   *   open connection `ROOM_EXPIRED`, closes it with
+   *   `CLOSE_CODE_ROOM_EXPIRED`, authenticated or not, then deletes the whole
+   *   database, which also clears the alarm.
+   */
+  private async purge(now: number): Promise<void> {
     this.emitServerViewEvent({ kind: 'room.purged' }, now);
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.openSockets()) {
       sendFrame(ws, {
         type: 'error',
         code: 'ROOM_EXPIRED',
@@ -553,10 +759,98 @@ export class RoomRelay extends DurableObject<Env> {
       });
       ws.close(CLOSE_CODE_ROOM_EXPIRED, 'Room expired');
     }
+    // Every socket is closing: this only cancels a pending timer.
+    this.watchUnauthenticatedConnections(now);
     await this.ctx.storage.deleteAll();
     this.schemaReady = false;
     this.activityWrittenAt = 0;
+    this.lastActivityAt = null;
     logEvent('info', 'room_purged');
+  }
+
+  /**
+   * Lists the sockets that are open. The runtime may still list a socket the
+   * relay closed, until its closing handshake completes: such a socket holds
+   * no place in the room and has no deadline to meet.
+   *
+   * @returns The accepted sockets whose state is open.
+   */
+  private openSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN);
+  }
+
+  /**
+   * Closes the connections that ran out of time to authenticate
+   * (`UNAUTHENTICATED_CONNECTION_TTL_MS`), with
+   * `CLOSE_CODE_AUTHENTICATION_TIMEOUT`.
+   *
+   * Run by the timer of `watchUnauthenticatedConnections`, and again before
+   * the open connections are counted for a newcomer: whether a place is free
+   * never depends on a timer having fired.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Writes nothing to the database. Logs how many were closed.
+   */
+  private closeOverdueConnections(now: number): void {
+    let closed = 0;
+    for (const ws of this.openSockets()) {
+      if (isAuthenticationOverdue(readConnection(ws), now)) {
+        ws.close(CLOSE_CODE_AUTHENTICATION_TIMEOUT, 'Authentication timeout');
+        closed += 1;
+      }
+    }
+    if (closed > 0) {
+      logEvent('info', 'connections_closed', {
+        reason: 'authentication_timeout',
+        count: String(closed),
+      });
+    }
+  }
+
+  /**
+   * Sets the timer that closes the connections that do not authenticate, for
+   * the instant the oldest of them runs out of time, or cancels it when
+   * every open connection is authenticated. Called whenever that set
+   * changes: a connection is accepted, authenticates or goes away.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @param departedConnectionId - Connection to leave out: a closing socket
+   *   may still be listed by the runtime.
+   * @remarks Replaces the pending timer. When the timer fires it closes the
+   *   overdue connections (`closeOverdueConnections`) and is set again for
+   *   the next one. Writes nothing to the database.
+   */
+  private watchUnauthenticatedConnections(now: number, departedConnectionId?: string): void {
+    if (this.authenticationTimer !== null) {
+      clearTimeout(this.authenticationTimer);
+      this.authenticationTimer = null;
+    }
+    let earliestDeadline: number | null = null;
+    for (const ws of this.openSockets()) {
+      const connection = readConnection(ws);
+      if (
+        !isUnauthenticated(connection) ||
+        (departedConnectionId !== undefined && connection?.connectionId === departedConnectionId)
+      ) {
+        continue;
+      }
+      // A socket without a readable state is overdue at once.
+      const deadline =
+        connection === null ? now : connection.acceptedAt + UNAUTHENTICATED_CONNECTION_TTL_MS;
+      earliestDeadline = Math.min(earliestDeadline ?? deadline, deadline);
+    }
+    if (earliestDeadline === null) {
+      return;
+    }
+    this.authenticationTimer = setTimeout(
+      () => {
+        this.authenticationTimer = null;
+        const firedAt = Date.now();
+        this.closeOverdueConnections(firedAt);
+        this.watchUnauthenticatedConnections(firedAt);
+      },
+      Math.max(0, earliestDeadline - now),
+    );
   }
 
   /**
@@ -584,7 +878,29 @@ export class RoomRelay extends DurableObject<Env> {
   }
 
   /**
-   * Records that the room is in use and pushes the purge alarm back.
+   * Prepares the room for a connection that was just accepted: creates the
+   * tables when they are missing and, for a room that has no row yet, the
+   * room row and its purge alarm.
+   *
+   * The row of a new room starts its purge deadline, so a room nobody ever
+   * registers in is purged like any other. An existing row is left as it is:
+   * a connection that proved no identity is not activity.
+   *
+   * @param now - Current time, Unix milliseconds.
+   * @throws {Error} When the storage refuses a write, for an exhausted quota
+   *   among other reasons.
+   * @remarks Writes `room_meta` and the alarm for a new room only.
+   */
+  private async openRoom(now: number): Promise<void> {
+    this.ensureSchema();
+    if (this.readLastActivityAt() === null) {
+      await this.writeActivity(now);
+    }
+  }
+
+  /**
+   * Records that the room is in use and pushes the purge alarm back. Only
+   * called for an authenticated connection.
    *
    * @param now - Current time, Unix milliseconds.
    * @remarks Writes `room_meta` and the alarm, at most once per
@@ -595,15 +911,28 @@ export class RoomRelay extends DurableObject<Env> {
     if (now - this.activityWrittenAt < ACTIVITY_WRITE_INTERVAL_MS) {
       return;
     }
+    await this.writeActivity(now);
+    this.emitServerViewEvent({ kind: 'room.activity', lastActivityAt: now }, now);
+  }
+
+  /**
+   * Writes the instant of the last activity of the room, creating the room
+   * row when it is missing, and sets the purge alarm
+   * `ROOM_INACTIVITY_TTL_MS` after it.
+   *
+   * @param now - Instant to record, Unix milliseconds.
+   * @throws {Error} When the storage refuses a write.
+   */
+  private async writeActivity(now: number): Promise<void> {
     this.ctx.storage.sql.exec(
       `INSERT INTO room_meta (id, created_at, last_activity_at) VALUES (1, ?, ?)
        ON CONFLICT (id) DO UPDATE SET last_activity_at = excluded.last_activity_at`,
       now,
       now,
     );
+    this.lastActivityAt = now;
     await this.ctx.storage.setAlarm(now + ROOM_INACTIVITY_TTL_MS);
     this.activityWrittenAt = now;
-    this.emitServerViewEvent({ kind: 'room.activity', lastActivityAt: now }, now);
   }
 
   /**
@@ -1229,7 +1558,10 @@ export class RoomRelay extends DurableObject<Env> {
    * @param now - Current time, Unix milliseconds; becomes `receivedAt`.
    * @remarks Answers `envelope.accepted`. A `clientId` this sender already
    *   has in the queue is answered with the existing identifier and
-   *   `duplicate: true`, without storing or delivering again. Errors:
+   *   `duplicate: true`, without storing or delivering again. That only
+   *   holds while the envelope waits: once acknowledged its row is deleted,
+   *   and the same `clientId` sent again is stored and delivered as a new
+   *   envelope, which the recipient discards. Errors:
    *   `UNKNOWN_PARTICIPANT`, `QUEUE_FULL`. Writes `envelopes` and reports the
    *   stored row to the server-view subscribers.
    */
@@ -1530,12 +1862,16 @@ export class RoomRelay extends DurableObject<Env> {
 
   /**
    * Broadcasts presence after an authenticated socket closed or failed, and
-   * reports the closed connection to the server-view subscribers.
+   * reports the closed connection to the server-view subscribers. A socket
+   * that never authenticated only stops being watched for its deadline.
    *
    * @param ws - Socket that is gone.
    */
   private handleDeparture(ws: WebSocket): void {
     const connection = readConnection(ws);
+    if (isUnauthenticated(connection)) {
+      this.watchUnauthenticatedConnections(Date.now(), connection?.connectionId);
+    }
     // Nothing to announce for a socket that never authenticated, was
     // replaced, or belongs to a room that was just purged.
     if (!this.schemaReady || typeof connection?.pseudo !== 'string') {

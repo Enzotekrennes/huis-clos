@@ -9,6 +9,29 @@
   // Not later than the release date of the pinned local runtime (workerd).
   "compatibility_date": "2026-11-03",
   "upload_source_maps": true,
+  // Served on `<name>.<subdomain>.workers.dev`: the demo has no domain of its
+  // own. Stated rather than left to the default, which is `true` only as long
+  // as no route is declared.
+  "workers_dev": true,
+  // No public address per uploaded version: only the deployed version is
+  // reachable. Left out, the setting follows `workers_dev`, hence `true`.
+  "preview_urls": false,
+  "observability": {
+    // The lines the Worker writes itself are kept: event names, error codes,
+    // error class names and counts, never a pseudo, a key, a room identifier
+    // or a network address (see `logEvent` in `worker/room-relay.ts`).
+    "logs": {
+      "enabled": true,
+      // Every invocation, the default: a quota or relay failure is rare and
+      // must not be sampled away. The demo is far below the daily log limit.
+      "head_sampling_rate": 1,
+      // No automatic log per invocation: it records the request, and the
+      // address of a room (`/ws/<roomId>`) is what gives access to it.
+      "invocation_logs": false,
+    },
+    // No traces: their spans describe each request as well.
+    "traces": { "enabled": false },
+  },
   "assets": {
     // No `directory`: the Vite plugin points the assets at its own client build.
     // Unknown paths get `index.html`, so client-side routes survive a reload.

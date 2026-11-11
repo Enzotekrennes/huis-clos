@@ -421,7 +421,7 @@ export function queryRoom(
 }
 
 /** Part of a relay instance a test can make fail, to simulate an outage. */
-export type RelayOperation = 'fetch' | 'recordActivity' | 'dispatch';
+export type RelayOperation = 'fetch' | 'openRoom' | 'dispatch' | 'purge';
 
 /**
  * Makes one operation of a relay instance throw, as a storage or platform
@@ -431,8 +431,9 @@ export type RelayOperation = 'fetch' | 'recordActivity' | 'dispatch';
  * @param name - Name of the instance: a room identifier, or the name of the
  *   instance the health check calls.
  * @param operation - Method of the instance to replace: `fetch` (the call
- *   from the Worker fails), `recordActivity` (the first write of a
- *   connection fails) or `dispatch` (handling any frame fails).
+ *   from the Worker fails), `openRoom` (the first write of a connection
+ *   fails), `dispatch` (handling any frame fails) or `purge` (deleting an
+ *   expired room fails).
  * @param message - Message of the error thrown.
  * @remarks The replacement lives on the instance in memory; undo it with
  *   `repairRelay`, since the instance outlives the test.

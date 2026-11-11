@@ -991,15 +991,16 @@ describe('hibernation', () => {
 
     await evictDurableObject(env.ROOM_RELAY.getByName(roomId));
     await register(roomId, 'carol');
-    await alice.connection.waitForEvent('connection.opened');
+    await alice.connection.waitForEvent('room.activity');
 
-    // A fresh instance writes the room activity again, and says so.
+    // A fresh instance writes the room activity again, and says so. It does
+    // once the newcomer is authenticated, not when its connection opens.
     expect(alice.connection.events().map((frame) => [frame.seq, frame.event.kind])).toEqual([
       [1, 'participant.registered'],
       [2, 'connection.opened'],
-      [3, 'room.activity'],
-      [4, 'participant.registered'],
-      [5, 'connection.opened'],
+      [3, 'participant.registered'],
+      [4, 'connection.opened'],
+      [5, 'room.activity'],
     ]);
     const snapshot = await alice.connection.subscribe();
     expect(snapshot.seq).toBe(5);

@@ -105,15 +105,17 @@ describe('Content Security Policy', () => {
 });
 
 describe('SECURITY_HEADERS', () => {
-  it('holds the policy and the four headers that go with it', () => {
+  it('holds the policy and the five headers that go with it', () => {
     expect(SECURITY_HEADERS).toMatchObject({
       'Content-Security-Policy': CONTENT_SECURITY_POLICY,
       // The room link is an access secret: it never leaves in a Referer.
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       'Cross-Origin-Opener-Policy': 'same-origin',
+      // No other origin loads a response of this one as a subresource.
+      'Cross-Origin-Resource-Policy': 'same-origin',
     });
-    expect(Object.keys(SECURITY_HEADERS)).toHaveLength(5);
+    expect(Object.keys(SECURITY_HEADERS)).toHaveLength(6);
   });
 
   it('switches off features the page never uses, and leaves the clipboard alone', () => {

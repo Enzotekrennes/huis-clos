@@ -55,8 +55,27 @@ export const RATE_LIMIT_WINDOW_MS = 10_000;
 /**
  * Inactivity delay after which a whole room is purged, in milliseconds
  * (24 hours): the relay keeps public keys and ciphertexts only for delivery.
+ * Activity is a frame of a connection that authenticated, or the frame that
+ * authenticates it; a connection that proved no identity never counts.
  */
 export const ROOM_INACTIVITY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Delay a connection is given to authenticate (`register` or `auth`), in
+ * milliseconds. Past it the relay closes the connection with
+ * `CLOSE_CODE_AUTHENTICATION_TIMEOUT`, so connections that never prove an
+ * identity cannot hold the places of a room (`MAX_CONNECTIONS_PER_ROOM`).
+ *
+ * An honest client answers the challenge at once, in two round trips, and
+ * gives up a handshake by itself after 15 s (`HANDSHAKE_TIMEOUT_MS` of the
+ * relay client). 30 s is twice that: the relay never cuts a handshake its
+ * client is still waiting for, on any link the client itself tolerates.
+ *
+ * What it does not bound: how often such connections come back. Whoever
+ * knows a room's address can open new ones as fast as
+ * `MAX_NEW_CONNECTIONS_PER_WINDOW` allows.
+ */
+export const UNAUTHENTICATED_CONNECTION_TTL_MS = 30_000;
 
 /**
  * Maximum number of simultaneous WebSocket connections on one room. Leaves
@@ -181,6 +200,14 @@ export const CLOSE_CODE_QUOTA_EXCEEDED = 4003;
  * `NEW_CONNECTION_WINDOW_MS`, and connects again.
  */
 export const CLOSE_CODE_ROOM_BUSY = 4004;
+
+/**
+ * WebSocket close code sent to a connection that did not authenticate within
+ * `UNAUTHENTICATED_CONNECTION_TTL_MS`. Nothing is wrong with the relay or
+ * with the room: a client that still wants in opens a new connection, as it
+ * does after any handshake that failed.
+ */
+export const CLOSE_CODE_AUTHENTICATION_TIMEOUT = 4005;
 
 /**
  * Maximum number of pending envelopes listed by one `serverview.snapshot`
