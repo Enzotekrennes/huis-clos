@@ -148,6 +148,7 @@
   --relay-dock-height: 40dvh; /* server view docked under the thread, 640 to 1023 px */
   --relay-dock-min-height: 12rem; /* 192, three rows stay visible on short windows */
   --diagram-max-width: 60rem; /* 960, Chat Control diagram out of the reading column */
+  --diagram-narrow-max-width: 27.5rem; /* 440, vertical diagram (360 units) below 1024 px */
   --theft-band-width: 0.5rem; /* 8, hatched band beside a message the attacker reads */
   --verify-side-max-height: 70dvh; /* safety number panel above the server view, from 1024 px */
   --home-column-width: 36rem; /* home and room entry: one centred column */

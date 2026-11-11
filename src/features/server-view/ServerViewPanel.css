@@ -202,7 +202,13 @@
   font-family: var(--font-mono);
   font-size: var(--font-size-cipher);
   line-height: var(--line-height-cipher);
+  /*
+   * Base64url keys contain "-" and "_": breaking only at the hyphen would put
+   * the same key on two or three lines depending on the draw. Break between
+   * any two characters instead, so every key of a length takes the same lines.
+   */
   overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .relay__log {

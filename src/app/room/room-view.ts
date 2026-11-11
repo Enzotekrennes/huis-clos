@@ -53,10 +53,11 @@ export interface SelectedPeer {
 }
 
 /**
- * Every participant of the room a conversation can be held with: all but the
- * local one and an intruder (the relay announces it with the role
- * `intruder`; its interface comes with the verification screens), in the
- * relay's order.
+ * Every participant of the room a conversation can be held with, in the
+ * relay's order: all but the local one, and an intruder (the relay announces
+ * it with the role `intruder`) only once a conversation with it holds a
+ * message. The intruder is never offered to start a conversation; but when it
+ * writes, its message is real and must be readable, under its own pseudo.
  *
  * @param state - Engine snapshot.
  * @returns The other participants with their presence; empty before the
@@ -64,7 +65,12 @@ export interface SelectedPeer {
  */
 export function otherParticipants(state: ConversationEngineState): SelectedPeer[] {
   return state.participants
-    .filter((participant) => !participant.isSelf && participant.role !== 'intruder')
+    .filter(
+      (participant) =>
+        !participant.isSelf &&
+        (participant.role !== 'intruder' ||
+          (conversationWith(state, participant.pseudo)?.messages.length ?? 0) > 0),
+    )
     .map((participant) => ({ pseudo: participant.pseudo, online: participant.online }));
 }
 

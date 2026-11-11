@@ -204,6 +204,47 @@ describe('header status and safety number panel', () => {
     expect(mark).toHaveAccessibleDescription(/possible après le premier message/);
   });
 
+  it('is busy while the key is asked of the relay, shows no number meanwhile, and settles on the answer', async () => {
+    const engine = renderTab();
+    let answer: (key: typeof KEYS.bob) => void = () => undefined;
+    vi.spyOn(engine, 'requestPeerIdentityKey').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+
+    fireEvent.click(headerStatus());
+
+    const panel = sidePanel().querySelector('.verify');
+    await waitFor(() => {
+      expect(panel).toHaveAttribute('aria-busy', 'true');
+    });
+    expect(
+      within(sidePanel()).getByText('Demande de la clé d’identité de Bob au relais…'),
+    ).toBeInTheDocument();
+    expect(within(sidePanel()).queryByLabelText(NUMBER_LABEL)).toBeNull();
+
+    answer(KEYS.bob);
+    await waitFor(() => {
+      expect(within(sidePanel()).getByLabelText(NUMBER_LABEL)).toHaveTextContent(
+        numberOf(KEYS.bob),
+      );
+    });
+    expect(panel).not.toHaveAttribute('aria-busy');
+  });
+
+  it('is not busy once the relay said it cannot answer: a failure is an answer', async () => {
+    const engine = renderTab();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    engine.relayKeys.set('Bob', new Error('offline'));
+
+    fireEvent.click(headerStatus());
+
+    await within(sidePanel()).findByRole('button', { name: 'Réessayer' });
+    expect(sidePanel().querySelector('.verify')).not.toHaveAttribute('aria-busy');
+  });
+
   it('offers to try again when the relay does not answer the lookup', async () => {
     const engine = renderTab();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -348,6 +389,42 @@ describe('intruder', () => {
     expect(screen.getByText('Intercepté, destiné à Bob')).toBeInTheDocument();
     expect(screen.queryByText(/Un intrus est dans la salle/)).toBeNull();
   });
+
+  it('once it wrote to a member, its message is announced and shown by "Show the conversation"', () => {
+    const engine = renderTab();
+    const intruder = participant('Intrus', true, false, 'intruder');
+    engine.publish({
+      participants: [participant('Alice', true, true), participant('Bob', true), intruder],
+      conversations: {
+        Bob: conversationOf('Bob', [message({ id: 'b1', peer: 'Bob', text: 'Salut' })]),
+      },
+    });
+    expect(screen.getByText('Salut')).toBeInTheDocument();
+
+    engine.publish({
+      participants: [participant('Alice', true, true), participant('Bob', true), intruder],
+      conversations: {
+        Bob: conversationOf('Bob', [message({ id: 'b1', peer: 'Bob', text: 'Salut' })]),
+        Intrus: conversationOf('Intrus', [
+          // A live message, not history restored after a reload: it is news.
+          message({
+            id: 'i1',
+            peer: 'Intrus',
+            text: 'Je suis le vrai Bob',
+            trace: { payload: null, keyAgreement: null, ratchet: null, secretsErased: false },
+          }),
+        ]),
+      },
+    });
+    // The thread shown does not move by itself: the message is announced.
+    expect(screen.getByText('Salut')).toBeInTheDocument();
+    expect(screen.queryByText('Je suis le vrai Bob')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Afficher la conversation' }));
+
+    expect(screen.getByText('Je suis le vrai Bob')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message pour Intrus' })).toBeInTheDocument();
+    expect(screen.queryByText(/Nouveau message de/)).toBeNull();
+  });
 });
 
 describe('intruder choice at entry', () => {
@@ -412,4 +489,55 @@ describe('intruder choice at entry', () => {
     expect(screen.getByRole('radio', { name: /^Intrus/ })).toBeChecked();
     expect(map.has(INTRUDER_TARGET_STORAGE_KEY)).toBe(false);
   });
+
+  it('says the room already has its intruder when the pseudo of the intruder is refused as taken', () => {
+    const { engines, map } = renderEntry();
+    fireEvent.click(screen.getByText('Rôle avancé : l’intrus'));
+    fireEvent.click(screen.getByRole('radio', { name: /^Intrus/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Entrer comme Intrus' }));
+
+    engines.at(-1)?.connect({ status: 'closed', reason: { kind: 'pseudo-taken' } });
+
+    expect(screen.getByText(/Cette salle a déjà son intrus/)).toHaveAttribute('role', 'alert');
+    expect(screen.getByText(/Cette salle a déjà son intrus/)).toHaveTextContent(
+      'Cette salle a déjà son intrus : il ne peut y en avoir qu’un. Entrez comme participant.',
+    );
+    expect(screen.queryByText(/Choisissez un autre pseudo/)).toBeNull();
+    expect(screen.getByRole('radio', { name: /^Intrus/ })).toBeChecked();
+    expect(map.has(INTRUDER_TARGET_STORAGE_KEY)).toBe(false);
+  });
+
+  it('refuses an intruder aimed at its own pseudo, saying so, before anything is sent', () => {
+    const { engines } = renderEntry();
+    const before = engines.length;
+    fireEvent.click(screen.getByText('Rôle avancé : l’intrus'));
+    fireEvent.click(screen.getByRole('radio', { name: /^Intrus/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Autre participant' }));
+    fireEvent.change(screen.getByLabelText('Pseudo de la cible'), { target: { value: 'Intrus' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Entrer comme Intrus' }));
+
+    expect(
+      screen.getByText(
+        'L’intrus ne peut pas se viser lui-même : choisissez un participant déjà entré dans la salle.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/caractère refusé/)).toBeNull();
+    expect(engines).toHaveLength(before);
+  });
+
+  it.each(['Intrus', 'Intruder'])(
+    'keeps the pseudo %s for the intruder: a member cannot take it',
+    (pseudo) => {
+      const { engines } = renderEntry();
+      const before = engines.length;
+      fireEvent.click(screen.getByRole('radio', { name: /^Autre pseudo/ }));
+      fireEvent.change(screen.getByLabelText('Votre pseudo'), { target: { value: pseudo } });
+      fireEvent.click(screen.getByRole('button', { name: `Entrer comme ${pseudo}` }));
+
+      expect(
+        screen.getByText(new RegExp(`${pseudo} » est réservé à l’intrus`)),
+      ).toBeInTheDocument();
+      expect(engines).toHaveLength(before);
+    },
+  );
 });

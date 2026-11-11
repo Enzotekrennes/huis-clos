@@ -31,6 +31,7 @@ import {
   test,
   type NewContext,
   type WireLog,
+  selectPeer,
 } from './support/room.ts';
 import { readServerView, serverPanel } from './support/server-view.ts';
 import { wireCarriesBytes } from './support/teaching.ts';
@@ -870,9 +871,8 @@ test.describe('F5 refusals: absent target, second intruder, intruder aimed at it
   test('a second intruder in the same language is refused for its pseudo being taken: the message must say why', async ({
     newContext,
   }) => {
-    // B2: the pseudo of the intruder is fixed, so "choose another pseudo" cannot be followed; the
-    // message should say that the room already has its intruder. Expected to fail until fixed.
-    test.fail(true, 'B2: the refusal of a second intruder tells to choose another pseudo');
+    // Regression of B2: the pseudo of the intruder is fixed, so "choose another pseudo" could not be
+    // followed; the message says that the room already has its intruder.
     const alice = await (await newContext()).newPage();
     const first = await (await newContext()).newPage();
     const second = await (await newContext()).newPage();
@@ -882,41 +882,113 @@ test.describe('F5 refusals: absent target, second intruder, intruder aimed at it
     await enterAsIntruder(first, 'Alice');
     await second.goto(`/r/${roomId}`);
     await submitIntruder(second, 'Alice');
-    await expect(second.getByRole('alert').filter({ hasText: 'déjà son intrus' })).toBeVisible({
-      timeout: 3000,
-    });
+    const alert = second.getByRole('alert').filter({ hasText: 'déjà son intrus' });
+    await expect(alert).toBeVisible({ timeout: 3000 });
+    await expect(alert).toHaveText(
+      'Cette salle a déjà son intrus : il ne peut y en avoir qu’un. Entrez comme participant.',
+    );
+    await expect(second.getByText(/Choisissez un autre pseudo/)).toHaveCount(0);
   });
 
   test('an intruder aimed at its own pseudo is refused with a message about the target, not about characters', async ({
     newContext,
   }) => {
-    // B1: the message shown for this refusal is the one of an invalid character. Expected to fail until fixed.
-    test.fail(true, 'B1: aiming the intruder at itself shows the "forbidden character" message');
+    // Regression of B1: the message shown for this refusal was the one of an invalid character.
     const alice = await (await newContext()).newPage();
     const mallory = await (await newContext()).newPage();
     const roomId = await createRoom(alice);
     await enterRoom(alice, 'Alice');
     await mallory.goto(`/r/${roomId}`);
     await submitIntruder(mallory, INTRUDER_FR);
-    await expect(mallory.getByText('caractère refusé')).toHaveCount(0, { timeout: 2000 });
+    await expect(
+      mallory.getByText(
+        'L’intrus ne peut pas se viser lui-même : choisissez un participant déjà entré dans la salle.',
+      ),
+    ).toBeVisible();
+    await expect(mallory.getByText(/caractère refusé/)).toHaveCount(0);
   });
 });
 
 test.describe('F5 edge cases: odd pseudos, English, narrow screens, keyboard, relay cut', () => {
-  test('a message the intruder writes to Alice can be opened from the banner that announces it', async ({
+  test('a message from the intruder can be opened from the banner that announces it, and says what it is', async ({
     newContext,
   }) => {
-    // B3: the banner "New message from Intrus" offers "Show the conversation", which shows nothing.
-    // Expected to fail until fixed.
-    test.fail(true, 'B3: the announcement of a message from the intruder leads nowhere');
+    // Regression of B3: the banner "New message from Intrus" offered "Show the conversation", which
+    // showed nothing. The intruder writes under its own name, Intrus, never as Bob: the relay
+    // does not rewrite senders (D10). Its reply in the session Alice opened believing it was
+    // Bob's cannot be read by Alice (no session with Intrus), and her tab says so; a message it
+    // writes in a session of its own, to Bob, is read in clear.
     const { alice, bob, mallory } = await roomWithIntruder(newContext);
-    expect(bob).toBeDefined();
     await sendMessage(alice, 'Bob', 'Pour Bob ZXQ-5404');
     await expect(messages(mallory)).toHaveCount(1);
     await sendMessage(mallory, 'Alice', 'Je suis le vrai Bob ZXQ-5405');
     await expect(alice.getByText('Nouveau message de Intrus')).toBeVisible();
     await alice.getByRole('button', { name: 'Afficher la conversation' }).click();
-    await expect(alice.getByText('Je suis le vrai Bob ZXQ-5405')).toBeVisible({ timeout: 3000 });
+    // Shown under the intruder's own name, never as Bob's, with the reason it cannot be read.
+    await expect(alice.getByRole('heading', { level: 1 })).toHaveText('Conversation avec Intrus');
+    await expect(alice.getByRole('textbox', { name: 'Message pour Intrus' })).toBeFocused();
+    await expect(messages(alice)).toHaveCount(1);
+    await expect(messages(alice).first()).toContainText(
+      'Message rejeté : aucune session n’existe avec cet expéditeur.',
+    );
+    await expect(alice.getByText('Je suis le vrai Bob ZXQ-5405')).toHaveCount(0);
+    await expect(alice.getByText('Nouveau message de Intrus')).toHaveCount(0);
+    // Back to Bob from the picker, which now offers the intruder too.
+    await selectPeer(alice, 'Bob');
+    await expect(alice.getByText('Pour Bob ZXQ-5404')).toBeVisible();
+
+    await selectPeer(mallory, 'Bob');
+    await sendMessage(mallory, 'Bob', 'Bonjour Bob, ici Intrus ZXQ-5406');
+    await expect(bob.getByText('Nouveau message de Intrus')).toBeVisible();
+    await bob.getByRole('button', { name: 'Afficher la conversation' }).click();
+    await expect(bob.getByText('Bonjour Bob, ici Intrus ZXQ-5406')).toBeVisible({ timeout: 3000 });
+    await expect(bob.getByRole('textbox', { name: 'Message pour Intrus' })).toBeFocused();
+    await capture(bob, 'f5', 'f5-intruder-message-opened');
+  });
+
+  test('375 px, intruder tab cut from the relay: the correspondent picker reads in full ("Alice, présence inconnue")', async ({
+    newContext,
+  }) => {
+    // Regression: next to the brand and the menu, the picker had about 135 px and cut its label.
+    const alice = await (await newContext()).newPage();
+    const bob = await (await newContext()).newPage();
+    const mallory = await (await newContext()).newPage();
+    const roomId = await createRoom(alice);
+    await enterRoom(alice, 'Alice');
+    await joinRoom(bob, roomId, 'Bob');
+    const link = await controlRelayLink(mallory);
+    await mallory.goto(`/r/${roomId}`);
+    await enterAsIntruder(mallory, 'Bob');
+    await mallory.setViewportSize({ width: 375, height: 812 });
+    link.cut();
+    await expect(mallory.getByText('Connexion au relais perdue').first()).toBeVisible();
+    const picker = mallory.getByRole('combobox', { name: 'Correspondant' });
+    await picker.selectOption({ label: 'Alice, présence inconnue' });
+    await expect(picker.locator('option:checked')).toHaveText('Alice, présence inconnue');
+    await capture(mallory, 'f5', 'f5-intruder-picker-375');
+    const fit = await picker.evaluate((select: HTMLSelectElement) => {
+      // The same select, free of the header, takes the width of its widest option.
+      const free = select.cloneNode(true) as HTMLSelectElement;
+      free.classList.add('room-who__picker');
+      document.body.append(free);
+      const natural = free.getBoundingClientRect().width;
+      free.remove();
+      const rect = select.getBoundingClientRect();
+      const clip = select.parentElement?.getBoundingClientRect();
+      return {
+        natural,
+        width: rect.width,
+        right: rect.right,
+        clipRight: clip?.right ?? Infinity,
+        viewport: document.documentElement.clientWidth,
+      };
+    });
+    expect(fit.width, 'the picker keeps its natural width').toBeGreaterThanOrEqual(fit.natural - 1);
+    expect(fit.right, 'nothing of it is clipped').toBeLessThanOrEqual(fit.clipRight + 1);
+    expect(fit.right, 'inside the screen').toBeLessThanOrEqual(fit.viewport);
+    // The menu and the brand stay on the first line, reachable.
+    await expect(mallory.getByRole('button', { name: 'Plus d’options' })).toBeInViewport();
+    link.restore();
   });
 
   test('pseudos named constructor and __proto__, with the intruder aimed at __proto__', async ({

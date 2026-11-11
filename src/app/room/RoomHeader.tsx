@@ -166,12 +166,16 @@ export function RoomHeader({
           </>
         }
       >
-        <div className="room-who">
+        <div
+          className={`room-who${others.length >= 2 && peer !== null ? ' room-who--picker' : ''}`}
+        >
           <span className="room-who__self">
             <span className="only-from-small">{strings.room.youAre} </span>
             <b>{pseudo}</b>
           </span>
-          <span aria-hidden="true">·</span>
+          <span className="room-who__separator" aria-hidden="true">
+            ·
+          </span>
           {others.length >= 2 && peer !== null ? (
             <span className={presenceClass}>
               <label className="visually-hidden" htmlFor={pickerId}>

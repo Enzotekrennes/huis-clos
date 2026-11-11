@@ -832,6 +832,32 @@ test.describe('F3 capricious network: hold, release in another order, lose one',
     expect(chainKeyOf(aliceCharlie)).not.toBe(chainKeyOf(aliceDelta));
   });
 
+  test('a held message says its header and ciphertext have not left the tab, until it is released', async ({
+    newContext,
+  }) => {
+    const duo = await openDuo(newContext);
+    const text = 'Encore retenu ZXQ-5105';
+    await duo.alice.getByRole('switch', { name: 'Retenir mes envois' }).click();
+    await sendMessage(duo.alice, 'Bob', text);
+    await expect(duo.alice.locator('.capricious__item')).toHaveCount(1);
+    const entry = messages(duo.alice).filter({ hasText: text });
+    await expandTrace(duo.alice, (await messages(duo.alice).count()) - 1);
+    const held = await readTrace(entry);
+    expect(held.header?.location).toBe('Retenu · pas encore envoyé au relais');
+    expect(held.values.at(-1)?.location).toBe('Retenu · pas encore envoyé au relais');
+    expect(held.text).not.toContain(RELAY_TAG);
+    // The chain key is a secret of the tab, held or not.
+    expect(held.values[0]?.location).toBe(SECRET_TAG);
+    await capture(duo.alice, 'f3', 'f3-capricious-held-location');
+    expect(framesOf(duo.aliceWire, 'sent', 'envelope.send')).toHaveLength(0);
+
+    await duo.alice.getByRole('button', { name: /^Relâcher/ }).click();
+    await expect.poll(() => messageTexts(duo.bob)).toEqual([text]);
+    const sent = await readTrace(entry);
+    expect(sent.header?.location).toBe(RELAY_TAG);
+    expect(sent.values.at(-1)?.location).toBe(RELAY_TAG);
+  });
+
   test('turning the teaching mode off releases what is held, oldest first; the hold is only offered in teaching mode', async ({
     newContext,
   }) => {

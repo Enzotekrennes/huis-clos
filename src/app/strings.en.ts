@@ -48,6 +48,8 @@ const PEDAGOGY: PedagogyStrings = {
   locations: {
     secret: 'Secret · stays in the tab',
     relay: 'Sent to the relay',
+    held: 'Held · not sent to the relay yet',
+    pending: 'Waiting · not sent to the relay yet',
   },
   erased: 'Secret erased on reload',
   showFull: 'Show the whole value',
@@ -166,6 +168,8 @@ const SERVER_VIEW: ServerViewStrings = {
       'Relay unreachable. The view will come back once the connection to the relay is restored.',
     'relay-closed': 'Connection to the relay closed: the view is no longer updated.',
     'snapshot-timeout': 'The relay did not send the state of its tables in time.',
+    quota: (resume) =>
+      `Daily free limit of the relay reached: the view will come back when the demo resumes, at ${resume}.`,
     retry: 'Try again',
   },
   malicious: (target) =>
@@ -438,6 +442,8 @@ export const STRINGS_EN: AppStrings = {
         'This name contains a character that is not allowed: use unaccented letters, digits, a hyphen or an underscore.',
       taken: (pseudo: string) =>
         `“${pseudo}” is already in use in this room, by someone else or in another tab of this browser. Choose another name.`,
+      reserved: (pseudo: string) =>
+        `“${pseudo}” is reserved for the intruder. Choose another name, or take the intruder role in the advanced section.`,
     },
     intruder: {
       section: 'Advanced role: the intruder',
@@ -448,6 +454,7 @@ export const STRINGS_EN: AppStrings = {
       otherTarget: 'Another participant',
       targetLabel: 'Pseudo of the target',
       targetHint: 'A participant already in the room.',
+      selfTarget: 'The intruder cannot aim at itself: choose a participant already in the room.',
       theTarget: 'the target',
       consequencesTitle: 'What it sets off',
       consequences: (target: string) => [

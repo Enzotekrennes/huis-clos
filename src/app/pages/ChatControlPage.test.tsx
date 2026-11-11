@@ -41,6 +41,33 @@ describe.each([
     expect(screen.getAllByRole('link', { name: content.back }).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('marks the language of each source title that is not the page language, and only those', () => {
+    render(<App />);
+    const titles = Array.from(document.querySelectorAll('.cc-sources__list > li cite'));
+    expect(titles).toHaveLength(Object.keys(SOURCES).length);
+    for (const [index, cite] of titles.entries()) {
+      const source = Object.values(SOURCES)[index];
+      if (source === undefined) {
+        throw new Error('A title has no source.');
+      }
+      expect(cite).toHaveTextContent(source.title);
+      // The language a reader hears: the closest `lang`, the page's by default.
+      expect(cite.closest('[lang]')?.getAttribute('lang') ?? language).toBe(source.titleLanguage);
+      expect(cite.hasAttribute('lang')).toBe(source.titleLanguage !== language);
+      const lead = 'titleLead' in source ? source.titleLead : undefined;
+      const marked = cite.querySelector('span[lang]');
+      if (lead === undefined) {
+        expect(marked).toBeNull();
+      } else {
+        expect(marked).toHaveTextContent(lead.text);
+        expect(marked).toHaveAttribute('lang', lead.language);
+      }
+    }
+    // A German title is marked on both pages; the French ones on the English page only.
+    expect(document.querySelectorAll('cite[lang="de"]')).toHaveLength(1);
+    expect(document.querySelectorAll('cite[lang="fr"]')).toHaveLength(language === 'fr' ? 0 : 4);
+  });
+
   it('draws where the clear text is and where client-side scanning would fit, in real text', () => {
     render(<App />);
     const drawings = screen.getAllByRole('img', { name: content.diagram.title });

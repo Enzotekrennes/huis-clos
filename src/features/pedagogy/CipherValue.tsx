@@ -1,7 +1,9 @@
 /**
  * One encrypted or derived value of the teaching mode: its name, where it
  * lives (tab or relay), and the bytes in monospace, grouped by four
- * hexadecimal characters, with a copy button.
+ * hexadecimal characters, with a copy button. A public value of a message
+ * that has not left the tab yet (held by the capricious network, or waiting
+ * for the relay) says so instead of "Sent to the relay".
  *
  * Exposes `CipherValue`, its props, `LocationTag` and `formatHex`. A long
  * value is cut in the middle with its full form one click away; a secret
@@ -40,10 +42,21 @@ export function formatHex(hex: string): string {
   return (hex.match(new RegExp(`.{1,${String(GROUP)}}`, 'g')) ?? []).join(' ');
 }
 
+/**
+ * Why a value meant for the relay has not reached it yet: `held` by the
+ * capricious network, or `pending` until the connection allows it to leave.
+ */
+export type UnsentReason = 'held' | 'pending';
+
 /** Props of `LocationTag`. */
 export interface LocationTagProps {
   /** Whether the value is a secret of the tab or goes to the relay. */
   readonly secret: boolean;
+  /**
+   * For a value that goes to the relay: why it has not left the tab yet;
+   * `null` once it was sent. Ignored for a secret, which never leaves.
+   */
+  readonly unsent?: UnsentReason | null;
   /** Texts of the teaching mode. */
   readonly strings: PedagogyStrings;
 }
@@ -53,11 +66,19 @@ export interface LocationTagProps {
  *
  * @returns The tag.
  */
-export function LocationTag({ secret, strings }: LocationTagProps) {
+export function LocationTag({ secret, unsent = null, strings }: LocationTagProps) {
+  if (secret) {
+    return (
+      <span className="location-tag location-tag--secret">
+        <Icon name="lock" size="small" />
+        {strings.locations.secret}
+      </span>
+    );
+  }
   return (
-    <span className={`location-tag location-tag--${secret ? 'secret' : 'relay'}`}>
-      <Icon name={secret ? 'lock' : 'server'} size="small" />
-      {secret ? strings.locations.secret : strings.locations.relay}
+    <span className="location-tag location-tag--relay">
+      <Icon name={unsent === null ? 'server' : 'clock'} size="small" />
+      {unsent === null ? strings.locations.relay : strings.locations[unsent]}
     </span>
   );
 }
@@ -68,6 +89,8 @@ export interface CipherValueProps {
   readonly label: string;
   /** The value and where it lives. */
   readonly value: TracedValue;
+  /** Why a value meant for the relay has not left the tab yet; `null` once sent. */
+  readonly unsent?: UnsentReason | null;
   /** Formats a number for the language. */
   readonly formatNumber: (value: number) => string;
   /** Texts of the teaching mode. */
@@ -80,7 +103,13 @@ export interface CipherValueProps {
  * @returns The value block.
  * @remarks Writes to the clipboard when the visitor asks.
  */
-export function CipherValue({ label, value, formatNumber, strings }: CipherValueProps) {
+export function CipherValue({
+  label,
+  value,
+  unsent = null,
+  formatNumber,
+  strings,
+}: CipherValueProps) {
   const [copied, setCopied] = useState(false);
   const hex = value.hex;
 
@@ -102,7 +131,7 @@ export function CipherValue({ label, value, formatNumber, strings }: CipherValue
     <div className="cipher-value">
       <div className="cipher-value__head">
         <span className="cipher-value__label">{label}</span>
-        <LocationTag secret={value.secret} strings={strings} />
+        <LocationTag secret={value.secret} unsent={unsent} strings={strings} />
         {hex === null ? null : (
           <button
             type="button"

@@ -633,21 +633,36 @@ test.describe('F4 the three layouts: column from 1024 px, dock from 640 to 1023 
     newContext,
     baseURL,
   }) => {
-    // B4: the tabs answer Enter and Space but not the arrow keys, and the hidden tab points to a
-    // panel that does not exist. Expected to fail until fixed.
-    test.fail(true, 'B4: the tab bar does not follow the tabs pattern (arrow keys, tabpanel)');
+    // Regression of B4: the tabs answered Enter and Space but not the arrow keys, and the hidden
+    // tab pointed to a panel that did not exist.
     const { alice, spy } = await roomWithFullPanel(newContext, baseURL, {
       width: 375,
       height: 800,
     });
     try {
-      await alice.getByRole('tab', { name: 'Conversation' }).focus();
+      const conversation = alice.getByRole('tab', { name: 'Conversation' });
+      const server = alice.getByRole('tab', { name: 'Vue serveur' });
+      // Only the chosen tab is in the Tab order; each tab controls a panel that exists.
+      await expect(conversation).toHaveAttribute('tabindex', '0');
+      await expect(server).toHaveAttribute('tabindex', '-1');
+      for (const tab of [conversation, server]) {
+        const panel = alice.locator(`#${(await tab.getAttribute('aria-controls')) ?? ''}`);
+        await expect(panel).toHaveCount(1);
+        await expect(panel).toHaveAttribute('role', 'tabpanel');
+      }
+      await conversation.focus();
       await alice.keyboard.press('ArrowRight');
-      await expect(alice.getByRole('tab', { name: 'Vue serveur' })).toHaveAttribute(
-        'aria-selected',
-        'true',
-        { timeout: 2000 },
-      );
+      await expect(server).toHaveAttribute('aria-selected', 'true', { timeout: 2000 });
+      await expect(server).toBeFocused();
+      await expect(serverPanel(alice).locator('.relay__row').first()).toBeVisible();
+      await alice.keyboard.press('ArrowLeft');
+      await expect(conversation).toHaveAttribute('aria-selected', 'true');
+      await expect(conversation).toBeFocused();
+      await alice.keyboard.press('End');
+      await expect(server).toHaveAttribute('aria-selected', 'true');
+      await alice.keyboard.press('Home');
+      await expect(conversation).toHaveAttribute('aria-selected', 'true');
+      await expect(alice.getByRole('log', { name: 'Messages' })).toBeVisible();
     } finally {
       spy.close();
     }
@@ -792,6 +807,58 @@ test.describe('F4 edge cases: English, odd pseudos, reload', () => {
       );
     } finally {
       spy.close();
+    }
+  });
+
+  test('keys of the same length take the same number of lines, whatever hyphens they hold', async ({
+    newContext,
+    baseURL,
+  }) => {
+    // Regression: base64url keys broke at their "-", so the same kind of key took two or three
+    // lines depending on the draw.
+    for (const viewport of [
+      { width: 375, height: 812 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ]) {
+      const { alice, spy } = await roomWithFullPanel(newContext, baseURL, viewport);
+      try {
+        if (viewport.width < 640) {
+          await alice.getByRole('tab', { name: 'Vue serveur' }).click();
+        }
+        await expect(
+          serverPanel(alice).locator('.relay__row:not(.relay__row--pending)'),
+        ).toHaveCount(3);
+        const values = await serverPanel(alice)
+          .locator('.relay__row:not(.relay__row--pending) .relay__value')
+          .evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              length: node.textContent.length,
+              lines: Math.round(
+                node.getBoundingClientRect().height /
+                  Number.parseFloat(getComputedStyle(node).lineHeight),
+              ),
+              wordBreak: getComputedStyle(node).wordBreak,
+            })),
+          );
+        expect(values.length).toBeGreaterThanOrEqual(6);
+        const linesByLength = new Map<number, Set<number>>();
+        for (const value of values) {
+          expect(value.wordBreak).toBe('break-all');
+          linesByLength.set(
+            value.length,
+            (linesByLength.get(value.length) ?? new Set()).add(value.lines),
+          );
+        }
+        for (const [length, lines] of linesByLength) {
+          expect(
+            [...lines],
+            `${String(viewport.width)} px, keys of ${String(length)} characters`,
+          ).toHaveLength(1);
+        }
+      } finally {
+        spy.close();
+      }
     }
   });
 

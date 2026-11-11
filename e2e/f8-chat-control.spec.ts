@@ -183,21 +183,65 @@ test.describe('F8.1 from the main screen to a page with a clean address, no room
 });
 
 test.describe('F8 a link to a source or a section of the page', () => {
-  // Known bug (B-F8-1): opened cold or reloaded, an address with a fragment such as
-  // `#source-7` does not scroll to its target, because the page is drawn after the browser looked
-  // for it. Expected to fail until the page scrolls to the fragment once it is drawn.
-  test.fail(
-    'opened cold, an address with a fragment lands on its source',
-    async ({ browser, baseURL }) => {
-      const context = await reader(browser, baseURL);
-      const page = await context.newPage();
-      await page.goto(`${PAGE_PATH}#source-7`);
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText(TITLES.fr);
-      await page.waitForTimeout(1_000);
-      await expect(page.locator('#source-7')).toBeInViewport({ timeout: 2_000 });
-      await context.close();
-    },
-  );
+  // Regression of B-F8-1: opened cold or reloaded, an address with a fragment such as `#source-7`
+  // did not scroll to its target, because the page is drawn after the browser looked for it.
+  test('opened cold, an address with a fragment lands on its source', async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await reader(browser, baseURL);
+    const page = await context.newPage();
+    await page.goto(`${PAGE_PATH}#source-7`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(TITLES.fr);
+    await page.waitForTimeout(1_000);
+    await expect(page.locator('#source-7')).toBeInViewport({ timeout: 2_000 });
+    // Reloaded, it lands there again; a section works the same way, in English too.
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+    });
+    await page.reload();
+    await expect(page.locator('#source-7')).toBeInViewport({ timeout: 2_000 });
+    await context.close();
+    const english = await reader(browser, baseURL, 'en');
+    const englishPage = await english.newPage();
+    await englishPage.goto(`${PAGE_PATH}#etat-des-textes`);
+    await expect(englishPage.getByRole('heading', { level: 1 })).toHaveText(TITLES.en);
+    await expect(englishPage.locator('#etat-des-textes')).toBeInViewport({ timeout: 2_000 });
+    await english.close();
+  });
+
+  test('with reduced motion asked, the landing on the fragment is immediate, never animated', async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext({
+      ...(baseURL === undefined ? {} : { baseURL }),
+      locale: 'fr-FR',
+      reducedMotion: 'reduce',
+    });
+    const page = await context.newPage();
+    // Every scroll position the page goes through, from the very first frame.
+    await page.addInitScript(() => {
+      const seen: number[] = [];
+      (window as unknown as { scrollTrail: number[] }).scrollTrail = seen;
+      window.addEventListener('scroll', () => {
+        seen.push(window.scrollY);
+      });
+    });
+    await page.goto(`${PAGE_PATH}#source-12`);
+    await expect(page.locator('#source-12')).toBeInViewport({ timeout: 2_000 });
+    const trail = await page.evaluate(
+      () => (window as unknown as { scrollTrail: number[] }).scrollTrail,
+    );
+    const final = await page.evaluate(() => window.scrollY);
+    expect(final).toBeGreaterThan(0);
+    // A smooth scroll would leave intermediate positions between 0 and the target.
+    expect(trail.filter((position) => position > 0 && position < final * 0.9)).toEqual([]);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior),
+    ).not.toBe('smooth');
+    await context.close();
+  });
 
   test('reloaded after a click on a call, the address keeps its fragment; the page itself still opens', async ({
     browser,
@@ -373,14 +417,25 @@ test.describe('F8.2 the diagram: where the message is in clear, where a scan wou
     }
   }
 
-  test('375 px: the drawing is as wide as the screen allows and its text is readable', async ({
+  test('from 320 to 1440 px: the drawing fits the screen and no label of it is drawn under 11 px', async ({
     browser,
     baseURL,
   }) => {
+    test.setTimeout(120_000);
     for (const [width, height] of [
-      [375, 812],
       [320, 640],
+      [360, 740],
+      [375, 812],
+      [414, 896],
+      [480, 800],
+      [639, 900],
+      [640, 900],
+      [767, 1024],
       [768, 1024],
+      [900, 1024],
+      [1023, 768],
+      [1024, 768],
+      [1280, 800],
       [1440, 900],
     ] as const) {
       const context = await reader(browser, baseURL);
@@ -405,21 +460,26 @@ test.describe('F8.2 the diagram: where the message is in clear, where a scan wou
       expect(sizes, `${String(width)} px: a drawing is shown`).not.toBeNull();
       expect(sizes?.left).toBeGreaterThanOrEqual(0);
       expect(sizes?.right).toBeLessThanOrEqual(width + 1);
+      // Effective size on screen of the smallest label of the drawing: 11 px or more at every width
+      // (regression of the 9.2 px labels at 768 px and 9.6 px at 320 px).
       const smallest = Math.min(...(sizes?.texts.map((entry) => entry.px) ?? [0]));
-      // Effective size on screen of the smallest label of the drawing.
-      // The screens the page is made for (375 px and the desktop) must keep every label at 10 px or
-      // more on screen. The other widths are measured and reported, not judged: at 768 px the
-      // horizontal drawing is scaled down to 77 % and its small labels fall to 9.2 px.
-      if (width === 375 || width === 1440) {
-        expect(
-          smallest,
-          `${String(width)} px: smallest label is ${smallest.toFixed(1)} px`,
-        ).toBeGreaterThanOrEqual(10);
-      } else {
-        test.info().annotations.push({
-          type: 'smallest label',
-          description: `${String(width)} px: ${smallest.toFixed(1)} px on screen`,
-        });
+      expect(
+        smallest,
+        `${String(width)} px: smallest label is ${smallest.toFixed(1)} px`,
+      ).toBeGreaterThanOrEqual(11);
+      test.info().annotations.push({
+        type: 'smallest label',
+        description: `${String(width)} px: ${smallest.toFixed(1)} px on screen`,
+      });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        ),
+        `${String(width)} px: no horizontal scroll`,
+      ).toBeLessThanOrEqual(0);
+      if (width === 320 || width === 768) {
+        await page.locator('figure.pd-figure').scrollIntoViewIfNeeded();
+        await capture(page, 'f8', `f8-diagram-${String(width)}`);
       }
       await context.close();
     }
@@ -743,6 +803,62 @@ test.describe('F8 the sources: every call leads to an entry, the 29 sources are 
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(TITLES.fr);
     await context.close();
   });
+});
+
+test.describe('F8 the titles of the sources are read in their own language', () => {
+  /** Titles written in French, by source number; 26 is German; the others are English. */
+  const FRENCH_TITLES = [2, 3, 8, 15];
+  /** English titles opening with French words, and those words. */
+  const FRENCH_LEADS: Readonly<Record<number, string>> = {
+    11: 'Note de la présidence',
+    13: 'Note de la présidence',
+    17: 'Document de travail',
+  };
+
+  for (const language of ['fr', 'en'] as const) {
+    test(`${language}: every title in another language than the page carries the right lang, and only those`, async ({
+      browser,
+      baseURL,
+    }) => {
+      const context = await reader(browser, baseURL, language);
+      const page = await context.newPage();
+      await openPage(page, language);
+      await expect(page.locator('html')).toHaveAttribute('lang', language);
+      const titles = await page.locator('.cc-sources__list > li').evaluateAll((items) =>
+        items.map((item) => {
+          const cite = item.querySelector('cite');
+          const lead = cite?.querySelector('span[lang]') ?? null;
+          return {
+            number: Number(item.getAttribute('value')),
+            lang: cite?.getAttribute('lang') ?? null,
+            heard: cite?.closest('[lang]')?.getAttribute('lang') ?? null,
+            lead:
+              lead === null ? null : { text: lead.textContent, lang: lead.getAttribute('lang') },
+          };
+        }),
+      );
+      expect(titles).toHaveLength(29);
+      for (const title of titles) {
+        const own = FRENCH_TITLES.includes(title.number) ? 'fr' : title.number === 26 ? 'de' : 'en';
+        expect(title.heard, `source ${String(title.number)}: language heard`).toBe(own);
+        expect(title.lang, `source ${String(title.number)}: lang only when it differs`).toBe(
+          own === language ? null : own,
+        );
+        const lead = FRENCH_LEADS[title.number];
+        expect(title.lead, `source ${String(title.number)}: opening words`).toEqual(
+          lead === undefined ? null : { text: lead, lang: 'fr' },
+        );
+      }
+      // On the English page, the seven titles the tester found in French are all marked as French.
+      if (language === 'en') {
+        const frenchMarked = titles.filter(
+          (title) => title.lang === 'fr' || title.lead?.lang === 'fr',
+        );
+        expect(frenchMarked.map((title) => title.number)).toEqual([2, 3, 8, 11, 13, 15, 17]);
+      }
+      await context.close();
+    });
+  }
 });
 
 test.describe('F8 the text does not contradict the fact sheet', () => {

@@ -8,7 +8,9 @@
  * pending envelopes (opaque previews), and the journal of relayed frames, all
  * in monospace on cold neutrals without the amber accent (docs/design.md,
  * "Vue serveur"). States: loading, empty, error (with "Try again" when it can
- * help), and a stale view kept on screen while a fresh one is awaited. The
+ * help), and a stale view kept on screen while a fresh one is awaited. While
+ * the relay refuses the tab for its daily quota, the unreachable relay is
+ * told with that reason and the time it resumes, as the room's banner says. The
  * snapshot's truncation (most recent envelopes only) and the cut previews are
  * said in words. The malicious mode, when the relay runs it, is shown as the
  * relay tells it. The store runs only while the panel's body is mounted.
@@ -62,6 +64,12 @@ export interface ServerViewStrings {
     readonly 'relay-unreachable': string;
     readonly 'relay-closed': string;
     readonly 'snapshot-timeout': string;
+    /**
+     * The relay is out of reach because its free daily quota is used up.
+     *
+     * @param resume - When it resumes, already formatted ("01:00, local time (00:00 UTC)").
+     */
+    readonly quota: (resume: string) => string;
     readonly retry: string;
   };
   /** The room is in its malicious mode: the intruder impersonates `target`. */
@@ -103,10 +111,14 @@ export interface ServerViewPanelProps {
   readonly formatTime: (timestamp: number) => string;
   /** Formats a number for the language. */
   readonly formatNumber: (value: number) => string;
+  /**
+   * When the tab's connection waits for the end of the relay's daily quota:
+   * the time it resumes, already formatted; `null` otherwise. The unreachable
+   * relay is then explained by the quota, not as an ordinary outage.
+   */
+  readonly quotaResumesAt?: string | null;
   /** Texts of the panel. */
   readonly strings: ServerViewStrings;
-  /** Identifier of the panel, for the tab that shows it below 640 px. */
-  readonly id?: string;
 }
 
 /** Characters of the room identifier kept on each side of the short form. */
@@ -148,8 +160,8 @@ export function ServerViewPanel({
   onToggle,
   formatTime,
   formatNumber,
+  quotaResumesAt = null,
   strings,
-  id,
 }: ServerViewPanelProps) {
   const titleId = useId();
   const bodyId = useId();
@@ -160,11 +172,7 @@ export function ServerViewPanel({
     </>
   );
   return (
-    <aside
-      id={id}
-      className={`relay${collapsed ? ' relay--collapsed' : ''}`}
-      aria-labelledby={titleId}
-    >
+    <aside className={`relay${collapsed ? ' relay--collapsed' : ''}`} aria-labelledby={titleId}>
       <div className="relay__inner">
         <div className="relay__head">
           <h2 className="relay__title" id={titleId}>
@@ -193,6 +201,7 @@ export function ServerViewPanel({
           ) : (
             <ServerViewBody
               store={store}
+              quotaResumesAt={quotaResumesAt}
               formatTime={formatTime}
               formatNumber={formatNumber}
               strings={strings}
@@ -237,7 +246,11 @@ function ServerViewLoading({ strings }: Pick<PartProps, 'strings'>) {
  * @remarks Starts the store on mount (`serverview.subscribe`) and stops it on
  *   unmount (`serverview.unsubscribe`).
  */
-function ServerViewBody({ store, ...parts }: PartProps & { readonly store: ServerViewStore }) {
+function ServerViewBody({
+  store,
+  quotaResumesAt,
+  ...parts
+}: PartProps & { readonly store: ServerViewStore; readonly quotaResumesAt: string | null }) {
   const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
   const getState = useCallback(() => store.getState(), [store]);
   const state = useSyncExternalStore(subscribe, getState);
@@ -252,6 +265,7 @@ function ServerViewBody({ store, ...parts }: PartProps & { readonly store: Serve
   return (
     <ServerViewContent
       state={state}
+      quotaResumesAt={quotaResumesAt}
       onRetry={() => {
         store.retry();
       }}
@@ -264,6 +278,8 @@ function ServerViewBody({ store, ...parts }: PartProps & { readonly store: Serve
 interface ServerViewContentProps extends PartProps {
   /** State of the store. */
   readonly state: ServerViewState;
+  /** Formatted time the relay resumes after its daily quota; `null` outside a quota. */
+  readonly quotaResumesAt: string | null;
   /** Asks the store for the view again. */
   readonly onRetry: () => void;
 }
@@ -273,7 +289,7 @@ interface ServerViewContentProps extends PartProps {
  *
  * @returns The content.
  */
-function ServerViewContent({ state, onRetry, ...parts }: ServerViewContentProps) {
+function ServerViewContent({ state, quotaResumesAt, onRetry, ...parts }: ServerViewContentProps) {
   const { strings } = parts;
   let status: ReactNode = null;
   if (state.status === 'error') {
@@ -283,7 +299,11 @@ function ServerViewContent({ state, onRetry, ...parts }: ServerViewContentProps)
       <div className="relay__error" role="status">
         <p>
           <Icon name="alert" size="small" />
-          <span>{strings.errors[state.reason]}</span>
+          <span>
+            {state.reason === 'relay-unreachable' && quotaResumesAt !== null
+              ? strings.errors.quota(quotaResumesAt)
+              : strings.errors[state.reason]}
+          </span>
         </p>
         {state.reason === 'relay-closed' ? null : (
           <Button icon="retry" onClick={onRetry}>

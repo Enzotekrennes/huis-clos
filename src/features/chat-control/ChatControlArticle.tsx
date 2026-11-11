@@ -6,7 +6,9 @@
  * Exposes `ChatControlArticle` and its props. Text comes from a
  * `ChatControlContent` (one per language) and the sources from `SOURCES`;
  * each call of a source is a superscript link to its entry in the list,
- * whose external link opens in a new tab without sending a referrer.
+ * whose external link opens in a new tab without sending a referrer. A
+ * source title, quoted in its own language, carries a `lang` attribute when
+ * that language is not the page's, so it is read with the right voice.
  * Styles in chat-control.css.
  */
 import { Fragment, useId } from 'react';
@@ -14,7 +16,7 @@ import type { ReactNode } from 'react';
 
 import type { Block, ChatControlContent, Inline } from './content.ts';
 import { ProtocolDiagram } from './ProtocolDiagram.tsx';
-import { FACTS_CHECKED_ON, SOURCES, type SourceNumber } from './sources.ts';
+import { FACTS_CHECKED_ON, SOURCES, type Source, type SourceNumber } from './sources.ts';
 
 /** Props of `ChatControlArticle`. */
 export interface ChatControlArticleProps {
@@ -88,6 +90,38 @@ function renderInline(
         ))}
       </sup>
     ),
+  );
+}
+
+/** Props of `SourceTitle`. */
+interface SourceTitleProps {
+  /** The source whose title is quoted. */
+  readonly source: Source;
+  /** Language of the page. */
+  readonly language: 'fr' | 'en';
+}
+
+/**
+ * Quotes the title of a source in its own language: `lang` on the `<cite>`
+ * when the title's language is not the page's, and on its opening words when
+ * they are written in yet another language than the rest of the title.
+ *
+ * @returns The `<cite>` element.
+ */
+function SourceTitle({ source, language }: SourceTitleProps) {
+  const lang = source.titleLanguage === language ? undefined : source.titleLanguage;
+  const lead = source.titleLead;
+  if (lead === undefined || !source.title.startsWith(lead.text)) {
+    return <cite lang={lang}>{source.title}</cite>;
+  }
+  // The lead is marked against the language around it: the title's.
+  return (
+    <cite lang={lang}>
+      <span lang={lead.language === source.titleLanguage ? undefined : lead.language}>
+        {lead.text}
+      </span>
+      {source.title.slice(lead.text.length)}
+    </cite>
   );
 }
 
@@ -188,10 +222,10 @@ export function ChatControlArticle({
         </p>
         <ol className="cc-sources__list">
           {(Object.keys(SOURCES).map(Number) as SourceNumber[]).map((number) => {
-            const source = SOURCES[number];
+            const source: Source = SOURCES[number];
             return (
               <li key={number} id={sourceAnchor(number)} value={number}>
-                {source.publisher[language]}. <cite>{source.title}</cite>.{' '}
+                {source.publisher[language]}. <SourceTitle source={source} language={language} />.{' '}
                 {source.date === null
                   ? content.sources.undated(checkedDate)
                   : longDate(source.date, language)}

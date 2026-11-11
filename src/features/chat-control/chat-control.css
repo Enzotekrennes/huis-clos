@@ -173,14 +173,20 @@
   outline-offset: var(--space-1);
 }
 
-/* Diagram: out of the column, up to 960 px wide. */
+/*
+ * Diagram: vertical in the column below 1024 px, horizontal and out of the
+ * column (up to 960 px) from 1024 px. The horizontal drawing switches on only
+ * where it is shown at full size: below that, its smallest labels would be
+ * drawn under 11 px. The smallest label of either drawing stays at 11 px or
+ * more on screen from 320 to 1440 px.
+ */
 .pd-figure {
   margin: var(--space-5) 0;
   display: grid;
   gap: var(--space-3);
 }
 
-@media (min-width: 768px) {
+@media (min-width: 1024px) {
   .pd-figure {
     width: min(var(--diagram-max-width), calc(100vw - 2 * var(--page-gutter)));
     margin-left: 50%;
@@ -197,7 +203,23 @@
   display: none;
 }
 
-@media (min-width: 768px) {
+/*
+ * The vertical drawing is 360 units wide and drawn at most about 1.2 times
+ * that; on a 320 px screen it is drawn at 0.8 times, so its smallest text is
+ * set at 14 units (11.2 px on screen) instead of 12.
+ */
+.pd--narrow {
+  max-width: var(--diagram-narrow-max-width);
+  justify-self: center;
+}
+
+.pd--narrow .pd__subtitle,
+.pd--narrow .pd__mono,
+.pd--narrow .pd__label-detail {
+  font-size: var(--font-size-14);
+}
+
+@media (min-width: 1024px) {
   .pd--wide {
     display: block;
   }

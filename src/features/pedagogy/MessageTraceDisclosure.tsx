@@ -6,10 +6,12 @@
  * Exposes `MessageTraceDisclosure` and its props. Everything shown comes from
  * the engine's trace of the message (`viewMessageTrace`). A rejected envelope
  * shows its reason and the public values its trace kept, never any text. A
- * message restored after a reload says its secrets were erased (D15).
+ * message restored after a reload says its secrets were erased (D15). The
+ * header and ciphertext of a sent message still in the tab (held, or waiting
+ * for the relay) are tagged as not sent yet.
  */
 import type { ConversationMessage } from '../conversation/index.ts';
-import { CipherValue, LocationTag, formatHex } from './CipherValue.tsx';
+import { CipherValue, LocationTag, formatHex, type UnsentReason } from './CipherValue.tsx';
 import type { PedagogyStrings } from './strings.ts';
 import { TraceDetails } from './TraceDetails.tsx';
 import { viewMessageTrace, type MessageTraceView } from './trace-view.ts';
@@ -95,6 +97,8 @@ export function MessageTraceDisclosure({
 }: MessageTraceDisclosureProps) {
   const view = viewMessageTrace(message);
   const texts = strings.message;
+  const unsent: UnsentReason | null =
+    message.status === 'held' || message.status === 'pending' ? message.status : null;
   const summary =
     message.status === 'rejected'
       ? texts.summaryRejected
@@ -125,7 +129,7 @@ export function MessageTraceDisclosure({
         <div className="cipher-value">
           <div className="cipher-value__head">
             <span className="cipher-value__label">{texts.header}</span>
-            <LocationTag secret={view.header.ratchetKey.secret} strings={strings} />
+            <LocationTag secret={view.header.ratchetKey.secret} unsent={unsent} strings={strings} />
           </div>
           <dl className="trace__fields">
             <dt>
@@ -151,6 +155,7 @@ export function MessageTraceDisclosure({
         <CipherValue
           label={texts.ciphertext(formatNumber((view.ciphertext.hex?.length ?? 0) / HEX_PER_BYTE))}
           value={view.ciphertext}
+          unsent={unsent}
           formatNumber={formatNumber}
           strings={strings}
         />

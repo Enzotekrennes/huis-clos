@@ -1,14 +1,28 @@
 /*
- * Conversation screen: full-height grid (strip, header, banners, work area),
- * thread of bubbles, composer docked at the bottom. The work area places
- * the server view as docs/design.md says: tabs below 640 px, a dock under
- * the thread from 640 to 1023 px, a column on the right from 1024 px.
+ * Conversation screen: full-height column (strip, header, the intruder band
+ * in the intruder's tab, banners, work area), thread of bubbles, composer
+ * docked at the bottom. The work area places the server view as
+ * docs/design.md says: tabs below 640 px, a dock under the thread from 640
+ * to 1023 px, a column on the right from 1024 px.
  */
 
+/*
+ * A column, not a grid of counted rows: whatever comes above the work area
+ * (with or without the intruder band) keeps its own height, and the work area
+ * takes the rest, whether the thread is short or long.
+ */
 .room-screen {
   height: 100dvh;
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+}
+
+.room-screen > * {
+  flex: none;
+}
+
+.room-screen > .room-screen__work {
+  flex: 1 1 0;
 }
 
 /* Identity line of the header: "You are Alice · Bob online". */
@@ -55,6 +69,50 @@
 .room-who__presence--unknown::before {
   box-shadow: none;
   border: var(--presence-ring-width) dashed var(--color-text-muted);
+}
+
+/*
+ * 640 to 1023 px: the tools of the header (status, teaching switch, language,
+ * menu) leave the identity about 115 px at 640 px, too little for "You are
+ * Alice · Bob online" on one line. The identity and the presence go on two
+ * lines, and a long presence wraps instead of being cut, so the correspondent
+ * stays readable at every width.
+ */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .room-who {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    white-space: normal;
+  }
+
+  .room-who__separator {
+    display: none;
+  }
+
+  .room-who__presence {
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+}
+
+/*
+ * Below 640 px, a header that holds the correspondent picker gives it a line
+ * of its own under the brand and the menu: next to them it had about 135 px,
+ * and "Alice, présence inconnue" was cut. The picker then keeps its natural
+ * width, the widest of its options.
+ */
+@media (max-width: 639px) {
+  .topbar:has(> .room-who--picker) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .topbar > .room-who--picker {
+    order: 1;
+    flex-basis: 100%;
+    padding-bottom: var(--space-2);
+  }
 }
 
 /* Correspondent picker, from two other participants. */
@@ -123,8 +181,16 @@
   box-shadow: inset 0 calc(-1 * var(--focus-ring-width)) 0 var(--color-accent);
 }
 
-.room-screen__room[hidden] {
+.room-screen__room[hidden],
+.room-tabs__panel[hidden] {
   display: none;
+}
+
+/* Below 640 px, the panel of the "Server view" tab holds the panel itself. */
+.room-tabs__panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
 }
 
 /* 640 to 1023 px: the server view is docked under the thread, collapsible. */
@@ -280,6 +346,14 @@
   flex-direction: column;
   min-height: 0;
   background: var(--color-surface);
+}
+
+/* Thread, capricious network and composer: the panel of the "Conversation" tab below 640 px. */
+.room-screen__pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .room-screen__leave-error {

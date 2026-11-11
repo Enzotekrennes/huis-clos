@@ -78,6 +78,8 @@ const PEDAGOGY: PedagogyStrings = {
   locations: {
     secret: 'Secret · reste dans l’onglet',
     relay: 'Envoyé au relais',
+    held: 'Retenu · pas encore envoyé au relais',
+    pending: 'En attente · pas encore envoyé au relais',
   },
   erased: 'Secret effacé au rechargement',
   showFull: 'Afficher toute la valeur',
@@ -194,6 +196,8 @@ const SERVER_VIEW: ServerViewStrings = {
       'Relais injoignable. La vue reviendra quand la connexion au relais sera rétablie.',
     'relay-closed': `Connexion au relais fermée${NBSP}: la vue n’est plus mise à jour.`,
     'snapshot-timeout': 'Le relais n’a pas envoyé l’état de ses tables à temps.',
+    quota: (resume) =>
+      `Limite gratuite quotidienne du relais atteinte${NBSP}: la vue reviendra quand la démo reprendra, à ${resume}.`,
     retry: 'Réessayer',
   },
   malicious: (target) =>
@@ -487,6 +491,8 @@ export const STRINGS_FR = {
       invalid: `Ce pseudo contient un caractère refusé${NBSP}: utilisez des lettres sans accent, des chiffres, un tiret ou un tiret bas.`,
       taken: (pseudo: string) =>
         `«${NBSP}${pseudo}${NBSP}» est déjà utilisé dans cette salle, par une autre personne ou dans un autre onglet de ce navigateur. Choisissez un autre pseudo.`,
+      reserved: (pseudo: string) =>
+        `«${NBSP}${pseudo}${NBSP}» est réservé à l’intrus. Choisissez un autre pseudo, ou prenez le rôle d’intrus dans la section avancée.`,
     },
     intruder: {
       section: `Rôle avancé${NBSP}: l’intrus`,
@@ -497,6 +503,7 @@ export const STRINGS_FR = {
       otherTarget: 'Autre participant',
       targetLabel: 'Pseudo de la cible',
       targetHint: 'Un participant déjà entré dans la salle.',
+      selfTarget: `L’intrus ne peut pas se viser lui-même${NBSP}: choisissez un participant déjà entré dans la salle.`,
       theTarget: 'la cible',
       consequencesTitle: 'Ce que cela déclenche',
       consequences: (target: string) => [

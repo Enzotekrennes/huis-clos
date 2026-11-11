@@ -11,7 +11,9 @@
  * connecting belong to the engine, whose progress comes back as `progress`
  * while the button shows its loading state. A pseudo refused by the relay
  * comes back as `takenPseudo`, an intruder declaration it refused as
- * `refusal`.
+ * `refusal`. The pseudos of the intruder (one per language) are kept for that
+ * role: a member cannot take them, so a refusal of the intruder's pseudo as
+ * taken always means the room already has its intruder.
  */
 import { useId, useRef, useState } from 'react';
 import type { ReactNode, SubmitEvent } from 'react';
@@ -19,7 +21,7 @@ import type { ReactNode, SubmitEvent } from 'react';
 import type { EngineCloseReason } from '../../features/conversation/index.ts';
 
 import { Button, Icon, RadioCard, TextField } from '../../components/ui/index.ts';
-import { useStrings } from '../strings.ts';
+import { DICTIONARIES, useStrings } from '../strings.ts';
 import { HomeLayout } from '../home/HomeLayout.tsx';
 import {
   PSEUDO_MAX_LENGTH,
@@ -34,6 +36,21 @@ const OTHER_CHOICE = '*other';
 
 /** Value of the intruder card, outside the pseudo format as well. */
 const INTRUDER_CHOICE = '*intruder';
+
+/**
+ * Pseudos of the intruder in every language. The intruder card always uses
+ * one of them; the free pseudo refuses them, so only an intruder holds one.
+ */
+const INTRUDER_PSEUDOS: readonly string[] = Object.values(DICTIONARIES).map(
+  (dictionary) => dictionary.join.intruder.pseudo,
+);
+
+/**
+ * Why the form refuses what was chosen, before anything is sent: a pseudo
+ * problem of the shared format, a free pseudo reserved for the intruder
+ * (`reserved`), or an intruder aimed at its own pseudo (`self`).
+ */
+type EntryProblem = PseudoProblem | 'reserved' | 'self';
 
 /** Relay codes that refuse an intruder's registration. */
 const INTRUDER_REFUSALS = [
@@ -133,7 +150,7 @@ export function JoinPanel({
       ? takenPseudo
       : '',
   );
-  const [problem, setProblem] = useState<PseudoProblem | null>(null);
+  const [problem, setProblem] = useState<EntryProblem | null>(null);
   // The intruder's target: one of the suggested pseudos, or another one typed in.
   const [targetChoice, setTargetChoice] = useState<string>(() => {
     const target = refusal?.target ?? PSEUDO_SUGGESTIONS[1];
@@ -143,7 +160,7 @@ export function JoinPanel({
     const target = refusal?.target ?? '';
     return (PSEUDO_SUGGESTIONS as readonly string[]).includes(target) ? '' : target;
   });
-  const [targetProblem, setTargetProblem] = useState<PseudoProblem | null>(null);
+  const [targetProblem, setTargetProblem] = useState<EntryProblem | null>(null);
   const busy = progress !== null;
 
   const isOther = choice === OTHER_CHOICE;
@@ -170,7 +187,8 @@ export function JoinPanel({
       return;
     }
     const pseudo = chosenPseudo;
-    const found = validatePseudo(pseudo);
+    const found =
+      validatePseudo(pseudo) ?? (isOther && INTRUDER_PSEUDOS.includes(pseudo) ? 'reserved' : null);
     setProblem(found);
     if (found !== null) {
       customRef.current?.focus();
@@ -180,8 +198,8 @@ export function JoinPanel({
       onJoin(pseudo, null);
       return;
     }
-    // The relay refuses an intruder that targets itself: say it here.
-    const targetFound = chosenTarget === pseudo ? 'invalid' : validatePseudo(chosenTarget);
+    // The relay refuses an intruder that targets itself: say it here, in those words.
+    const targetFound = chosenTarget === pseudo ? 'self' : validatePseudo(chosenTarget);
     setTargetProblem(targetFound);
     if (targetFound !== null) {
       targetRef.current?.focus();
@@ -191,19 +209,26 @@ export function JoinPanel({
   }
 
   /**
-   * Text of a pseudo problem.
+   * Text of an entry problem.
    *
    * @param found - The problem, or `null`.
    * @returns The sentence, or `null`.
    */
-  function problemTextOf(found: PseudoProblem | null): string | null {
-    return found === null
-      ? null
-      : found === 'empty'
-        ? strings.join.errors.empty
-        : found === 'tooLong'
-          ? strings.join.errors.tooLong(String(PSEUDO_MAX_LENGTH))
-          : strings.join.errors.invalid;
+  function problemTextOf(found: EntryProblem | null): string | null {
+    switch (found) {
+      case null:
+        return null;
+      case 'empty':
+        return strings.join.errors.empty;
+      case 'tooLong':
+        return strings.join.errors.tooLong(String(PSEUDO_MAX_LENGTH));
+      case 'invalid':
+        return strings.join.errors.invalid;
+      case 'reserved':
+        return strings.join.errors.reserved(customPseudo);
+      case 'self':
+        return strings.join.intruder.selfTarget;
+    }
   }
 
   const problemText = problemTextOf(problem);

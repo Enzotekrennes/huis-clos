@@ -14,8 +14,9 @@
  * - key changed since verification: the confirmed number and the new one
  *   side by side, and the steps to follow.
  * Before any session the number comes from the key the relay announces; it
- * can be compared, not marked, and the panel says so. Styles in
- * verification.css.
+ * can be compared, not marked, and the panel says so. While no number is
+ * shown and one is on its way (keys loading, relay lookup), the panel is
+ * marked `aria-busy`. Styles in verification.css.
  */
 import { useEffect, useId, useRef } from 'react';
 
@@ -172,6 +173,11 @@ export function SafetyNumberPanel({
   const { peer } = entry;
   const busy = pending !== null;
   const hasSession = entry.keySource === 'session';
+  // No number yet, and one is on its way (keys loading, or the relay asked for
+  // the correspondent's key): the panel is still filling in. A failed or
+  // impossible lookup is an answer, not a wait.
+  const settling =
+    entry.safetyNumber === null && (entry.lookup === 'idle' || entry.lookup === 'pending');
   const needsSessionId = useId();
   const statusRef = useRef<HTMLDivElement>(null);
 
@@ -189,7 +195,7 @@ export function SafetyNumberPanel({
   }, [display]);
 
   return (
-    <div className="verify">
+    <div className="verify" aria-busy={settling || undefined}>
       <div className="verify__status" ref={statusRef} tabIndex={-1}>
         <VerificationBadge display={display} label={strings.status[display]} />
       </div>

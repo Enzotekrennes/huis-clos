@@ -795,6 +795,39 @@ test.describe('F7.3 SIMULATED daily quota: the demo resumes at 00:00 UTC', () =>
     }
   });
 
+  test('the server view gives the reason of the banner: the quota and its resume time, or, in an ordinary outage, the unreachable relay', async ({
+    browser,
+    baseURL,
+    newContext,
+  }) => {
+    test.setTimeout(120_000);
+    const zone = 'Asia/Kolkata';
+    const time = expectedResumeTime(QUOTA_CLOCK_START, zone, 'fr');
+    const quota = await openOutageRoom(browser, baseURL, newContext, { timezoneId: zone });
+    const panel = quota.alice.locator('aside.relay .relay__error');
+    quota.outage.setSockets('refuse');
+    quota.outage.setHealth('quota');
+    quota.outage.cut();
+    await expect(banners(quota.alice).getByText(QUOTA_TEXT.fr.title)).toBeVisible();
+    await expect(panel).toContainText(
+      `Limite gratuite quotidienne du relais atteinte : la vue reviendra quand la démo reprendra, à ${time}, heure locale (00:00 UTC).`,
+    );
+    await expect(panel).not.toContainText('injoignable');
+    await capture(quota.alice, 'f7', 'f7-3-quota-server-view');
+    await quota.context.close();
+
+    const ordinary = await openOutageRoom(browser, baseURL, newContext, { timezoneId: zone });
+    const ordinaryPanel = ordinary.alice.locator('aside.relay .relay__error');
+    ordinary.outage.setSockets('refuse');
+    ordinary.outage.setHealth('unreachable');
+    ordinary.outage.cut();
+    await expect(ordinaryPanel).toContainText(
+      'Relais injoignable. La vue reviendra quand la connexion au relais sera rétablie.',
+    );
+    await expect(ordinaryPanel).not.toContainText(/quota|Limite|00:00/);
+    await ordinary.context.close();
+  });
+
   test('the demo resumes by itself after the reset, not before', async ({
     browser,
     baseURL,
@@ -1133,21 +1166,25 @@ test.describe('F7.4 an ordinary outage: relay unreachable, try again, never the 
 });
 
 test.describe('F7 the outage banners in the tab of the intruder', () => {
-  // Known bug (B-F7-1): the room screen is a grid of four rows and the intruder band adds a fifth
-  // item, so in the intruder's tab the banners fall into the row that takes the free space and the
-  // thread into an implicit row after it. With a long thread the banners row shrinks to nothing and
-  // the thread is drawn over the quota, outage and "new message" banners, which can be neither
-  // seen nor clicked; with a short thread the banners row is stretched and leaves a gap. Expected
-  // to fail until the band no longer shifts the rows.
-  test.fail(
-    'the quota banner of an intruder tab is visible and its button can be clicked',
-    async ({ browser, baseURL, newContext }) => {
+  // Regression of B-F7-1: the room screen was a grid of four rows and the intruder band added a
+  // fifth item, so in the intruder's tab the banners fell into the row that takes the free space
+  // and the thread into an implicit row after it. With a long thread the banners row shrank to
+  // nothing and the thread covered the quota, outage and "new message" banners; with a short
+  // thread the banners row was stretched and left a gap.
+  for (const thread of ['short', 'long'] as const) {
+    test(`with a ${thread} thread, the quota banner of an intruder tab is visible above the thread and its button can be clicked, at 1440, 768 and 375 px`, async ({
+      browser,
+      baseURL,
+      newContext,
+    }) => {
+      test.setTimeout(120_000);
       const room = await openOutageRoom(browser, baseURL, newContext, {
         timezoneId: 'Europe/Paris',
       });
       // A third context takes the intruder role, with its link under control.
       const context = await visitorContext(browser, baseURL);
       const intruder = await context.newPage();
+      await intruder.setViewportSize({ width: 1440, height: 900 });
       await intruder.clock.install({ time: QUOTA_CLOCK_START });
       const outage = await controlOutage(intruder);
       await intruder.goto(room.alice.url());
@@ -1157,32 +1194,83 @@ test.describe('F7 the outage banners in the tab of the intruder', () => {
       await advanced.locator('label', { hasText: 'Alice' }).first().click();
       await intruder.getByRole('button', { name: /^Entrer/ }).click();
       await expect(intruder.getByText('Connecté au relais.')).toBeAttached();
+      if (thread === 'long') {
+        // Far more messages than the screen holds, written by the intruder itself.
+        const composer = intruder.getByRole('textbox', { name: /^Message pour / });
+        for (let index = 1; index <= 16; index += 1) {
+          await composer.fill(
+            `Message ${String(index)} de l’intrus, assez long pour tenir une ligne`,
+          );
+          await composer.press('Enter');
+          await expect(composer).toHaveValue('');
+        }
+        // Their delivery does not matter here, only that the thread is longer than the screen.
+        await expect(intruder.locator('.message--sent')).toHaveCount(16, { timeout: 30_000 });
+      }
       outage.setSockets('refuse');
       outage.setHealth('quota');
       outage.cut();
       const banner = intruder.locator('.room-screen__banners');
-      await expect(banner.getByText(QUOTA_TEXT.fr.title)).toBeAttached();
-      await capture(intruder, 'f7', 'f7-bug-intruder-banner');
-      // The banners row is exactly as high as what it carries: not squeezed to nothing under the thread
-      // (the banner is then unreadable), not stretched over the free space (the thread is then pushed
-      // down and cut).
-      await expect
-        .poll(() =>
-          banner.evaluate((row) => {
-            const content = Array.from(row.children).reduce(
-              (sum, child) => sum + child.getBoundingClientRect().height,
-              0,
-            );
-            return Math.abs(row.getBoundingClientRect().height - content) <= 2;
-          }),
-        )
-        .toBe(true);
-      const button = banner.getByRole('button', { name: QUOTA_TEXT.fr.retryNow });
-      await button.click({ trial: true, timeout: 3_000 });
+      await expect(banner.getByText(QUOTA_TEXT.fr.title)).toBeVisible();
+      await expect(intruder.locator('.intruder-band')).toBeVisible();
+
+      for (const [width, height] of [
+        [1440, 900],
+        [768, 1024],
+        [375, 812],
+      ] as const) {
+        await intruder.setViewportSize({ width, height });
+        await capture(intruder, 'f7', `f7-intruder-quota-${thread}-${String(width)}`);
+        // The banners row is exactly as high as what it carries: not squeezed to nothing under the
+        // thread, not stretched over the free space.
+        await expect
+          .poll(() =>
+            banner.evaluate((row) => {
+              const content = Array.from(row.children).reduce(
+                (sum, child) => sum + child.getBoundingClientRect().height,
+                0,
+              );
+              return Math.abs(row.getBoundingClientRect().height - content) <= 2;
+            }),
+          )
+          .toBe(true);
+        // Band, banners and work area follow each other with no gap and no overlap; the thread
+        // keeps a real height and ends inside the screen.
+        const layout = await intruder.evaluate(() => {
+          const box = (selector: string) =>
+            document.querySelector(selector)?.getBoundingClientRect();
+          return {
+            band: box('.intruder-band'),
+            banners: box('.room-screen__banners'),
+            work: box('.room-screen__work'),
+            thread: box('.thread'),
+            viewport: window.innerHeight,
+          };
+        });
+        const gap = (above: number | undefined, below: number | undefined): number =>
+          Math.abs((above ?? NaN) - (below ?? NaN));
+        expect(
+          gap(layout.band?.bottom, layout.banners?.top),
+          'band, then banners',
+        ).toBeLessThanOrEqual(1);
+        expect(
+          gap(layout.banners?.bottom, layout.work?.top),
+          'banners, then work area',
+        ).toBeLessThanOrEqual(1);
+        expect(
+          gap(layout.work?.bottom, layout.viewport),
+          'work area to the bottom',
+        ).toBeLessThanOrEqual(1);
+        expect(layout.thread?.height ?? 0).toBeGreaterThan(40);
+        expect(layout.thread?.top ?? 0).toBeGreaterThanOrEqual((layout.banners?.bottom ?? 0) - 1);
+        const button = banner.getByRole('button', { name: QUOTA_TEXT.fr.retryNow });
+        await expect(button).toBeInViewport();
+        await button.click({ trial: true, timeout: 3_000 });
+      }
       await context.close();
       await room.context.close();
-    },
-  );
+    });
+  }
 });
 
 test.describe('F7 security headers and policy during a complete journey', () => {

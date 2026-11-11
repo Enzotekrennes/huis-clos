@@ -61,6 +61,7 @@ import type { EngineHost, EngineSnapshot } from './engine-host.ts';
 import { IntruderBand } from './IntruderBand.tsx';
 import { MessageThread, messageKey } from './MessageThread.tsx';
 import { RoomHeader } from './RoomHeader.tsx';
+import { RoomTabs, type RoomTab } from './RoomTabs.tsx';
 import { conversationWith, isDisplayableTime } from './room-view.ts';
 import { useKeyTheft } from './useKeyTheft.ts';
 import { useVerification, type VerificationView } from './useVerification.ts';
@@ -136,7 +137,7 @@ export function ConversationScreen({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fromSmall = useMediaQuery(QUERY_FROM_SMALL, true);
   const fromWide = useMediaQuery(QUERY_FROM_WIDE, true);
-  const [mobileTab, setMobileTab] = useState<'conversation' | 'server'>('conversation');
+  const [mobileTab, setMobileTab] = useState<RoomTab>('conversation');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const tabsId = useId();
   const { language } = useLanguage();
@@ -148,6 +149,8 @@ export function ConversationScreen({
   });
   const showConversationPane = fromSmall || mobileTab === 'conversation';
   const showServerPane = fromSmall || mobileTab === 'server';
+  const tabId = (tab: RoomTab) => `${tabsId}-${tab}`;
+  const panelId = (tab: RoomTab) => `${tabsId}-${tab}-panel`;
 
   const { state, peer, leave: leaveState } = snapshot;
   const participants = state?.participants ?? [];
@@ -295,6 +298,25 @@ export function ConversationScreen({
       />
     );
   const sidePanelOpen = fromWide && verification.open && verificationPanel !== null;
+  const serverPanel = (
+    <ServerViewPanel
+      store={snapshot.serverView}
+      roomId={identity.roomId}
+      collapsible={fromSmall && !fromWide}
+      collapsed={fromSmall && !fromWide && dockCollapsed}
+      onToggle={() => {
+        setDockCollapsed((current) => !current);
+      }}
+      formatTime={(timestamp) =>
+        isDisplayableTime(timestamp)
+          ? timeFormat.format(timestamp)
+          : allStrings.room.message.unknownTime
+      }
+      formatNumber={(value) => number.format(value)}
+      quotaResumesAt={suspendedUntil}
+      strings={allStrings.serverView}
+    />
+  );
 
   return (
     <div className="room-screen">
@@ -476,75 +498,68 @@ export function ConversationScreen({
         }`}
       >
         {fromSmall ? null : (
-          <div className="room-tabs" role="tablist" aria-label={strings.tabs.label}>
-            {(['conversation', 'server'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                id={`${tabsId}-${tab}`}
-                className="room-tabs__tab"
-                aria-selected={mobileTab === tab}
-                aria-controls={`${tabsId}-${tab}-panel`}
-                onClick={() => {
-                  setMobileTab(tab);
-                }}
-              >
-                {tab === 'server' ? <Icon name="server" /> : null}
-                {strings.tabs[tab]}
-              </button>
-            ))}
-          </div>
+          <RoomTabs
+            selected={mobileTab}
+            onSelect={setMobileTab}
+            tabId={tabId}
+            panelId={panelId}
+            label={strings.tabs.label}
+            names={{ conversation: strings.tabs.conversation, server: strings.tabs.server }}
+          />
         )}
-        <main
-          className="room-screen__room"
-          hidden={!showConversationPane}
-          id={`${tabsId}-conversation-panel`}
-        >
+        <main className="room-screen__room" hidden={!showConversationPane}>
           <h1 className="visually-hidden">
             {peer === null ? strings.headingAlone : strings.heading(peer.pseudo)}
           </h1>
           <ConnectionAnnouncer connection={state?.connection ?? null} />
-          <MessageThread
-            key={`thread/${peer?.pseudo ?? ''}`}
-            roomId={identity.roomId}
-            peer={peer}
-            messages={messages}
-            self={identity.pseudo}
-            pedagogy={pedagogy}
-            openTraces={openTraces}
-            interceptedFor={selfIsIntruder ? targetName : null}
-            theft={theft !== null && peer?.pseudo === theft.peer ? theft : null}
-          />
-          {pedagogy || held.length > 0 ? (
-            <CapriciousPanel
-              enabled={capricious.enabled}
-              held={held}
-              onToggle={(enabled) => {
-                onHeld(() => {
-                  host.setCapriciousNetwork(enabled);
-                });
-              }}
-              onRelease={(messageId) => {
-                onHeld(() => {
-                  host.releaseHeldEnvelope(messageId);
-                });
-              }}
-              onDrop={(messageId) => {
-                onHeld(() => host.dropHeldEnvelope(messageId));
-              }}
-              formatNumber={(value) => number.format(value)}
-              strings={allStrings.pedagogy}
+          {/* Below 640 px the tab panel sits inside the landmark, so the page keeps its main region. */}
+          <div
+            className="room-screen__pane"
+            id={panelId('conversation')}
+            role={fromSmall ? undefined : 'tabpanel'}
+            aria-labelledby={fromSmall ? undefined : tabId('conversation')}
+          >
+            <MessageThread
+              key={`thread/${peer?.pseudo ?? ''}`}
+              roomId={identity.roomId}
+              peer={peer}
+              messages={messages}
+              self={identity.pseudo}
+              pedagogy={pedagogy}
+              openTraces={openTraces}
+              interceptedFor={selfIsIntruder ? targetName : null}
+              theft={theft !== null && peer?.pseudo === theft.peer ? theft : null}
             />
-          ) : null}
-          <Composer
-            peer={peer?.pseudo ?? null}
-            onSend={host.sendMessage}
-            draft={(peer === null ? undefined : drafts.get(peer.pseudo)) ?? EMPTY_DRAFT}
-            onDraftChange={changeDraft}
-            fieldRef={fieldRef}
-            suspendedUntil={suspendedUntil}
-          />
+            {pedagogy || held.length > 0 ? (
+              <CapriciousPanel
+                enabled={capricious.enabled}
+                held={held}
+                onToggle={(enabled) => {
+                  onHeld(() => {
+                    host.setCapriciousNetwork(enabled);
+                  });
+                }}
+                onRelease={(messageId) => {
+                  onHeld(() => {
+                    host.releaseHeldEnvelope(messageId);
+                  });
+                }}
+                onDrop={(messageId) => {
+                  onHeld(() => host.dropHeldEnvelope(messageId));
+                }}
+                formatNumber={(value) => number.format(value)}
+                strings={allStrings.pedagogy}
+              />
+            ) : null}
+            <Composer
+              peer={peer?.pseudo ?? null}
+              onSend={host.sendMessage}
+              draft={(peer === null ? undefined : drafts.get(peer.pseudo)) ?? EMPTY_DRAFT}
+              onDraftChange={changeDraft}
+              fieldRef={fieldRef}
+              suspendedUntil={suspendedUntil}
+            />
+          </div>
         </main>
         {sidePanelOpen && peer !== null ? (
           <VerificationSide
@@ -558,25 +573,21 @@ export function ConversationScreen({
             {verificationPanel}
           </VerificationSide>
         ) : null}
-        {showServerPane ? (
-          <ServerViewPanel
-            id={`${tabsId}-server-panel`}
-            store={snapshot.serverView}
-            roomId={identity.roomId}
-            collapsible={fromSmall && !fromWide}
-            collapsed={fromSmall && !fromWide && dockCollapsed}
-            onToggle={() => {
-              setDockCollapsed((current) => !current);
-            }}
-            formatTime={(timestamp) =>
-              isDisplayableTime(timestamp)
-                ? timeFormat.format(timestamp)
-                : allStrings.room.message.unknownTime
-            }
-            formatNumber={(value) => number.format(value)}
-            strings={allStrings.serverView}
-          />
-        ) : null}
+        {fromSmall ? (
+          serverPanel
+        ) : (
+          // Below 640 px the tab panel always exists, so its tab controls an element;
+          // the server view inside runs only while its tab is chosen.
+          <div
+            className="room-tabs__panel"
+            id={panelId('server')}
+            role="tabpanel"
+            aria-labelledby={tabId('server')}
+            hidden={!showServerPane}
+          >
+            {showServerPane ? serverPanel : null}
+          </div>
+        )}
       </div>
       <VerificationDialog
         open={!fromWide && verification.open && verificationPanel !== null}

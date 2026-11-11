@@ -16,8 +16,12 @@ export interface PedagogyStrings {
   readonly locations: {
     /** A secret that never leaves the tab. */
     readonly secret: string;
-    /** A value the relay receives. */
+    /** A value the relay receives, once it was sent. */
     readonly relay: string;
+    /** A value for the relay, held in the tab by the capricious network. */
+    readonly held: string;
+    /** A value for the relay, waiting in the tab until the connection lets it leave. */
+    readonly pending: string;
   };
   /** Shown instead of a secret erased after a reload. */
   readonly erased: string;

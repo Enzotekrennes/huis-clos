@@ -234,6 +234,49 @@ describe('server view', () => {
     expect(relay.requests.subscribe).toBe(2);
   });
 
+  it('during the daily quota, says the quota and when the relay resumes, as the banner does', () => {
+    const { engine, relay } = renderAlice();
+    const quota = {
+      status: 'reconnecting',
+      attempt: 1,
+      retryInMs: 60_000,
+      cause: 'connect-failed',
+      diagnosis: 'quota-exceeded',
+      paused: true,
+      resumesAt: Date.UTC(2026, 10, 12),
+      canRetryNow: true,
+    } as const;
+    engine.publish({ connection: quota });
+    relay.connect(quota);
+
+    const status = within(panel()).getByRole('status');
+    // The local hour depends on the time zone of the machine; the UTC hour does not.
+    expect(status).toHaveTextContent(
+      /^Limite gratuite quotidienne du relais atteinte : la vue reviendra quand la démo reprendra, à \d{2}:\d{2}, heure locale \(00:00 UTC\)\./,
+    );
+    expect(status).not.toHaveTextContent(/injoignable/);
+  });
+
+  it('in an ordinary outage, keeps saying the relay is unreachable', () => {
+    const { engine, relay } = renderAlice();
+    const outage = {
+      status: 'reconnecting',
+      attempt: 1,
+      retryInMs: 1000,
+      cause: 'connect-failed',
+      diagnosis: 'relay-unreachable',
+      paused: false,
+      resumesAt: null,
+      canRetryNow: true,
+    } as const;
+    engine.publish({ connection: outage });
+    relay.connect(outage);
+
+    const status = within(panel()).getByRole('status');
+    expect(status).toHaveTextContent(/^Relais injoignable\./);
+    expect(status).not.toHaveTextContent(/quota|Limite/);
+  });
+
   it('does not offer to try again once the relay connection is closed for good', () => {
     const { relay } = renderAlice();
     relay.connect({ status: 'closed', reason: { kind: 'client-closed' } });
@@ -304,6 +347,47 @@ describe('layouts', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }));
     expect(relay.requests.unsubscribe).toBe(1);
     expect(screen.getByRole('textbox', { name: 'Message pour Bob' })).toBeInTheDocument();
+  });
+
+  it('below 640 px, follows the tabs pattern: roving focus, arrow keys, Home, End, existing panels', () => {
+    viewport(375);
+    const { relay } = renderAlice();
+    const conversation = screen.getByRole('tab', { name: 'Conversation' });
+    const server = screen.getByRole('tab', { name: /Vue serveur/ });
+    // Only the chosen tab is in the Tab order, and each tab controls a panel that exists.
+    expect(conversation).toHaveAttribute('tabindex', '0');
+    expect(server).toHaveAttribute('tabindex', '-1');
+    for (const tab of [conversation, server]) {
+      const controlled = document.getElementById(tab.getAttribute('aria-controls') ?? '');
+      expect(controlled).not.toBeNull();
+      expect(controlled).toHaveAttribute('role', 'tabpanel');
+      expect(controlled).toHaveAttribute('aria-labelledby', tab.id);
+    }
+    // The page keeps its main landmark around the conversation panel.
+    expect(screen.getByRole('main')).toContainElement(
+      document.getElementById(conversation.getAttribute('aria-controls') ?? ''),
+    );
+
+    conversation.focus();
+    fireEvent.keyDown(conversation, { key: 'ArrowRight' });
+    expect(server).toHaveAttribute('aria-selected', 'true');
+    expect(server).toHaveFocus();
+    expect(server).toHaveAttribute('tabindex', '0');
+    expect(conversation).toHaveAttribute('tabindex', '-1');
+    expect(relay.requests.subscribe).toBe(1);
+
+    fireEvent.keyDown(server, { key: 'ArrowRight' });
+    expect(conversation).toHaveAttribute('aria-selected', 'true');
+    expect(conversation).toHaveFocus();
+    fireEvent.keyDown(conversation, { key: 'ArrowLeft' });
+    expect(server).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(server, { key: 'Home' });
+    expect(conversation).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(conversation, { key: 'End' });
+    expect(server).toHaveAttribute('aria-selected', 'true');
+    // Other keys are left to the browser.
+    fireEvent.keyDown(server, { key: 'ArrowDown' });
+    expect(server).toHaveAttribute('aria-selected', 'true');
   });
 
   it('from 640 to 1023 px, docks the view and stops it when collapsed', () => {

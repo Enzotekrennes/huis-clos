@@ -150,33 +150,36 @@ export interface SafetyRead {
 }
 
 /**
- * Reads the open safety number panel.
+ * Reads the open safety number panel, once it has settled: while no number is
+ * shown and one is on its way (keys loading, the relay asked for the
+ * correspondent's identity key), the panel is `aria-busy` and is not read.
+ * Before a first message the number comes from a relay lookup, so a read right
+ * after opening the panel would otherwise find "Asking the relay…" instead.
  *
  * @param page - Tab showing the panel.
  * @returns Its status, its number(s) and its text.
  */
 export async function readSafetyNumber(page: Page): Promise<SafetyRead> {
-  return page
-    .locator('.verify')
-    .first()
-    .evaluate((panel) => {
-      const clean = (text: string | null | undefined): string =>
-        (text ?? '').replace(/\s+/g, ' ').trim();
-      const digitsOf = (node: Element | null | undefined): string | null =>
-        node === null || node === undefined ? null : node.textContent.replace(/\D+/g, '');
-      const items = Array.from(panel.querySelectorAll('.verify__compare-item'));
-      const compared =
-        items.length === 2
-          ? {
-              previous: digitsOf(items[0]?.querySelector('.safety-number')) ?? '',
-              current: digitsOf(items[1]?.querySelector('.safety-number')) ?? '',
-            }
-          : null;
-      return {
-        status: clean(panel.querySelector('.verify__status')?.textContent),
-        digits: compared === null ? digitsOf(panel.querySelector('.safety-number')) : null,
-        compared,
-        text: clean(panel.textContent),
-      };
-    });
+  const panel = page.locator('.verify').first();
+  await expect(panel).not.toHaveAttribute('aria-busy', 'true');
+  return panel.evaluate((panel) => {
+    const clean = (text: string | null | undefined): string =>
+      (text ?? '').replace(/\s+/g, ' ').trim();
+    const digitsOf = (node: Element | null | undefined): string | null =>
+      node === null || node === undefined ? null : node.textContent.replace(/\D+/g, '');
+    const items = Array.from(panel.querySelectorAll('.verify__compare-item'));
+    const compared =
+      items.length === 2
+        ? {
+            previous: digitsOf(items[0]?.querySelector('.safety-number')) ?? '',
+            current: digitsOf(items[1]?.querySelector('.safety-number')) ?? '',
+          }
+        : null;
+    return {
+      status: clean(panel.querySelector('.verify__status')?.textContent),
+      digits: compared === null ? digitsOf(panel.querySelector('.safety-number')) : null,
+      compared,
+      text: clean(panel.textContent),
+    };
+  });
 }

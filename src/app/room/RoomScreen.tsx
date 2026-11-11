@@ -14,7 +14,11 @@
  *   duplicated tab does not retry it;
  * - intruder role refused by the relay (unknown target, room that already
  *   has an intruder, pseudo registered with another role) → the form again,
- *   with the relay's reason, the identity and the target forgotten;
+ *   with the relay's reason, the identity and the target forgotten. The
+ *   intruder's pseudo refused as taken counts as "the room already has its
+ *   intruder": that pseudo is fixed and kept for the role (see `JoinPanel`),
+ *   so only an earlier intruder can hold it, and "choose another pseudo"
+ *   could not be followed;
  * - room full, expired, session taken over, storage refused, identity
  *   refused → an exit screen with its way out.
  */
@@ -139,6 +143,27 @@ function joinProgress(snapshot: EngineSnapshot, strings: AppStrings): string | n
 }
 
 /**
+ * The intruder refusal a closed engine stands for, if any.
+ *
+ * @param reason - Close reason of the engine.
+ * @param intruderTarget - Target the tab declared; `null` for a member.
+ * @returns The relay's refusal code; `INTRUDER_ALREADY_PRESENT` for the
+ *   intruder's pseudo refused as taken; `null` for anything else.
+ */
+function intruderRefusalOf(
+  reason: EngineCloseReason,
+  intruderTarget: string | null,
+): IntruderRefusal | null {
+  if (reason.kind === 'rejected' && isIntruderRefusal(reason.code)) {
+    return reason.code;
+  }
+  if (reason.kind === 'pseudo-taken' && intruderTarget !== null) {
+    return 'INTRUDER_ALREADY_PRESENT';
+  }
+  return null;
+}
+
+/**
  * Tells whether a close reason has its own exit screen.
  *
  * @param reason - Close reason of the engine.
@@ -181,13 +206,14 @@ export function RoomScreen({
   });
   const snapshot = useEngineHost(session?.host ?? null);
   const connection = snapshot.state?.connection;
-  const pseudoTaken = connection?.status === 'closed' && connection.reason.kind === 'pseudo-taken';
   const refusal: IntruderRefusal | null =
-    connection?.status === 'closed' &&
-    connection.reason.kind === 'rejected' &&
-    isIntruderRefusal(connection.reason.code)
-      ? connection.reason.code
+    connection?.status === 'closed'
+      ? intruderRefusalOf(connection.reason, session?.intruderTarget ?? null)
       : null;
+  const pseudoTaken =
+    connection?.status === 'closed' &&
+    connection.reason.kind === 'pseudo-taken' &&
+    refusal === null;
   const refused = pseudoTaken || refusal !== null;
 
   // A pseudo refused to this tab (taken, or held by another tab of the
@@ -243,7 +269,7 @@ export function RoomScreen({
     const identity = session.host.identity;
     if (connection?.status === 'closed') {
       const reason = connection.reason;
-      if (reason.kind === 'pseudo-taken') {
+      if (pseudoTaken) {
         return (
           <JoinPanel
             roomId={roomId}

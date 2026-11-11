@@ -341,3 +341,51 @@ test.describe('F1 edge cases on the join form', () => {
     await expect(bob.getByText('Alice hors ligne')).toBeVisible();
   });
 });
+
+test.describe('F1 the presence of the correspondent in the header, at every width', () => {
+  // Regression: from 640 to about 740 px, the tools of the header left too little room and the
+  // presence was cut ("Vous êtes Alice ·" with neither dot nor "Bob en ligne").
+  test('from 375 to 1440 px, both tabs read the whole presence of the other, never cut', async ({
+    newContext,
+  }) => {
+    test.setTimeout(120_000);
+    const alice = await (await newContext()).newPage();
+    const bob = await (await newContext()).newPage();
+    const roomId = await createRoom(alice);
+    await enterRoom(alice, 'Alice');
+    await joinRoom(bob, roomId, 'Bob');
+    for (const [page, other] of [
+      [alice, 'Bob'],
+      [bob, 'Alice'],
+    ] as const) {
+      for (const width of [375, 640, 700, 740, 768, 1023, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const presence = page.locator('.room-who__presence');
+        await expect(presence).toHaveText(`${other} en ligne`);
+        const box = await presence.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          const tools = document.querySelector('.topbar__tools')?.getBoundingClientRect();
+          return {
+            cut: node.scrollWidth > node.clientWidth + 1,
+            width: rect.width,
+            right: rect.right,
+            toolsLeft: tools?.left ?? Infinity,
+          };
+        });
+        expect(box.cut, `${other} at ${String(width)} px: the presence is cut`).toBe(false);
+        expect(box.width, `${other} at ${String(width)} px: the presence is shown`).toBeGreaterThan(
+          40,
+        );
+        expect(box.right, `${other} at ${String(width)} px: under the tools`).toBeLessThanOrEqual(
+          box.toolsLeft,
+        );
+        await expect(presence).toBeInViewport({ ratio: 1 });
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          ),
+        ).toBe(0);
+      }
+    }
+  });
+});
