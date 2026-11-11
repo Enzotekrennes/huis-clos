@@ -23,6 +23,16 @@
  * changed raises an alert in the banners. The intruder of the room is
  * announced to the members; in the intruder's own tab a permanent band says
  * the role and every received message is tagged as intercepted.
+ *
+ * Key-theft simulation (docs/design.md, "Simulation de vol de clé"): an item
+ * of the "More" menu, disabled with its reason while there is no session to
+ * copy, a confirmation, then a banner with the counters and every message
+ * marked with the attacker's verdict. The store's state is read at each
+ * render and kept nowhere else.
+ *
+ * Connection outages (relay unreachable, attempts paused, daily quota) show
+ * their banner with "Try again"; during a quota pause the field says that
+ * sending is suspended until the relay resumes.
  */
 import { useId, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -39,18 +49,20 @@ import {
 } from '../../features/pedagogy/index.ts';
 import { ServerViewPanel } from '../../features/server-view/ServerViewPanel.tsx';
 import { SafetyNumberPanel } from '../../features/verification/SafetyNumberPanel.tsx';
+import { KeyTheftBanner } from '../../features/key-theft/KeyTheftBanner.tsx';
 import { QUERY_FROM_SMALL, QUERY_FROM_WIDE, useMediaQuery } from '../chrome/useMediaQuery.ts';
 import { navigate } from '../routing/router.ts';
 import { HOME_PATH } from '../routing/routes.ts';
 import type { AppStrings } from '../strings.fr.ts';
 import { useStrings } from '../strings.ts';
-import { ConnectionAnnouncer, ConnectionBanner } from './ConnectionStatus.tsx';
+import { ConnectionAnnouncer, ConnectionBanner, quotaResumeText } from './ConnectionStatus.tsx';
 import { Composer, EMPTY_DRAFT, type ComposerDraft } from './Composer.tsx';
 import type { EngineHost, EngineSnapshot } from './engine-host.ts';
 import { IntruderBand } from './IntruderBand.tsx';
 import { MessageThread, messageKey } from './MessageThread.tsx';
 import { RoomHeader } from './RoomHeader.tsx';
 import { conversationWith, isDisplayableTime } from './room-view.ts';
+import { useKeyTheft } from './useKeyTheft.ts';
 import { useVerification, type VerificationView } from './useVerification.ts';
 import './conversation.css';
 
@@ -127,7 +139,9 @@ export function ConversationScreen({
   const [mobileTab, setMobileTab] = useState<'conversation' | 'server'>('conversation');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const tabsId = useId();
-  const timeFormat = new Intl.DateTimeFormat(useLanguage().language, {
+  const { language } = useLanguage();
+  const minuteFormat = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' });
+  const timeFormat = new Intl.DateTimeFormat(language, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -150,6 +164,16 @@ export function ConversationScreen({
     hiddenFromAlerts,
   );
   const targetName = intruderTarget ?? strings.intruder.unknownTarget;
+  const keyTheft = useKeyTheft(snapshot.keyTheft, peer?.pseudo ?? null);
+  const theft = keyTheft.state.status === 'stolen' ? keyTheft.state : null;
+  const [theftDialogOpen, setTheftDialogOpen] = useState(false);
+  const theftReasonId = useId();
+  const theftStrings = allStrings.keyTheft;
+  const connection = state?.connection ?? null;
+  const suspendedUntil =
+    connection?.status === 'reconnecting' && connection.diagnosis === 'quota-exceeded'
+      ? quotaResumeText(connection.resumesAt ?? null, language, strings.connection)
+      : null;
   const messages =
     peer === null || state === null ? [] : (conversationWith(state, peer.pseudo)?.messages ?? []);
   const capricious = state?.capriciousNetwork ?? { enabled: false, held: [] };
@@ -299,6 +323,36 @@ export function ConversationScreen({
           verification.setOpen(!verification.open || !fromWide);
         }}
         verificationRef={verificationRef}
+        menuItems={
+          theft === null ? (
+            <>
+              <button
+                type="button"
+                className="menu-item--danger"
+                disabled={!keyTheft.canSteal}
+                aria-describedby={keyTheft.canSteal ? undefined : theftReasonId}
+                onClick={() => {
+                  setTheftDialogOpen(true);
+                }}
+              >
+                <Icon name="key" />
+                {theftStrings.steal}
+              </button>
+              {keyTheft.canSteal ? null : (
+                <p className="menu-note" id={theftReasonId}>
+                  {peer === null
+                    ? theftStrings.disabledNoPeer
+                    : theftStrings.disabledReason(peer.pseudo)}
+                </p>
+              )}
+            </>
+          ) : (
+            <button type="button" onClick={keyTheft.stop}>
+              <Icon name="key" />
+              {theftStrings.stop}
+            </button>
+          )
+        }
       />
       {selfIsIntruder ? (
         <IntruderBand
@@ -307,7 +361,7 @@ export function ConversationScreen({
         />
       ) : null}
       <div className="room-screen__banners">
-        <ConnectionBanner connection={state?.connection ?? null} />
+        <ConnectionBanner connection={connection} onRetry={host.reconnectNow} />
         {/* Each alert announces itself when it appears; no empty live region stays behind. */}
         {verification.keyChanged.map((changed) => (
           <Banner
@@ -331,6 +385,21 @@ export function ConversationScreen({
         ))}
         {/* Always mounted, so a banner added inside is announced. */}
         <div role="status">
+          {theft === null ? null : (
+            <KeyTheftBanner
+              peer={theft.peer}
+              time={
+                isDisplayableTime(theft.stolenAt)
+                  ? minuteFormat.format(theft.stolenAt)
+                  : strings.message.unknownTime
+              }
+              counts={theft.counts}
+              otherConversationShown={peer?.pseudo !== theft.peer}
+              onStop={keyTheft.stop}
+              formatNumber={(value) => number.format(value)}
+              strings={theftStrings}
+            />
+          )}
           {snapshot.unseenFrom === null ? null : (
             <Banner
               tone="info"
@@ -445,6 +514,7 @@ export function ConversationScreen({
             pedagogy={pedagogy}
             openTraces={openTraces}
             interceptedFor={selfIsIntruder ? targetName : null}
+            theft={theft !== null && peer?.pseudo === theft.peer ? theft : null}
           />
           {pedagogy || held.length > 0 ? (
             <CapriciousPanel
@@ -473,6 +543,7 @@ export function ConversationScreen({
             draft={(peer === null ? undefined : drafts.get(peer.pseudo)) ?? EMPTY_DRAFT}
             onDraftChange={changeDraft}
             fieldRef={fieldRef}
+            suspendedUntil={suspendedUntil}
           />
         </main>
         {sidePanelOpen && peer !== null ? (
@@ -516,6 +587,40 @@ export function ConversationScreen({
       >
         {fromWide ? null : verificationPanel}
       </VerificationDialog>
+      <Dialog
+        open={theftDialogOpen}
+        onClose={() => {
+          setTheftDialogOpen(false);
+        }}
+        title={theftStrings.dialog.title}
+        returnFocusRef={menuToggleRef}
+        actions={
+          <>
+            <Button
+              onClick={() => {
+                setTheftDialogOpen(false);
+              }}
+            >
+              {theftStrings.dialog.cancel}
+            </Button>
+            <Button
+              variant="danger"
+              icon="key"
+              disabled={!keyTheft.canSteal}
+              onClick={() => {
+                keyTheft.steal();
+                setTheftDialogOpen(false);
+              }}
+            >
+              {theftStrings.dialog.confirm}
+            </Button>
+          </>
+        }
+      >
+        {(peer === null ? [] : theftStrings.dialog.body(peer.pseudo)).map((paragraph) => (
+          <p key={paragraph}>{paragraph}</p>
+        ))}
+      </Dialog>
       <Dialog
         open={leaveOpen}
         onClose={cancelLeave}

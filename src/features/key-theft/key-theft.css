@@ -1,0 +1,226 @@
+/*
+ * Key-theft simulation: banner, counters, the tag and the note of each
+ * message, the pattern beside its bubble, the separator at the instant of
+ * the theft and the two healing moments. Each verdict has its icon, words
+ * and pattern; colour only repeats them. Hatching sits in a side band,
+ * never behind text. Tokens only.
+ */
+
+/* Banner: the warning tone of a simulation, the stop button on the right. */
+.theft-banner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--page-gutter);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-warning-subtle);
+  font-size: var(--font-size-14);
+  line-height: var(--line-height-body);
+}
+
+.theft-banner p {
+  margin: 0;
+}
+
+.theft-banner__icon {
+  margin-top: var(--space-1);
+  color: var(--color-warning);
+}
+
+.theft-banner__body {
+  display: grid;
+  gap: var(--space-2);
+  max-width: var(--event-max-width);
+}
+
+.theft-banner__title {
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+}
+
+.theft-counts,
+.theft-banner__actions {
+  grid-column: 2;
+}
+
+/* From 1024 px: text, counters and the stop button side by side. */
+@media (min-width: 1024px) {
+  .theft-banner {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: start;
+    column-gap: var(--space-5);
+  }
+
+  .theft-counts {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .theft-banner__actions {
+    grid-column: 4;
+    grid-row: 1;
+  }
+}
+
+/* Counters: a small table, before and after the theft. */
+.theft-counts {
+  justify-self: start;
+  width: auto;
+  border-collapse: collapse;
+  font-size: var(--font-size-12);
+}
+
+.theft-counts th,
+.theft-counts td {
+  padding: var(--space-1) var(--space-2);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.theft-counts th[scope="row"] {
+  padding-left: 0;
+  text-align: left;
+  font-weight: var(--font-weight-medium);
+}
+
+.theft-counts thead th {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-muted);
+}
+
+.theft-counts tbody tr + tr {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
+
+.theft-counts__readable {
+  color: var(--color-attacker-readable);
+  font-weight: var(--font-weight-bold);
+}
+
+/* Tag of the meta line: outlined pill, icon and words. */
+.theft-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  color: var(--color-attacker-unreadable);
+}
+
+.theft-tag--readable {
+  border-color: var(--color-attacker-readable);
+  color: var(--color-attacker-readable);
+}
+
+.theft-tag--not-evaluated {
+  border-style: dashed;
+}
+
+/*
+ * Pattern beside the bubble: a hatched band and a solid rule for a readable
+ * message, a dotted rule for an unreadable one, a dashed rule for an entry
+ * without a verdict. The band is padding of the bubble: no text over it.
+ */
+.message--theft-readable .message__bubble {
+  border-left: var(--border-width-strong) solid var(--color-attacker-readable);
+  padding-left: calc(var(--space-3) + var(--theft-band-width));
+  background:
+    var(--pattern-hatch-attacker) left / var(--theft-band-width) 100% no-repeat,
+    var(--color-surface-raised);
+}
+
+.message--sent.message--theft-readable .message__bubble {
+  background:
+    var(--pattern-hatch-attacker) left / var(--theft-band-width) 100% no-repeat,
+    var(--color-accent-subtle);
+}
+
+.message--theft-unreadable .message__bubble {
+  border-left: var(--border-width-strong) dotted var(--color-attacker-unreadable);
+}
+
+.message--theft-not-evaluated .message__bubble {
+  border-left: var(--border-width-strong) dashed var(--color-attacker-unreadable);
+}
+
+/* Sentence under the message. */
+.theft-note {
+  margin: 0;
+  max-width: 100%;
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.theft-note--readable {
+  color: var(--color-text);
+}
+
+.theft-note__label {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-attacker-readable);
+}
+
+/* Dashed line across the thread at the instant of the theft. */
+.theft-separator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-warning);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-medium);
+}
+
+.theft-separator::before,
+.theft-separator::after {
+  content: "";
+  flex: 1;
+  border-top: var(--border-width) dashed var(--color-warning);
+}
+
+.theft-separator__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  text-align: center;
+}
+
+/* Where the session heals: a centred note with a retry icon. */
+.theft-recovery {
+  align-self: center;
+  width: 100%;
+  max-width: var(--event-max-width);
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) dashed var(--color-success);
+  border-radius: var(--radius-card);
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-text);
+}
+
+.theft-recovery p {
+  margin: 0;
+}
+
+.theft-recovery__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-success);
+}
+
+/* The attacker's attempt, in teaching mode: the eye replaces the key. */
+.trace--attacker > .trace__summary {
+  color: var(--color-attacker-readable);
+}
+
+.trace__group {
+  display: grid;
+  gap: var(--space-2);
+}

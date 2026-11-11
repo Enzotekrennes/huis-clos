@@ -12,12 +12,25 @@
  * Each session opening (X3DH) gets its event card before the message that
  * opened it. In teaching mode, every message gets its trace disclosure and
  * each turn of the Diffie-Hellman ratchet its marker (`features/pedagogy`).
+ *
+ * During a key-theft simulation of this conversation (`theft`), each entry
+ * shows the attacker's verdict as the store gives it, the separator stands
+ * before the first entry that appeared after the theft, and the two healing
+ * moments stand before the messages the store names (`features/key-theft`).
  */
 import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import type { UIEvent } from 'react';
 
 import { Card } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../../features/conversation/index.ts';
+import type { KeyTheftState } from '../../features/key-theft/index.ts';
+import { AttackerTraceDisclosure } from '../../features/key-theft/AttackerTraceDisclosure.tsx';
+import {
+  RecoveryMark,
+  TheftNote,
+  TheftSeparator,
+  TheftTag,
+} from '../../features/key-theft/TheftMarks.tsx';
 import { useLanguage } from '../../features/i18n/index.ts';
 import {
   MessageTraceDisclosure,
@@ -59,6 +72,11 @@ export interface MessageThreadProps {
    * `null` in a member's tab.
    */
   readonly interceptedFor?: string | null;
+  /**
+   * The key-theft simulation of this very conversation, read from the store
+   * at this render; `null` outside one (or for another conversation).
+   */
+  readonly theft?: Extract<KeyTheftState, { status: 'stolen' }> | null;
 }
 
 /**
@@ -84,6 +102,7 @@ export function MessageThread({
   pedagogy,
   openTraces,
   interceptedFor = null,
+  theft = null,
 }: MessageThreadProps) {
   const allStrings = useStrings();
   const strings = allStrings.room.thread;
@@ -95,6 +114,20 @@ export function MessageThread({
   const timeFormat = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit' });
   const numberFormat = new Intl.NumberFormat(language);
   const formatNumber = (value: number) => numberFormat.format(value);
+  const theftStrings = allStrings.keyTheft;
+  // Verdicts by `messageKey`; rebuilt at each render from the store's state.
+  const verdicts = new Map(
+    (theft?.messages ?? []).map((entry) => [`${entry.direction}/${entry.id}`, entry]),
+  );
+  const firstAfterTheft = theft?.messages.find((entry) => entry.period === 'after-theft') ?? null;
+  const theftTime =
+    theft === null
+      ? ''
+      : isDisplayableTime(theft.stolenAt)
+        ? timeFormat.format(theft.stolenAt)
+        : allStrings.room.message.unknownTime;
+  const theftSeparator =
+    theft === null ? null : <TheftSeparator time={theftTime} strings={theftStrings} />;
   const last = messages.at(-1);
   // Identity of the newest entry: a delivery update of the same message must
   // not pull the thread down again.
@@ -153,8 +186,24 @@ export function MessageThread({
           {messages.map((message) => {
             const key = messageKey(message);
             const turn = pedagogy ? ratchetTurnOf(message) : null;
+            const verdict = verdicts.get(key);
+            const isFirstAfterTheft =
+              firstAfterTheft !== null &&
+              `${firstAfterTheft.direction}/${firstAfterTheft.id}` === key;
+            const recovery =
+              theft === null
+                ? null
+                : message.direction === 'sent' && theft.recovery.victimMessageId === message.id
+                  ? 'victim'
+                  : message.direction === 'received' && theft.recovery.peerMessageId === message.id
+                    ? 'peer'
+                    : null;
             return (
               <Fragment key={key}>
+                {isFirstAfterTheft ? theftSeparator : null}
+                {recovery === null || peer === null ? null : (
+                  <RecoveryMark kind={recovery} peer={peer.pseudo} strings={theftStrings} />
+                )}
                 {message.trace.keyAgreement === null ? null : (
                   <SessionOpening
                     message={message}
@@ -180,7 +229,16 @@ export function MessageThread({
                   message={message}
                   formatTime={(timestamp) => timeFormat.format(timestamp)}
                   interceptedFor={interceptedFor}
+                  theftStatus={verdict?.verdict.status ?? null}
+                  metaTag={
+                    verdict === undefined ? null : (
+                      <TheftTag verdict={verdict.verdict} strings={theftStrings} />
+                    )
+                  }
                 >
+                  {verdict === undefined ? null : (
+                    <TheftNote verdict={verdict.verdict} strings={theftStrings} />
+                  )}
                   {pedagogy ? (
                     <MessageTraceDisclosure
                       message={message}
@@ -194,10 +252,19 @@ export function MessageThread({
                       strings={pedagogyStrings}
                     />
                   ) : null}
+                  {pedagogy && verdict?.trace != null ? (
+                    <AttackerTraceDisclosure
+                      trace={verdict.trace}
+                      strings={theftStrings}
+                      pedagogyStrings={pedagogyStrings}
+                      formatNumber={formatNumber}
+                    />
+                  ) : null}
                 </MessageItem>
               </Fragment>
             );
           })}
+          {theft !== null && firstAfterTheft === null ? theftSeparator : null}
         </div>
       </div>
     </div>

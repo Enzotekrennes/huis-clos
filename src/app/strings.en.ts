@@ -10,6 +10,7 @@ import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
+import type { KeyTheftStrings } from '../features/key-theft/KeyTheftBanner.tsx';
 import type { VerificationStrings } from '../features/verification/SafetyNumberPanel.tsx';
 import type { AppStrings } from './strings.fr.ts';
 
@@ -161,7 +162,8 @@ const SERVER_VIEW: ServerViewStrings = {
   loading: 'Connecting to the relay…',
   stale: 'Last known state, waiting for an up-to-date view.',
   errors: {
-    'relay-unreachable': 'Relay unreachable. The view will come back on reconnection.',
+    'relay-unreachable':
+      'Relay unreachable. The view will come back once the connection to the relay is restored.',
     'relay-closed': 'Connection to the relay closed: the view is no longer updated.',
     'snapshot-timeout': 'The relay did not send the state of its tables in time.',
     retry: 'Try again',
@@ -255,6 +257,106 @@ const VERIFICATION: VerificationStrings = {
       'The key changed during the comparison: nothing was recorded. Compare the number shown now.',
     'no-session': 'No open session: there is nothing to mark yet.',
     failed: 'Recording failed: nothing changed. Try again.',
+  },
+};
+
+/** Texts of the key-theft simulation. */
+const KEY_THEFT: KeyTheftStrings = {
+  steal: 'Simulate a key theft',
+  stop: 'End the theft simulation',
+  disabledReason: (peer) =>
+    `No session open with ${peer}: there is no state to copy yet. Send or receive a first message.`,
+  disabledNoPeer: 'Nobody else is in the room: there is no session state to copy.',
+  dialog: {
+    title: 'Simulate a key theft?',
+    body: (peer) => [
+      `This tab will copy the current state of your session with ${peer}: chain keys, ratchet private key, message keys set aside. That is what someone stealing your device at this instant would get.`,
+      'With that copy, the attacker will then try to decrypt every message of the conversation, past and future. Each message will show the outcome of that attempt.',
+      'Nothing is sent or stored: the copy stays in the memory of this tab and your real session is not changed.',
+    ],
+    cancel: 'Cancel',
+    confirm: 'Copy the state and simulate',
+  },
+  banner: {
+    title: (time) => `Key theft simulated at ${time}`,
+    holds: (peer, time) =>
+      `The attacker holds a copy of the state of your session with ${peer}, taken at ${time}: chain keys, ratchet private key, message keys set aside. Each message shows what it reads with that copy, after a real decryption attempt.`,
+    otherPeer: (peer) => `The marks show in the conversation with ${peer}.`,
+    countsCaption: 'Messages by outcome, before and after the theft',
+    before: 'Before the theft',
+    after: 'After the theft',
+    readable: 'Readable',
+    unreadable: 'Unreadable',
+    notEvaluated: 'Not evaluated',
+  },
+  separator: (time) => `Key theft simulated · ${time}`,
+  tags: {
+    readable: 'Readable by the attacker',
+    unreadable: (short) => `Unreadable: ${short}`,
+    notEvaluated: 'Not evaluated',
+  },
+  recovered: 'Text recovered by the attacker',
+  quote: (text) => `"${text}"`,
+  unreadable: {
+    MESSAGE_KEY_ERASED: {
+      short: 'before the theft',
+      sentence: 'Its key had already been used and erased before the theft.',
+    },
+    CHAIN_CLOSED_BEFORE_THEFT: {
+      short: 'before the theft',
+      sentence: 'Its whole key chain had been closed and erased before the theft.',
+    },
+    RATCHET_KEY_AFTER_THEFT: {
+      short: 'keys renewed',
+      sentence:
+        'It is protected by a ratchet key created after the theft: the copy does not hold it.',
+    },
+    AUTHENTICATION_FAILED: {
+      short: 'altered envelope',
+      sentence: 'Decryption failed authentication: altered or forged envelope.',
+    },
+    TOO_MANY_SKIPPED_MESSAGES: {
+      short: 'too far in its chain',
+      sentence: 'It is too far in its chain: too many intermediate keys would have to be derived.',
+    },
+    INVALID_HEADER: {
+      short: 'invalid header',
+      sentence: 'Its header is invalid: there is nothing to try.',
+    },
+  },
+  notEvaluated: {
+    NO_PAYLOAD: 'Envelope rejected by this tab, which keeps none of its bytes: nothing to try.',
+    INVALID_PAYLOAD: 'The bytes kept do not follow the envelope format: nothing to try.',
+    INVALID_PLAINTEXT: 'Decryption succeeded, but the content is not a message: no text to show.',
+  },
+  recovery: {
+    victimTitle: 'You send under a new ratchet key',
+    victimText: (peer) =>
+      `From here on the attacker no longer reads your messages. Those ${peer} writes before receiving this one stay readable.`,
+    peerTitle: (peer) => `${peer} received your new key`,
+    peerText: (peer) =>
+      `${peer} answers under their own new ratchet key: from here on the attacker reads nothing, in either direction.`,
+  },
+  trace: {
+    summary: 'How the attacker tried to read this message',
+    explainRead: 'A key of the stolen copy leads to the key of this message: decryption succeeded.',
+    explainFailed: (reason) => `Attempt failed. ${reason}`,
+    header: 'Header seen on the relay',
+    heldKey: (number) => `Key of message no. ${number}, already recovered`,
+    victimCopy: (decrypted) =>
+      decrypted
+        ? 'Message decrypted with the copy of your state.'
+        : 'The copy of your state does not decrypt this message.',
+    sendingChain: (same, first, number) =>
+      same
+        ? first === null
+          ? `Message no. ${number} belongs to the stolen sending chain.`
+          : `Message no. ${number} belongs to the stolen sending chain, which still yields keys from no. ${first}.`
+        : `Message no. ${number} does not belong to the stolen sending chain.`,
+    stolenRatchetKey: 'Ratchet key of the stolen chain',
+    headerRatchetKey: 'Ratchet key of the header',
+    messageKey: (number) => `Key of message no. ${number}, derived by the attacker`,
+    ciphertext: (bytes) => `Ciphertext · ${bytes} bytes`,
   },
 };
 
@@ -372,7 +474,7 @@ export const STRINGS_EN: AppStrings = {
     progress: {
       starting: 'Generating your keys in this tab…',
       connecting: 'Publishing your public keys on the relay…',
-      reconnecting: (seconds: string) => `The relay does not answer. Retrying in ${seconds} s.`,
+      waiting: 'Waiting for the relay…',
     },
   },
 
@@ -381,6 +483,8 @@ export const STRINGS_EN: AppStrings = {
   serverView: SERVER_VIEW,
 
   verification: VERIFICATION,
+
+  keyTheft: KEY_THEFT,
 
   room: {
     youAre: 'You are',
@@ -451,12 +555,25 @@ export const STRINGS_EN: AppStrings = {
       },
       retryIn: (seconds: string, attempt: string) =>
         `Retrying in ${seconds} s (attempt ${attempt}).`,
+      unreachable: 'The relay is unreachable.',
+      paused: 'Automatic attempts have stopped.',
+      retry: 'Try again',
+      retryNow: 'Try again now',
+      quota: {
+        title: 'Free daily limit reached',
+        text: (resume: string) =>
+          `The free relay has used up its quota for the day: the demo resumes at ${resume}. Your messages stay in this tab.`,
+        resumesAt: (time: string) => `${time}, local time (00:00 UTC)`,
+        resumesUtc: '00:00 UTC',
+      },
       keepNote: 'Your messages stay in this tab and will leave once reconnected.',
       announce: {
         starting: 'Opening your keys.',
         connecting: 'Connecting to the relay.',
         online: 'Connected to the relay.',
         reconnecting: 'Connection to the relay lost, retrying automatically.',
+        paused: 'Connection to the relay lost, automatic attempts stopped.',
+        quota: 'Free daily limit of the relay reached.',
       },
     },
     backgroundError: {
@@ -509,6 +626,8 @@ export const STRINGS_EN: AppStrings = {
       tooLong: (used: string, max: string) =>
         `Message too long: ${used} bytes out of ${max} allowed.`,
       noPeer: 'You can write as soon as someone else enters the room.',
+      suspended: 'Sending suspended',
+      suspendedHint: (resume: string) => `The relay resumes at ${resume}; nothing is lost.`,
       errors: {
         RELAY_OFFLINE:
           'The relay is unreachable: the first message needs the correspondent’s public keys. Try again once reconnected.',

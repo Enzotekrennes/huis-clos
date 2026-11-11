@@ -10,7 +10,8 @@
  * failure. Hands the text to `onSend` (the engine encrypts and queues
  * it) and shows the engine's refusal under the field, keeping the text so
  * nothing typed is lost. Without a correspondent the field is disabled and
- * says why.
+ * says why; so it is while the relay's daily quota is used up, with the
+ * time it comes back ("Sending suspended").
  */
 import { useId } from 'react';
 import type { KeyboardEvent, Ref, SubmitEvent } from 'react';
@@ -45,6 +46,12 @@ export interface ComposerProps {
   readonly onDraftChange: (peer: string, update: (current: ComposerDraft) => ComposerDraft) => void;
   /** Reference to the field, so the screen can move focus into it. */
   readonly fieldRef?: Ref<HTMLTextAreaElement>;
+  /**
+   * When the relay comes back after its daily quota, already worded
+   * ("01:00, local time (00:00 UTC)"); while set, sending is suspended and
+   * the field says so. `null` otherwise.
+   */
+  readonly suspendedUntil?: string | null;
 }
 
 /** Engine error codes the composer explains with their own sentence. */
@@ -89,7 +96,16 @@ function isExplained(code: string): code is ExplainedError {
  *
  * @returns The composer form.
  */
-export function Composer({ peer, onSend, draft, onDraftChange, fieldRef }: ComposerProps) {
+export function Composer({
+  peer,
+  onSend,
+  draft,
+  onDraftChange,
+  fieldRef,
+  suspendedUntil = null,
+}: ComposerProps) {
+  const suspended = suspendedUntil !== null;
+  const disabled = peer === null || suspended;
   const strings = useStrings().room.composer;
   const number = new Intl.NumberFormat(useLanguage().language);
   const { text, sending } = draft;
@@ -107,7 +123,7 @@ export function Composer({ peer, onSend, draft, onDraftChange, fieldRef }: Compo
   /** Sends the current text when there is something valid to send. */
   async function send(): Promise<void> {
     const message = text.trim();
-    if (peer === null || sending || message === '' || tooLong) {
+    if (peer === null || suspended || sending || message === '' || tooLong) {
       return;
     }
     // Bound to this correspondent: the visitor may switch while it waits.
@@ -168,8 +184,14 @@ export function Composer({ peer, onSend, draft, onDraftChange, fieldRef }: Compo
           className="field__control composer__field"
           rows={1}
           value={text}
-          disabled={peer === null}
-          placeholder={peer === null ? strings.placeholderNoPeer : strings.placeholder(peer)}
+          disabled={disabled}
+          placeholder={
+            suspended
+              ? strings.suspended
+              : peer === null
+                ? strings.placeholderNoPeer
+                : strings.placeholder(peer)
+          }
           aria-describedby={`${hintId} ${errorId}`}
           aria-invalid={error !== null || undefined}
           onChange={(event) => {
@@ -181,19 +203,17 @@ export function Composer({ peer, onSend, draft, onDraftChange, fieldRef }: Compo
           }}
           onKeyDown={handleKeyDown}
         />
-        <Button
-          type="submit"
-          variant="primary"
-          icon="send"
-          loading={sending}
-          disabled={peer === null}
-        >
+        <Button type="submit" variant="primary" icon="send" loading={sending} disabled={disabled}>
           {strings.send}
         </Button>
         <p className="composer__hint" id={hintId}>
-          <Icon name="lock" size="small" />
+          <Icon name={suspended ? 'clock' : 'lock'} size="small" />
           <span>
-            {peer === null ? strings.noPeer : strings.hint}
+            {suspendedUntil !== null
+              ? strings.suspendedHint(suspendedUntil)
+              : peer === null
+                ? strings.noPeer
+                : strings.hint}
             <span className="visually-hidden">
               {' '}
               {strings.keys} {strings.limit(max)}

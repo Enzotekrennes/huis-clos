@@ -8,7 +8,9 @@
  * has none): an error-outlined bubble gives the translated reason and says
  * the session goes on. In the intruder's tab, a received message is tagged
  * "Intercepted, meant for Bob": it was encrypted for the target and the
- * relay delivered it here. Styles in conversation.css.
+ * relay delivered it here. During a key-theft simulation, the verdict of
+ * the attacker adds its tag to the meta line and its pattern beside the
+ * bubble (`features/key-theft`). Styles in conversation.css.
  */
 import type { ReactNode } from 'react';
 
@@ -34,6 +36,13 @@ export interface MessageItemProps {
    * in a member's tab.
    */
   readonly interceptedFor?: string | null;
+  /**
+   * Verdict of the key-theft simulation for this message, which sets the
+   * pattern beside the bubble; `null` outside a simulation.
+   */
+  readonly theftStatus?: 'readable' | 'unreadable' | 'not-evaluated' | null;
+  /** Tag added at the end of the meta line (the verdict in words). */
+  readonly metaTag?: ReactNode;
 }
 
 /** Icon of each delivery state of a sent message. */
@@ -55,7 +64,10 @@ export function MessageItem({
   formatTime,
   children,
   interceptedFor = null,
+  theftStatus = null,
+  metaTag = null,
 }: MessageItemProps) {
+  const theftClass = theftStatus === null ? '' : ` message--theft-${theftStatus}`;
   const strings = useStrings().room;
   // The sender chooses the timestamp of a received message: a value a Date
   // refuses gets a neutral label instead of crashing the screen.
@@ -82,11 +94,12 @@ export function MessageItem({
   if (message.status === 'rejected') {
     const reason = message.rejection === null ? null : strings.message.rejection[message.rejection];
     return (
-      <div className="message message--received message--rejected">
+      <div className={`message message--received message--rejected${theftClass}`}>
         <p className="message__meta">
           <span>{message.peer}</span>
           {separator}
           {time}
+          {metaTag}
         </p>
         <div className="message__bubble">
           <p className="message__rejected-title">
@@ -106,7 +119,7 @@ export function MessageItem({
 
   if (message.direction === 'received') {
     return (
-      <div className="message message--received">
+      <div className={`message message--received${theftClass}`}>
         <p className="message__meta">
           <span>{message.peer}</span>
           {separator}
@@ -117,6 +130,7 @@ export function MessageItem({
               {strings.message.intercepted(interceptedFor)}
             </span>
           )}
+          {metaTag}
         </p>
         <div className="message__bubble">{message.text}</div>
         {extra}
@@ -132,7 +146,7 @@ export function MessageItem({
       ? strings.message.failure[message.failure.kind]
       : null;
   return (
-    <div className={`message message--sent message--${status}`}>
+    <div className={`message message--sent message--${status}${theftClass}`}>
       <p className="message__meta">
         <span>{strings.thread.you}</span>
         {separator}
@@ -141,6 +155,7 @@ export function MessageItem({
           <Icon name={DELIVERY_ICONS[status]} size="small" />
           {delivery}
         </span>
+        {metaTag}
       </p>
       <div className="message__bubble">{message.text}</div>
       {failure === null ? null : (

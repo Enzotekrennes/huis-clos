@@ -257,6 +257,10 @@ export class FakeEngine implements EngineHandle {
    * missing pseudo answers `null` (not registered), an `Error` rejects.
    */
   readonly relayKeys = new Map<string, Ed25519PublicKey | Error | null>();
+  /** Serialized session states by pseudo, as the engine would hand them to a theft. */
+  readonly sessionStates = new Map<string, string>();
+  /** Number of calls to `reconnectNow`. */
+  reconnectRequests = 0;
   /** Keys marked verified, by pseudo, as the key store would keep them. */
   readonly verifiedKeys = new Map<string, Ed25519PublicKey>();
   private state: ConversationEngineState;
@@ -273,6 +277,36 @@ export class FakeEngine implements EngineHandle {
     this.identity = identity;
     this.options = options;
     this.state = engineState(identity);
+  }
+
+  /**
+   * Returns the session state set by the test.
+   *
+   * @param peer - Correspondent.
+   * @returns The serialized state, or `null`.
+   */
+  getSerializedSessionState(peer: string): string | null {
+    return this.sessionStates.get(peer) ?? null;
+  }
+
+  /**
+   * Returns fixed associated data when a session state was set.
+   *
+   * @param peer - Correspondent.
+   * @returns 64 zero bytes, or `null`.
+   */
+  getSessionAssociatedData(peer: string): Uint8Array | null {
+    return this.sessionStates.has(peer) ? new Uint8Array(64) : null;
+  }
+
+  /**
+   * Counts the request.
+   *
+   * @returns Whether the fake was reconnecting.
+   */
+  reconnectNow(): boolean {
+    this.reconnectRequests += 1;
+    return this.state.connection.status === 'reconnecting';
   }
 
   /**

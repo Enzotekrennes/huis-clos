@@ -16,7 +16,7 @@
  * conversation that was not shown. That last part is computed here, as each
  * engine snapshot arrives, so no decrypted message can stay unseen. The host
  * also builds, per engine, the stores the side features read: the server
- * view and the identity verification.
+ * view, the identity verification and the key-theft simulation.
  */
 import { useEffect, useSyncExternalStore } from 'react';
 
@@ -28,6 +28,7 @@ import {
   type ConversationError,
 } from '../../features/conversation/index.ts';
 import type { TabIdentity } from '../../features/keystore/index.ts';
+import { KeyTheftStore } from '../../features/key-theft/index.ts';
 import { ServerViewStore } from '../../features/server-view/index.ts';
 import { VerificationStore } from '../../features/verification/index.ts';
 import { otherParticipants, selectPeer, type SelectedPeer } from './room-view.ts';
@@ -50,6 +51,9 @@ export type EngineHandle = Pick<
   | 'requestPeerIdentityKey'
   | 'markVerified'
   | 'markUnverified'
+  | 'getSerializedSessionState'
+  | 'getSessionAssociatedData'
+  | 'reconnectNow'
 >;
 
 /** How the engine of a tab is started beyond its identity. */
@@ -108,6 +112,12 @@ export interface EngineSnapshot {
    * engine; `null` before the engine is attached.
    */
   readonly verification: VerificationStore | null;
+  /**
+   * Key-theft simulation of this engine: one store per engine; `null` before
+   * the engine is attached. It ends by itself when the engine closes, and is
+   * reset when the screen lets the engine go, so no copied state outlives it.
+   */
+  readonly keyTheft: KeyTheftStore | null;
 }
 
 /** Snapshot before anything is attached. */
@@ -121,6 +131,7 @@ const EMPTY_SNAPSHOT: EngineSnapshot = {
   unseenFrom: null,
   serverView: null,
   verification: null,
+  keyTheft: null,
 };
 
 /**
@@ -190,7 +201,8 @@ export class EngineHost {
   attach = (): (() => void) => {
     const engine = this.factory(this.identity, this.options);
     this.engine = engine;
-    this.update({ verification: new VerificationStore(engine) });
+    const keyTheft = new KeyTheftStore(engine);
+    this.update({ verification: new VerificationStore(engine), keyTheft });
     this.receive(engine.getState());
     const unsubscribeState = engine.subscribe((state) => {
       this.receive(state);
@@ -213,6 +225,9 @@ export class EngineHost {
       this.serverViewStore?.stop();
       this.serverViewStore = null;
       this.serverViewRelay = null;
+      // Drops the copied session state at once, without waiting for the
+      // engine to publish its closing.
+      keyTheft.reset();
       engine.stop().catch((error: unknown) => {
         console.warn('Stopping the conversation engine failed; local data is kept.', error);
       });
@@ -320,6 +335,15 @@ export class EngineHost {
    */
   dropHeldEnvelope = (messageId: string): Promise<void> =>
     this.requireEngine().dropHeldEnvelope(messageId);
+
+  /**
+   * Asks the engine for a connection attempt now (the "retry" of an outage).
+   *
+   * @returns `true` when an attempt was started; `false` when the engine is
+   *   not waiting to reconnect, or when none is attached.
+   * @remarks Opens a WebSocket through the engine.
+   */
+  reconnectNow = (): boolean => this.engine?.reconnectNow() ?? false;
 
   /** Forgets the background error once the visitor has dismissed it. */
   dismissBackgroundError = (): void => {

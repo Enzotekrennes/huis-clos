@@ -14,7 +14,7 @@
  * `refusal`.
  */
 import { useId, useRef, useState } from 'react';
-import type { SubmitEvent } from 'react';
+import type { ReactNode, SubmitEvent } from 'react';
 
 import type { EngineCloseReason } from '../../features/conversation/index.ts';
 
@@ -80,6 +80,11 @@ export interface JoinPanelProps {
   /** Pseudo the relay refused as taken, to explain and let the visitor pick another. */
   readonly takenPseudo?: string | null;
   /**
+   * While joining, the outage that keeps the tab from the relay (attempts
+   * going on, attempts stopped, daily quota), shown under the button.
+   */
+  readonly outage?: ReactNode;
+  /**
    * Intruder declaration the relay refused: the code, the pseudo and the
    * target that were sent. The intruder card starts chosen, with the reason.
    */
@@ -101,6 +106,7 @@ export function JoinPanel({
   onJoin,
   progress = null,
   takenPseudo = null,
+  outage = null,
   refusal = null,
 }: JoinPanelProps) {
   const strings = useStrings();
@@ -365,6 +371,7 @@ export function JoinPanel({
         <p className="step__status" role="status">
           {progress}
         </p>
+        {outage}
       </form>
     </HomeLayout>
   );

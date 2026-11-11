@@ -490,3 +490,19 @@
     gap: var(--space-1);
   }
 }
+
+/* "More" menu: a disabled item reads as such, its reason sits under it. */
+.disclosure-menu__panel > button:disabled,
+.disclosure-menu__panel > button:disabled:hover {
+  background: transparent;
+  color: var(--color-text-disabled);
+  cursor: not-allowed;
+}
+
+.disclosure-menu__panel > .menu-note {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+}

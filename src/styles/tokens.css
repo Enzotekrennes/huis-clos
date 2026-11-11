@@ -72,6 +72,12 @@
     var(--color-error-subtle) 0 6px,
     transparent 6px 12px
   );
+  /* Narrow band beside a message the attacker reads: strong stripes, never behind text. */
+  --pattern-hatch-attacker: repeating-linear-gradient(
+    135deg,
+    var(--color-attacker-readable) 0 2px,
+    transparent 2px 6px
+  );
   --pattern-hatch-warning: repeating-linear-gradient(
     135deg,
     var(--color-warning-subtle) 0 6px,
@@ -141,6 +147,7 @@
   --relay-side-width: 22.5rem; /* 360, server view docked right from 1024 px */
   --relay-dock-height: 40dvh; /* server view docked under the thread, 640 to 1023 px */
   --relay-dock-min-height: 12rem; /* 192, three rows stay visible on short windows */
+  --theft-band-width: 0.5rem; /* 8, hatched band beside a message the attacker reads */
   --verify-side-max-height: 70dvh; /* safety number panel above the server view, from 1024 px */
   --home-column-width: 36rem; /* home and room entry: one centred column */
   --showcase-width: 60rem; /* "what the demo shows" strip on the home page */

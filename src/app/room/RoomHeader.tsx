@@ -17,7 +17,7 @@
  * that does nothing.
  */
 import { useId } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import { DisclosureMenu, Icon, Switch } from '../../components/ui/index.ts';
 import {
@@ -69,6 +69,11 @@ export interface RoomHeaderProps {
   readonly onOpenVerification: () => void;
   /** Reference to the status button, so the panel can give focus back to it. */
   readonly verificationRef?: RefObject<HTMLButtonElement | null>;
+  /**
+   * More items of the "More" menu, before "Leave the room": the key-theft
+   * simulation. Direct buttons or notes, styled as menu rows.
+   */
+  readonly menuItems?: ReactNode;
 }
 
 /** Presence of a correspondent as this tab can tell it. */
@@ -92,6 +97,7 @@ export function RoomHeader({
   verification,
   onOpenVerification,
   verificationRef,
+  menuItems = null,
 }: RoomHeaderProps) {
   const strings = useStrings();
   const wide = useMediaQuery(QUERY_FROM_SMALL, true);
@@ -151,6 +157,7 @@ export function RoomHeader({
                 <Icon name="link" />
                 {strings.chatControl.link}
               </Link>
+              {menuItems}
               <button type="button" className="menu-item--danger" onClick={onLeave}>
                 <Icon name="exit" />
                 {strings.room.menu.leave}

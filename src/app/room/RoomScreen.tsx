@@ -27,8 +27,8 @@ import {
   type TabIdentity,
   type TabIdentityStorage,
 } from '../../features/keystore/index.ts';
-import { useLanguage } from '../../features/i18n/index.ts';
 import { useStrings } from '../strings.ts';
+import { OutageBanner } from './ConnectionStatus.tsx';
 import { ConversationScreen } from './ConversationScreen.tsx';
 import {
   EngineHost,
@@ -54,9 +54,6 @@ export interface RoomScreenProps {
   /** Where this tab remembers its identity; the browser's `sessionStorage` by default. */
   readonly tabStorage?: TabIdentityStorage;
 }
-
-/** Milliseconds in a second. */
-const MS_PER_SECOND = 1000;
 
 /** Close reasons that have their own exit screen. */
 const EXIT_REASONS: readonly string[] = [
@@ -117,14 +114,9 @@ function browserTabStorage(): TabIdentityStorage | undefined {
  *
  * @param snapshot - Snapshot of the host.
  * @param strings - Interface texts.
- * @param formatSeconds - Formats a number of seconds for the language.
  * @returns The sentence, or `null` once online or closed.
  */
-function joinProgress(
-  snapshot: EngineSnapshot,
-  strings: AppStrings,
-  formatSeconds: (seconds: number) => string,
-): string | null {
+function joinProgress(snapshot: EngineSnapshot, strings: AppStrings): string | null {
   if (snapshot.hasBeenOnline) {
     return null;
   }
@@ -137,9 +129,9 @@ function joinProgress(
     case 'connecting':
       return strings.join.progress.connecting;
     case 'reconnecting':
-      return strings.join.progress.reconnecting(
-        formatSeconds(Math.ceil(connection.retryInMs / MS_PER_SECOND)),
-      );
+      // The outage itself (countdown, pause, quota) is told by the banner
+      // under the form; the progress line only says what the form waits for.
+      return strings.join.progress.waiting;
     case 'online':
     case 'closed':
       return null;
@@ -180,7 +172,6 @@ export function RoomScreen({
   tabStorage,
 }: RoomScreenProps) {
   const strings = useStrings();
-  const number = new Intl.NumberFormat(useLanguage().language);
   const [session, setSession] = useState<RoomSession | null>(() => {
     const storage = tabStorage ?? browserTabStorage();
     const stored = readTabIdentity(storage);
@@ -292,10 +283,20 @@ export function RoomScreen({
     }
 
     if (session.joined) {
-      const progress = joinProgress(snapshot, strings, (seconds) => number.format(seconds));
+      const progress = joinProgress(snapshot, strings);
       if (progress !== null) {
         return (
-          <JoinPanel roomId={roomId} roomCreated={roomCreated} onJoin={join} progress={progress} />
+          <JoinPanel
+            roomId={roomId}
+            roomCreated={roomCreated}
+            onJoin={join}
+            progress={progress}
+            outage={
+              connection?.status === 'reconnecting' ? (
+                <OutageBanner connection={connection} onRetry={session.host.reconnectNow} />
+              ) : null
+            }
+          />
         );
       }
     }

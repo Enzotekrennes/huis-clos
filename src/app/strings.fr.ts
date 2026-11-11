@@ -13,6 +13,7 @@ import type { RejectionReason } from '../features/conversation/index.ts';
 import type { LanguageToggleStrings } from '../features/i18n/index.ts';
 import type { PedagogyStrings } from '../features/pedagogy/index.ts';
 import type { ServerViewStrings } from '../features/server-view/ServerViewPanel.tsx';
+import type { KeyTheftStrings } from '../features/key-theft/KeyTheftBanner.tsx';
 import type { VerificationStrings } from '../features/verification/SafetyNumberPanel.tsx';
 
 /** No-break space: French punctuation never starts a line on its own. */
@@ -189,7 +190,8 @@ const SERVER_VIEW: ServerViewStrings = {
   loading: 'Connexion au relais…',
   stale: 'Dernier état connu, en attente d’une vue à jour.',
   errors: {
-    'relay-unreachable': 'Relais injoignable. La vue reviendra à la reconnexion.',
+    'relay-unreachable':
+      'Relais injoignable. La vue reviendra quand la connexion au relais sera rétablie.',
     'relay-closed': `Connexion au relais fermée${NBSP}: la vue n’est plus mise à jour.`,
     'snapshot-timeout': 'Le relais n’a pas envoyé l’état de ses tables à temps.',
     retry: 'Réessayer',
@@ -284,6 +286,105 @@ const VERIFICATION: VerificationStrings = {
     'key-replaced': `La clé a changé pendant la comparaison${NBSP}: rien n’a été enregistré. Comparez le numéro affiché maintenant.`,
     'no-session': `Aucune session ouverte${NBSP}: il n’y a rien à marquer pour l’instant.`,
     failed: `L’enregistrement a échoué${NBSP}: rien n’a changé. Réessayez.`,
+  },
+};
+
+/** Texts of the key-theft simulation. */
+const KEY_THEFT: KeyTheftStrings = {
+  steal: 'Simuler un vol de clé',
+  stop: 'Terminer la simulation du vol',
+  disabledReason: (peer) =>
+    `Aucune session ouverte avec ${peer}${NBSP}: il n’y a pas encore d’état à copier. Envoyez ou recevez un premier message.`,
+  disabledNoPeer: `Personne d’autre dans la salle${NBSP}: il n’y a pas d’état de session à copier.`,
+  dialog: {
+    title: `Simuler un vol de clé${NBSP}?`,
+    body: (peer) => [
+      `Cet onglet va copier l’état actuel de votre session avec ${peer}${NBSP}: clés de chaîne, clé privée de cliquet, clés de messages mises de côté. C’est ce qu’obtiendrait quelqu’un qui volerait votre appareil à cet instant.`,
+      'L’attaquant tentera ensuite, avec cette copie, de déchiffrer chaque message de la conversation, passé et à venir. Chaque message affichera le résultat de cette tentative.',
+      `Rien n’est envoyé ni enregistré${NBSP}: la copie reste dans la mémoire de cet onglet et votre vraie session n’est pas modifiée.`,
+    ],
+    cancel: 'Annuler',
+    confirm: 'Copier l’état et simuler',
+  },
+  banner: {
+    title: (time) => `Vol de clé simulé à ${time}`,
+    holds: (peer, time) =>
+      `L’attaquant détient une copie de l’état de votre session avec ${peer}, prise à ${time}${NBSP}: clés de chaîne, clé privée de cliquet, clés de messages mises de côté. Chaque message indique ce qu’il lit avec cette copie, après une vraie tentative de déchiffrement.`,
+    otherPeer: (peer) => `Les marques s’affichent dans la conversation avec ${peer}.`,
+    countsCaption: 'Messages par résultat, avant et après le vol',
+    before: 'Avant le vol',
+    after: 'Après le vol',
+    readable: 'Lisibles',
+    unreadable: 'Illisibles',
+    notEvaluated: 'Non évalués',
+  },
+  separator: (time) => `Vol de clé simulé · ${time}`,
+  tags: {
+    readable: 'Lisible par l’attaquant',
+    unreadable: (short) => `Illisible${NBSP}: ${short}`,
+    notEvaluated: 'Non évalué',
+  },
+  recovered: 'Texte retrouvé par l’attaquant',
+  quote: (text) => `«${NBSP}${text}${NBSP}»`,
+  unreadable: {
+    MESSAGE_KEY_ERASED: {
+      short: 'antérieur au vol',
+      sentence: 'Sa clé avait déjà servi et avait été effacée avant le vol.',
+    },
+    CHAIN_CLOSED_BEFORE_THEFT: {
+      short: 'antérieur au vol',
+      sentence: 'Toute sa chaîne de clés avait été close et effacée avant le vol.',
+    },
+    RATCHET_KEY_AFTER_THEFT: {
+      short: 'clés renouvelées',
+      sentence: `Il est protégé par une clé de cliquet créée après le vol${NBSP}: la copie ne la contient pas.`,
+    },
+    AUTHENTICATION_FAILED: {
+      short: 'enveloppe altérée',
+      sentence: `Le déchiffrement a échoué à l’authentification${NBSP}: enveloppe altérée ou forgée.`,
+    },
+    TOO_MANY_SKIPPED_MESSAGES: {
+      short: 'trop loin dans sa chaîne',
+      sentence: `Il est trop loin dans sa chaîne${NBSP}: il faudrait dériver trop de clés intermédiaires.`,
+    },
+    INVALID_HEADER: {
+      short: 'en-tête invalide',
+      sentence: `Son en-tête est invalide${NBSP}: il n’y a rien à tenter.`,
+    },
+  },
+  notEvaluated: {
+    NO_PAYLOAD: `Enveloppe rejetée par cet onglet, dont aucun octet n’est gardé${NBSP}: rien à tenter.`,
+    INVALID_PAYLOAD: `Les octets gardés ne suivent pas le format des enveloppes${NBSP}: rien à tenter.`,
+    INVALID_PLAINTEXT: `Le déchiffrement a réussi, mais le contenu n’est pas un message${NBSP}: pas de texte à montrer.`,
+  },
+  recovery: {
+    victimTitle: 'Vous émettez sous une nouvelle clé de cliquet',
+    victimText: (peer) =>
+      `L’attaquant ne lit plus vos messages à partir d’ici. Ceux que ${peer} écrit avant d’avoir reçu ce message restent lisibles.`,
+    peerTitle: (peer) => `${peer} a reçu votre nouvelle clé`,
+    peerText: (peer) =>
+      `${peer} répond sous sa propre nouvelle clé de cliquet${NBSP}: à partir d’ici, l’attaquant ne lit plus rien, dans aucun sens.`,
+  },
+  trace: {
+    summary: 'Comment l’attaquant a tenté de lire ce message',
+    explainRead: `Une clé de la copie volée mène à la clé de ce message${NBSP}: le déchiffrement a réussi.`,
+    explainFailed: (reason) => `Tentative échouée. ${reason}`,
+    header: 'En-tête observé sur le relais',
+    heldKey: (number) => `Clé du message n°${number}, déjà retrouvée`,
+    victimCopy: (decrypted) =>
+      decrypted
+        ? 'Message déchiffré avec la copie de votre état.'
+        : 'La copie de votre état ne déchiffre pas ce message.',
+    sendingChain: (same, first, number) =>
+      same
+        ? first === null
+          ? `Le message n°${number} appartient à la chaîne d’envoi volée.`
+          : `Le message n°${number} appartient à la chaîne d’envoi volée, qui donne encore les clés à partir du n°${first}.`
+        : `Le message n°${number} n’appartient pas à la chaîne d’envoi volée.`,
+    stolenRatchetKey: 'Clé de cliquet de la chaîne volée',
+    headerRatchetKey: 'Clé de cliquet de l’en-tête',
+    messageKey: (number) => `Clé du message n°${number}, dérivée par l’attaquant`,
+    ciphertext: (bytes) => `Texte chiffré · ${bytes}${NBSP}octets`,
   },
 };
 
@@ -421,8 +522,7 @@ export const STRINGS_FR = {
     progress: {
       starting: 'Génération de vos clés dans cet onglet…',
       connecting: 'Publication de vos clés publiques sur le relais…',
-      reconnecting: (seconds: string) =>
-        `Le relais ne répond pas. Nouvel essai dans ${seconds}${NBSP}s.`,
+      waiting: 'En attente du relais…',
     },
   },
 
@@ -434,6 +534,8 @@ export const STRINGS_FR = {
 
   /** Identity verification. */
   verification: VERIFICATION,
+
+  keyTheft: KEY_THEFT,
 
   /** Conversation screen. */
   room: {
@@ -506,6 +608,17 @@ export const STRINGS_FR = {
       },
       retryIn: (seconds: string, attempt: string) =>
         `Nouvel essai dans ${seconds}${NBSP}s (tentative ${attempt}).`,
+      unreachable: 'Le relais est injoignable.',
+      paused: 'Les essais automatiques sont arrêtés.',
+      retry: 'Réessayer',
+      retryNow: 'Réessayer maintenant',
+      quota: {
+        title: 'Limite gratuite quotidienne atteinte',
+        text: (resume: string) =>
+          `Le relais gratuit a épuisé son quota du jour${NBSP}: la démo reprend à ${resume}. Vos messages restent dans cet onglet.`,
+        resumesAt: (time: string) => `${time}, heure locale (00:00 UTC)`,
+        resumesUtc: '00:00 UTC',
+      },
       keepNote: 'Vos messages restent dans cet onglet et partiront à la reconnexion.',
       /** Short sentences for the screen-reader status region. */
       announce: {
@@ -513,6 +626,8 @@ export const STRINGS_FR = {
         connecting: 'Connexion au relais.',
         online: 'Connecté au relais.',
         reconnecting: 'Connexion au relais perdue, nouvel essai automatique.',
+        paused: 'Connexion au relais perdue, essais automatiques arrêtés.',
+        quota: 'Limite gratuite quotidienne du relais atteinte.',
       },
     },
     backgroundError: {
@@ -567,6 +682,8 @@ export const STRINGS_FR = {
       tooLong: (used: string, max: string) =>
         `Message trop long${NBSP}: ${used}${NBSP}octets sur ${max}${NBSP}autorisés.`,
       noPeer: 'Vous pourrez écrire dès qu’une autre personne sera entrée dans la salle.',
+      suspended: 'Envoi suspendu',
+      suspendedHint: (resume: string) => `Le relais reprend à ${resume}${NBSP}; rien n’est perdu.`,
       errors: {
         RELAY_OFFLINE: `Relais injoignable${NBSP}: le premier message a besoin des clés publiques du correspondant. Réessayez une fois reconnecté.`,
         UNKNOWN_PEER: 'Ce correspondant n’est pas inscrit dans la salle.',
