@@ -119,7 +119,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('pinned correspondent', () => {
+describe('correspondent shown', () => {
   /**
    * Puts Alice online with Bob and Carol, both online, Bob holding the
    * latest live message so he is shown first.
@@ -201,16 +201,53 @@ describe('pinned correspondent', () => {
     });
   });
 
-  it('before any interaction, follows the conversation that receives a message', () => {
+  it('before any interaction, does not leave the conversation shown for a third party', () => {
     const { engines } = renderAlice();
     const engine = latest(engines);
     roomOfThree(engine);
 
     carolWrites(engine);
 
-    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Carol');
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob');
+    expect(screen.queryByText('Message de Carol')).not.toBeInTheDocument();
+    expect(screen.getByText('Nouveau message de Carol')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message pour Bob' })).toBeInTheDocument();
+  });
+
+  it('puts the focus in the field of the conversation shown from the notice', () => {
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    roomOfThree(engine);
+    carolWrites(engine);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Afficher la conversation' }));
+
+    expect(screen.getByRole('textbox', { name: 'Message pour Carol' })).toHaveFocus();
     expect(screen.getByText('Message de Carol')).toBeInTheDocument();
-    expect(screen.queryByText(/Nouveau message de/)).not.toBeInTheDocument();
+  });
+
+  it('applies the initial choice to the first display after a reload', () => {
+    const { engines } = renderAlice();
+    // History restored from the key store, before the relay lists anyone.
+    latest(engines).publish({
+      conversations: {
+        Bob: conversationOf('Bob', [message({ id: 'old', text: 'Ancien', timestamp: 1000 })]),
+        Carol: conversationOf('Carol', [
+          message({ id: 'recent', peer: 'Carol', text: 'Récent', timestamp: 2000 }),
+        ]),
+      },
+    });
+    expect(screen.getByText('Récent')).toBeInTheDocument();
+
+    latest(engines).publish({
+      connection: { status: 'online' },
+      participants: [
+        participant('Alice', true, true),
+        participant('Bob', true),
+        participant('Carol', false),
+      ],
+    });
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Carol');
   });
 
   it('keeps a draft per correspondent when the visitor switches', () => {
@@ -270,7 +307,7 @@ describe('pinned correspondent', () => {
 });
 
 describe('several correspondents', () => {
-  it('shows the message of a correspondent who joined after an offline one', () => {
+  it('announces the message of a correspondent who joined after an offline one', () => {
     const { engines } = renderAlice();
     const engine = latest(engines);
     bobCameBackAsBob2(engine);
@@ -283,9 +320,10 @@ describe('several correspondents', () => {
       },
     });
 
+    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob');
+    fireEvent.click(screen.getByRole('button', { name: 'Afficher la conversation' }));
     expect(screen.getByRole('log', { name: 'Messages' })).toHaveTextContent('Coucou, c’est Bob2');
-    expect(screen.getByRole('combobox', { name: 'Correspondant' })).toHaveValue('Bob2');
-    expect(screen.getByRole('textbox', { name: 'Message pour Bob2' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message pour Bob2' })).toHaveFocus();
   });
 
   it('switches the thread and the recipient with the picker, presence in each option', async () => {
@@ -515,6 +553,36 @@ describe('conversation states', () => {
 });
 
 describe('error boundary', () => {
+  it('catches a render failure under the room screen and leaves through the host', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { engines } = renderAlice();
+    const engine = latest(engines);
+    engine.publish({
+      connection: { status: 'online' },
+      participants: [participant('Alice', true, true), participant('Bob', true)],
+    });
+    // The thread formats times with a new formatter on each render.
+    vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(() => {
+      throw new RangeError('Simulated render failure');
+    });
+
+    engine.publish({
+      conversations: { Bob: conversationOf('Bob', [message({ id: 'x', text: 'Boum' })]) },
+    });
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Cet écran a rencontré une erreur' }),
+    ).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Quitter la salle et effacer mes données' }),
+      );
+      await Promise.resolve();
+    });
+    expect(engine.calls.leave).toBe(1);
+    expect(window.location.pathname).toBe('/');
+  });
+
   /**
    * A child that always fails to render.
    *

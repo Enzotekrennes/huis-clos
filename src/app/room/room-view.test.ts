@@ -48,10 +48,10 @@ function conversation(peer: string, timestamps: number[]) {
 describe('selectPeer', () => {
   it('is null while nobody else is in the room', () => {
     const state = engineState(IDENTITY, { participants: [participant('Alice', true, true)] });
-    expect(selectPeer(state, null, {})).toBeNull();
+    expect(selectPeer(state, null, new Map())).toBeNull();
   });
 
-  it('keeps the correspondent chosen in this tab while they are in the room', () => {
+  it('keeps the correspondent shown in this tab while they are in the room', () => {
     const state = engineState(IDENTITY, {
       participants: [
         participant('Alice', true, true),
@@ -60,8 +60,14 @@ describe('selectPeer', () => {
       ],
       conversations: { Bob2: conversation('Bob2', [10]) },
     });
-    expect(selectPeer(state, 'Bob', { Bob2: 5 })).toEqual({ pseudo: 'Bob', online: false });
-    expect(selectPeer(state, 'Gone', { Bob2: 5 })).toEqual({ pseudo: 'Bob2', online: true });
+    expect(selectPeer(state, 'Bob', new Map([['Bob2', 5]]))).toEqual({
+      pseudo: 'Bob',
+      online: false,
+    });
+    expect(selectPeer(state, 'Gone', new Map([['Bob2', 5]]))).toEqual({
+      pseudo: 'Bob2',
+      online: true,
+    });
   });
 
   it('otherwise shows the conversation with the most recent live message', () => {
@@ -74,9 +80,18 @@ describe('selectPeer', () => {
       conversations: { Bob: conversation('Bob', [50]), Bob2: conversation('Bob2', [10]) },
     });
     // Arrival order beats timestamps, which the sender chooses.
-    expect(selectPeer(state, null, { Bob: 1, Bob2: 2 })?.pseudo).toBe('Bob2');
+    expect(
+      selectPeer(
+        state,
+        null,
+        new Map([
+          ['Bob', 1],
+          ['Bob2', 2],
+        ]),
+      )?.pseudo,
+    ).toBe('Bob2');
     // Without live messages, the restored history decides by timestamp.
-    expect(selectPeer(state, null, {})?.pseudo).toBe('Bob');
+    expect(selectPeer(state, null, new Map())?.pseudo).toBe('Bob');
   });
 
   it('otherwise prefers a participant online, then the first one', () => {
@@ -87,7 +102,7 @@ describe('selectPeer', () => {
         participant('Bob2', true),
       ],
     });
-    expect(selectPeer(online, null, {})).toEqual({ pseudo: 'Bob2', online: true });
+    expect(selectPeer(online, null, new Map())).toEqual({ pseudo: 'Bob2', online: true });
     const offline = engineState(IDENTITY, {
       participants: [
         participant('Alice', true, true),
@@ -95,12 +110,12 @@ describe('selectPeer', () => {
         participant('Bob2', false),
       ],
     });
-    expect(selectPeer(offline, null, {})).toEqual({ pseudo: 'Bob', online: false });
+    expect(selectPeer(offline, null, new Map())).toEqual({ pseudo: 'Bob', online: false });
   });
 
   it('falls back to a restored conversation before the relay answers', () => {
     const state = engineState(IDENTITY, { conversations: { Bob: conversation('Bob', []) } });
-    expect(selectPeer(state, null, {})).toEqual({ pseudo: 'Bob', online: false });
+    expect(selectPeer(state, null, new Map())).toEqual({ pseudo: 'Bob', online: false });
   });
 });
 

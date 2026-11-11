@@ -3,15 +3,17 @@
  * `Shift + Enter` starts a new line, the size limit is announced and checked
  * before anything is encrypted.
  *
- * Exposes `Composer` and its props. The text is a draft owned by the caller,
- * one per correspondent, so switching correspondent never carries a text to
- * someone else. Hands the text to `onSend` (the engine encrypts and queues
+ * Exposes `Composer`, its props, `ComposerDraft` and `EMPTY_DRAFT`. Text,
+ * sending state and last error form a draft owned by the caller, one per
+ * correspondent: switching correspondent never carries a text to someone
+ * else, never lets a waiting message be sent twice, and never loses its
+ * failure. Hands the text to `onSend` (the engine encrypts and queues
  * it) and shows the engine's refusal under the field, keeping the text so
  * nothing typed is lost. Without a correspondent the field is disabled and
  * says why.
  */
-import { useId, useState } from 'react';
-import type { SubmitEvent, KeyboardEvent } from 'react';
+import { useId } from 'react';
+import type { KeyboardEvent, Ref, SubmitEvent } from 'react';
 
 import { Button, Icon } from '../../components/ui/index.ts';
 import { ConversationError, MAX_MESSAGE_TEXT_BYTES } from '../../features/conversation/index.ts';
@@ -31,15 +33,18 @@ export interface ComposerProps {
    * @returns Resolves once the message is stored; rejects with the engine's error.
    */
   readonly onSend: (peer: string, text: string) => Promise<unknown>;
-  /** Text in the field: the draft kept for this correspondent by the caller. */
-  readonly text: string;
+  /** Draft of the correspondent shown. */
+  readonly draft: ComposerDraft;
   /**
-   * Changes the draft of this correspondent.
+   * Changes the draft of a correspondent.
    *
-   * @param update - Computes the new text from the current one, so a send that
-   *   completes later clears only what it sent, in the right draft.
+   * @param peer - Correspondent whose draft changes; a send that completes
+   *   after the visitor switched still updates the right one.
+   * @param update - Computes the new draft from the current one.
    */
-  readonly onTextChange: (update: (current: string) => string) => void;
+  readonly onDraftChange: (peer: string, update: (current: ComposerDraft) => ComposerDraft) => void;
+  /** Reference to the field, so the screen can move focus into it. */
+  readonly fieldRef?: Ref<HTMLTextAreaElement>;
 }
 
 /** Engine error codes the composer explains with their own sentence. */
@@ -54,6 +59,19 @@ const EXPLAINED_ERRORS = [
 
 /** One of the codes of `EXPLAINED_ERRORS`. */
 type ExplainedError = (typeof EXPLAINED_ERRORS)[number];
+
+/** What the field holds for one correspondent. */
+export interface ComposerDraft {
+  /** Text typed and not sent yet. */
+  readonly text: string;
+  /** Whether a message to this correspondent is being encrypted and stored. */
+  readonly sending: boolean;
+  /** Why the last send failed, `generic` for an unexplained code; `null` when it did not. */
+  readonly error: ExplainedError | 'generic' | null;
+}
+
+/** Draft of a correspondent nobody wrote to yet. */
+export const EMPTY_DRAFT: ComposerDraft = { text: '', sending: false, error: null };
 
 /**
  * Tells whether an engine error has its own sentence in the dictionary.
@@ -70,11 +88,10 @@ function isExplained(code: string): code is ExplainedError {
  *
  * @returns The composer form.
  */
-export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
+export function Composer({ peer, onSend, draft, onDraftChange, fieldRef }: ComposerProps) {
   const strings = useStrings().room.composer;
   const number = new Intl.NumberFormat(useLanguage().language);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const { text, sending } = draft;
   const fieldId = useId();
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
@@ -83,6 +100,7 @@ export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
   const tooLong = bytes > MAX_MESSAGE_TEXT_BYTES;
   const showCounter = bytes >= MAX_MESSAGE_TEXT_BYTES * MESSAGE_LIMIT_WARNING_RATIO;
   const max = number.format(MAX_MESSAGE_TEXT_BYTES);
+  const sendError = draft.error === null ? null : strings.errors[draft.error];
   const error = tooLong ? strings.tooLong(number.format(bytes), max) : sendError;
 
   /** Sends the current text when there is something valid to send. */
@@ -91,18 +109,25 @@ export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
     if (peer === null || sending || message === '' || tooLong) {
       return;
     }
-    setSending(true);
-    setSendError(null);
+    // Bound to this correspondent: the visitor may switch while it waits.
+    const recipient = peer;
+    onDraftChange(recipient, (current) => ({ ...current, sending: true, error: null }));
     try {
-      await onSend(peer, message);
+      await onSend(recipient, message);
       // Only clear what was sent: text typed while the first message waited
       // for the correspondent's keys stays in the field.
-      onTextChange((current) => (current.trim() === message ? '' : current));
+      onDraftChange(recipient, (current) => ({
+        ...current,
+        sending: false,
+        text: current.text.trim() === message ? '' : current.text,
+      }));
     } catch (cause) {
       const code = cause instanceof ConversationError ? cause.code : 'INTERNAL_ERROR';
-      setSendError(isExplained(code) ? strings.errors[code] : strings.errors.generic);
-    } finally {
-      setSending(false);
+      onDraftChange(recipient, (current) => ({
+        ...current,
+        sending: false,
+        error: isExplained(code) ? code : 'generic',
+      }));
     }
   }
 
@@ -137,6 +162,7 @@ export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
           {peer === null ? strings.labelNoPeer : strings.label(peer)}
         </label>
         <textarea
+          ref={fieldRef}
           id={fieldId}
           className="field__control composer__field"
           rows={1}
@@ -146,9 +172,11 @@ export function Composer({ peer, onSend, text, onTextChange }: ComposerProps) {
           aria-describedby={`${hintId} ${errorId}`}
           aria-invalid={error !== null || undefined}
           onChange={(event) => {
+            if (peer === null) {
+              return;
+            }
             const value = event.target.value;
-            onTextChange(() => value);
-            setSendError(null);
+            onDraftChange(peer, (current) => ({ ...current, text: value, error: null }));
           }}
           onKeyDown={handleKeyDown}
         />

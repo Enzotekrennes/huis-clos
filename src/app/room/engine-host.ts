@@ -99,20 +99,24 @@ export class EngineHost {
   private snapshot: EngineSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   /**
-   * Correspondent pinned in this tab, or `null` to let the rules decide.
-   * Pinned as soon as the visitor uses a conversation: picks it, writes in
-   * it or sends to it. From then on, a message from someone else never moves
-   * the thread or the recipient of the field; it is announced instead.
+   * Correspondent shown in this tab, or `null` before anyone is. Once a
+   * conversation is shown it only changes by the visitor's gesture
+   * (`choosePeer`), or when that correspondent leaves the participant list:
+   * a message from someone else never moves the thread or the recipient of
+   * the field, it is announced instead.
    */
-  private chosen: string | null = null;
+  private displayed: string | null = null;
   /** Live messages already counted, as `peer`, direction and identifier. */
   private readonly knownMessages = new Set<string>();
   /** Counter of live messages, in the order this tab saw them. */
   private arrivals = 0;
-  /** Arrival order of the last live message of each conversation. */
-  private readonly recency: Record<string, number> = {};
+  /**
+   * Arrival order of the last live message of each conversation. Maps, not
+   * plain objects: a pseudo may be `constructor` or `__proto__`.
+   */
+  private readonly recency = new Map<string, number>();
   /** Arrival order of the last unseen received message, by correspondent. */
-  private readonly unseen: Record<string, number> = {};
+  private readonly unseen = new Map<string, number>();
 
   /**
    * Prepares a host; no engine exists until `attach`.
@@ -190,13 +194,9 @@ export class EngineHost {
    * @returns The message identifier once it is stored.
    * @throws {ConversationError} What `ConversationEngine.sendMessage` throws.
    * @throws {Error} When no engine is attached (the screen is unmounting).
-   * @remarks Pins the correspondent (see `pinPeer`).
    */
-  sendMessage = (peer: string, text: string): Promise<string> => {
-    const engine = this.requireEngine();
-    this.pinPeer(peer);
-    return engine.sendMessage(peer, text);
-  };
+  sendMessage = (peer: string, text: string): Promise<string> =>
+    this.requireEngine().sendMessage(peer, text);
 
   /**
    * Leaves the room: the engine erases keys, sessions and history.
@@ -217,30 +217,20 @@ export class EngineHost {
   };
 
   /**
-   * Pins the conversation with a correspondent: the visitor picked it, writes
-   * in it or sent to it. It stays shown as long as that correspondent is in
-   * the room.
-   *
-   * @param pseudo - Pseudo of the correspondent.
-   */
-  pinPeer = (pseudo: string): void => {
-    if (this.chosen === pseudo) {
-      return;
-    }
-    this.chosen = pseudo;
-    if (this.snapshot.state !== null) {
-      this.receive(this.snapshot.state);
-    }
-  };
-
-  /**
    * Shows the conversation with a correspondent picked by the visitor
-   * (picker, "Show the conversation"), and pins it.
+   * (picker, "Show the conversation"); it stays shown as long as that
+   * correspondent is in the room.
    *
    * @param pseudo - Pseudo of the correspondent.
    */
   choosePeer = (pseudo: string): void => {
-    this.pinPeer(pseudo);
+    if (this.displayed === pseudo) {
+      return;
+    }
+    this.displayed = pseudo;
+    if (this.snapshot.state !== null) {
+      this.receive(this.snapshot.state);
+    }
   };
 
   /** Forgets the background error once the visitor has dismissed it. */
@@ -263,30 +253,30 @@ export class EngineHost {
         if (message.trace.secretsErased) {
           continue;
         }
+        // Pseudos and identifiers never contain a slash: the key is unambiguous.
         const key = `${peer}/${message.direction}/${message.id}`;
         if (this.knownMessages.has(key)) {
           continue;
         }
         this.knownMessages.add(key);
         this.arrivals += 1;
-        this.recency[peer] = this.arrivals;
+        this.recency.set(peer, this.arrivals);
         arrived.push({ peer, received: message.direction === 'received' });
       }
     }
-    const peer = selectPeer(state, this.chosen, this.recency);
+    const peer = selectPeer(state, this.displayed, this.recency);
+    this.displayed = peer?.pseudo ?? null;
     for (const arrival of arrived) {
       if (arrival.received && arrival.peer !== peer?.pseudo) {
-        this.unseen[arrival.peer] = this.recency[arrival.peer] ?? this.arrivals;
+        this.unseen.set(arrival.peer, this.recency.get(arrival.peer) ?? this.arrivals);
       }
     }
     if (peer !== null) {
-      // Delete on a plain record: the key is a pseudo, never a prototype name.
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete this.unseen[peer.pseudo];
+      this.unseen.delete(peer.pseudo);
     }
     let unseenFrom: string | null = null;
     let latest = -Infinity;
-    for (const [pseudo, order] of Object.entries(this.unseen)) {
+    for (const [pseudo, order] of this.unseen) {
       if (order > latest) {
         unseenFrom = pseudo;
         latest = order;

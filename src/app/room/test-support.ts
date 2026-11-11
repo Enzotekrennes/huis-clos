@@ -18,6 +18,8 @@ import type {
 import type { TabIdentity } from '../../features/keystore/index.ts';
 import type { EngineFactory, EngineHandle } from './engine-host.ts';
 
+export { installDialogStandIn } from '../../components/ui/test-support.ts';
+
 /**
  * Builds an engine snapshot.
  *
@@ -60,25 +62,6 @@ export function conversationOf(
     identityKeyChanged: false,
     messages,
   };
-}
-
-/**
- * Gives jsdom's `<dialog>` the two methods it lacks (`showModal`, `close`),
- * toggling the `open` attribute as a browser would; focus trapping is not
- * simulated. Leaves a real implementation untouched.
- */
-export function installDialogStandIn(): void {
-  const prototype = HTMLDialogElement.prototype as Partial<HTMLDialogElement>;
-  if (typeof prototype.showModal !== 'function') {
-    prototype.showModal = function showModal(this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    };
-  }
-  if (typeof prototype.close !== 'function') {
-    prototype.close = function close(this: HTMLDialogElement) {
-      this.removeAttribute('open');
-    };
-  }
 }
 
 /**

@@ -4,7 +4,9 @@
  * focus to the control that opened it.
  *
  * Exposes `Dialog` and its props. Controlled: the caller owns `open` and is
- * told through `onClose` when the visitor dismisses it. Styles in Dialog.css.
+ * told through `onClose` when the visitor dismisses it; the dialog stays
+ * shown until the caller sets `open` to `false`, even if the browser closes
+ * it on its own. Styles in Dialog.css.
  */
 import { useEffect, useId, useRef } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -62,6 +64,14 @@ export function Dialog({ open, onClose, title, children, actions, returnFocusRef
         // The parent owns `open`: it closes the dialog by re-rendering.
         event.preventDefault();
         onClose();
+      }}
+      onClose={() => {
+        // A browser may close a modal despite a refused `cancel` (a second
+        // Escape in a row): while the parent still wants it open, show it again
+        // so a pending action and its outcome stay visible.
+        if (open) {
+          dialogRef.current?.showModal();
+        }
       }}
     >
       <h2 className="dialog__title" id={titleId}>

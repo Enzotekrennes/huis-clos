@@ -4,10 +4,13 @@
  * the shared formats, and decide nothing the engine already decides.
  *
  * Exposes `PSEUDO_SUGGESTIONS`, `validatePseudo`, `otherParticipants`,
- * `selectPeer`, `messageByteLength`, `isDisplayableTime` and
+ * `conversationWith`, `selectPeer`, `messageByteLength`, `isDisplayableTime` and
  * `MESSAGE_LIMIT_WARNING_RATIO`.
  */
-import type { ConversationEngineState } from '../../features/conversation/index.ts';
+import type {
+  ConversationEngineState,
+  ConversationState,
+} from '../../features/conversation/index.ts';
 import { PSEUDO_PATTERN } from '../../shared/limits.ts';
 
 /** Pseudos offered as cards on the entry screen, in the order of the demo. */
@@ -51,6 +54,23 @@ export function otherParticipants(state: ConversationEngineState): SelectedPeer[
 }
 
 /**
+ * Reads the conversation with a correspondent. A pseudo can be any name the
+ * shared format allows, `constructor` or `__proto__` included, so only own
+ * entries of the record count: never something inherited from
+ * `Object.prototype`.
+ *
+ * @param state - Engine snapshot.
+ * @param pseudo - Correspondent.
+ * @returns The conversation, or `undefined` while none is loaded.
+ */
+export function conversationWith(
+  state: ConversationEngineState,
+  pseudo: string,
+): ConversationState | undefined {
+  return Object.hasOwn(state.conversations, pseudo) ? state.conversations[pseudo] : undefined;
+}
+
+/**
  * How recent a conversation is, to compare two of them: first the order in
  * which this tab saw its last message arrive or leave (live messages), then
  * the timestamp of its last message (history restored from the key store).
@@ -62,11 +82,11 @@ export function otherParticipants(state: ConversationEngineState): SelectedPeer[
  */
 function recencyOf(
   state: ConversationEngineState,
-  recency: Readonly<Record<string, number>>,
+  recency: ReadonlyMap<string, number>,
   pseudo: string,
 ): readonly [number, number] {
-  const last = state.conversations[pseudo]?.messages.at(-1);
-  return [recency[pseudo] ?? -Infinity, last?.timestamp ?? -Infinity];
+  const last = conversationWith(state, pseudo)?.messages.at(-1);
+  return [recency.get(pseudo) ?? -Infinity, last?.timestamp ?? -Infinity];
 }
 
 /**
@@ -80,13 +100,13 @@ function recencyOf(
  */
 function mostRecent(
   state: ConversationEngineState,
-  recency: Readonly<Record<string, number>>,
+  recency: ReadonlyMap<string, number>,
   pseudos: readonly string[],
 ): string | undefined {
   let best: string | undefined;
   let bestRank: readonly [number, number] = [-Infinity, -Infinity];
   for (const pseudo of pseudos) {
-    if ((state.conversations[pseudo]?.messages.length ?? 0) === 0) {
+    if ((conversationWith(state, pseudo)?.messages.length ?? 0) === 0) {
       continue;
     }
     const rank = recencyOf(state, recency, pseudo);
@@ -103,30 +123,31 @@ function mostRecent(
 }
 
 /**
- * Picks the correspondent the conversation screen shows, in this order:
- * 1. the one the visitor chose in this tab, while they are still in the room;
- * 2. else the other participant whose conversation holds the most recent message;
- * 3. else the first other participant online;
- * 4. else the first other participant.
+ * Picks the correspondent the conversation screen shows. The one already
+ * shown stays as long as they are in the room: only the visitor changes it.
+ * Otherwise (nothing shown yet, or the one shown left the list), in order:
+ * 1. the other participant whose conversation holds the most recent message;
+ * 2. else the first other participant online;
+ * 3. else the first other participant.
  * Before the relay announces the participants (just after a reload), the same
  * rules apply to the conversations restored from the key store, shown offline.
  *
  * @param state - Engine snapshot.
- * @param chosen - Pseudo the visitor picked in this tab, or `null`.
+ * @param current - Pseudo shown in this tab, or `null` when none is yet.
  * @param recency - Arrival order of the last live message, by pseudo.
  * @returns The correspondent, or `null` while nobody else is in the room.
  */
 export function selectPeer(
   state: ConversationEngineState,
-  chosen: string | null,
-  recency: Readonly<Record<string, number>>,
+  current: string | null,
+  recency: ReadonlyMap<string, number>,
 ): SelectedPeer | null {
   const others = otherParticipants(state);
   if (others.length > 0) {
     const byPseudo = (pseudo: string | undefined) =>
       others.find((participant) => participant.pseudo === pseudo);
     return (
-      byPseudo(chosen ?? undefined) ??
+      byPseudo(current ?? undefined) ??
       byPseudo(
         mostRecent(
           state,
@@ -141,8 +162,8 @@ export function selectPeer(
   }
   const restored = Object.keys(state.conversations);
   const pseudo =
-    chosen !== null && restored.includes(chosen)
-      ? chosen
+    current !== null && restored.includes(current)
+      ? current
       : (mostRecent(state, recency, restored) ?? restored[0]);
   return pseudo === undefined ? null : { pseudo, online: false };
 }

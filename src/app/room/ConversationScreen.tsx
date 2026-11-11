@@ -4,9 +4,12 @@
  *
  * Exposes `ConversationScreen` and its props. Reads the host snapshot (engine
  * state, correspondent shown, unseen messages, leave progress) and calls the
- * host's actions; it never touches the protocol. Keeps one draft per
- * correspondent, and pins the conversation as soon as the visitor writes in
- * it, so an incoming message from someone else can never retarget the field. The work area is the grid
+ * host's actions; it never touches the protocol. The correspondent shown
+ * only changes by the visitor's gesture (picker, "Show the conversation"),
+ * which then moves focus into the field. Keeps one draft per correspondent
+ * (text, sending state, last failure), so switching never sends a text to
+ * someone else, never sends a waiting message twice, and never hides a
+ * failure. The work area is the grid
  * that will hold the server view (T14): beside the thread from 1024 px,
  * docked under it from 640 to 1023 px. Until that panel exists the thread
  * takes the whole area rather than showing an empty placeholder.
@@ -19,10 +22,11 @@ import { navigate } from '../routing/router.ts';
 import { HOME_PATH } from '../routing/routes.ts';
 import { useStrings } from '../strings.ts';
 import { ConnectionAnnouncer, ConnectionBanner } from './ConnectionStatus.tsx';
-import { Composer } from './Composer.tsx';
+import { Composer, EMPTY_DRAFT, type ComposerDraft } from './Composer.tsx';
 import type { EngineHost, EngineSnapshot } from './engine-host.ts';
 import { MessageThread } from './MessageThread.tsx';
 import { RoomHeader } from './RoomHeader.tsx';
+import { conversationWith } from './room-view.ts';
 import './conversation.css';
 
 /** Props of `ConversationScreen`. */
@@ -54,12 +58,37 @@ export function ConversationScreen({
 }: ConversationScreenProps) {
   const strings = useStrings().room;
   const [leaveOpen, setLeaveOpen] = useState(false);
-  // One draft per correspondent: switching never carries text to someone else.
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  // A Map, not an object: a pseudo may be `constructor` or `__proto__`.
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, ComposerDraft>>(() => new Map());
   const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
 
   const { state, peer, leave: leaveState } = snapshot;
-  const messages = peer === null ? [] : (state?.conversations[peer.pseudo]?.messages ?? []);
+  const messages =
+    peer === null || state === null ? [] : (conversationWith(state, peer.pseudo)?.messages ?? []);
+
+  /**
+   * Shows another conversation at the visitor's request and puts the focus
+   * in its field, since the control that asked may disappear.
+   *
+   * @param pseudo - Correspondent to show.
+   */
+  function showConversation(pseudo: string): void {
+    host.choosePeer(pseudo);
+    fieldRef.current?.focus();
+  }
+
+  /**
+   * Updates the draft of a correspondent.
+   *
+   * @param pseudo - Correspondent.
+   * @param update - Computes the new draft from the current one.
+   */
+  function changeDraft(pseudo: string, update: (current: ComposerDraft) => ComposerDraft): void {
+    setDrafts((current) =>
+      new Map(current).set(pseudo, update(current.get(pseudo) ?? EMPTY_DRAFT)),
+    );
+  }
   const leaving = leaveState === 'leaving';
 
   /** Erases the local data of this identity, then goes back home. */
@@ -110,7 +139,7 @@ export function ConversationScreen({
                   variant="secondary"
                   onClick={() => {
                     if (snapshot.unseenFrom !== null) {
-                      host.choosePeer(snapshot.unseenFrom);
+                      showConversation(snapshot.unseenFrom);
                     }
                   }}
                 >
@@ -147,22 +176,11 @@ export function ConversationScreen({
             messages={messages}
           />
           <Composer
-            key={`composer/${peer?.pseudo ?? ''}`}
             peer={peer?.pseudo ?? null}
             onSend={host.sendMessage}
-            text={peer === null ? '' : (drafts[peer.pseudo] ?? '')}
-            onTextChange={(update) => {
-              if (peer === null) {
-                return;
-              }
-              const pseudo = peer.pseudo;
-              const next = update(drafts[pseudo] ?? '');
-              // Writing pins the conversation: no incoming message may move it.
-              if (next.trim() !== '') {
-                host.pinPeer(pseudo);
-              }
-              setDrafts((current) => ({ ...current, [pseudo]: update(current[pseudo] ?? '') }));
-            }}
+            draft={(peer === null ? undefined : drafts.get(peer.pseudo)) ?? EMPTY_DRAFT}
+            onDraftChange={changeDraft}
+            fieldRef={fieldRef}
           />
         </main>
       </div>
