@@ -9,12 +9,14 @@ import { asEd25519PublicKey } from '../../protocol/primitives/index.ts';
 import { SESSIONS_STORE } from './database.ts';
 import {
   clearSessionVerification,
+  listSessionPeers,
   loadSession,
   markSessionVerified,
   saveSession,
 } from './session-store.ts';
 import {
   ALICE,
+  BOB,
   ROOM_ID,
   filledBytes,
   openFreshDatabase,
@@ -184,6 +186,27 @@ describe('corrupt session record', () => {
       code: 'CORRUPT_RECORD',
     });
     await expect(markSessionVerified(database, ALICE, 'Bob', FIRST_KEY)).rejects.toMatchObject({
+      code: 'CORRUPT_RECORD',
+    });
+  });
+
+  it('lists the correspondents of one identity only, in alphabetical order', async () => {
+    const { database } = await openFreshDatabase();
+    expect(await listSessionPeers(database, ALICE)).toEqual([]);
+
+    await saveSession(database, ALICE, sampleSession('Carol', 1));
+    await saveSession(database, ALICE, sampleSession('Bob', 2));
+    await saveSession(database, BOB, sampleSession('Alice', 3));
+
+    expect(await listSessionPeers(database, ALICE)).toEqual(['Bob', 'Carol']);
+    expect(await listSessionPeers(database, BOB)).toEqual(['Alice']);
+  });
+
+  it('refuses to list sessions when one record is corrupt', async () => {
+    const { database } = await openFreshDatabase();
+    await putRaw(database, SESSIONS_STORE, { ...rawSessionRecord(), state: 'not bytes' });
+
+    await expect(listSessionPeers(database, ALICE)).rejects.toMatchObject({
       code: 'CORRUPT_RECORD',
     });
   });

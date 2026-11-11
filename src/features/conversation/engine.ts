@@ -1,0 +1,1590 @@
+/**
+ * `ConversationEngine`: everything one tab does as one identity
+ * (`roomId/pseudo`), without React. It ties the protocol (X3DH, Double
+ * Ratchet), the key store (IndexedDB) and the relay client together, and is
+ * the only thing the interface talks to.
+ *
+ * It loads or creates the identity keys, connects to the relay, opens
+ * sessions on first send, encrypts and decrypts, persists the session state
+ * with each message before acknowledging an envelope, resends pending
+ * messages after a reconnection or a reload, and publishes an immutable state
+ * snapshot on every change.
+ *
+ * Every operation that reads or writes a session runs in one serial queue,
+ * so two messages never advance the same ratchet state concurrently. Full
+ * educational traces stay in memory; only their public part is persisted.
+ * Fingerprints, the intruder role and the key-theft attacker are not here.
+ */
+import {
+  ed25519Sign,
+  bytesToBase64Url,
+  constantTimeEqual,
+  systemRandomSource,
+  type Ed25519PublicKey,
+  type RandomSource,
+} from '../../protocol/primitives/index.ts';
+import {
+  generateOneTimePrekeys,
+  generateRecipientKeys,
+  toPublishedKeys,
+  type OneTimePrekeyPair,
+  type RecipientPrivateKeys,
+} from '../../protocol/x3dh/index.ts';
+import { pseudoSchema } from '../../shared/frames.ts';
+import { MAX_ONE_TIME_PREKEYS_PER_FRAME } from '../../shared/limits.ts';
+import {
+  KeystoreError,
+  addOneTimePrekeys,
+  clearSessionVerification,
+  clearTabIdentity,
+  createIdentityKeys,
+  eraseIdentityData,
+  listMessages,
+  listSessionPeers,
+  loadIdentityKeys,
+  loadSession,
+  markSessionVerified,
+  openKeystoreDatabase,
+  saveMessage,
+  saveSessionWithMessage,
+  storeTabIdentity,
+  updateMessageDelivery,
+  type KeystoreDatabase,
+  type SessionVerification,
+  type TabIdentity,
+  type TabIdentityStorage,
+  type VerificationOutcome,
+} from '../keystore/index.ts';
+import {
+  RelayClientError,
+  createRelayClient,
+  systemClock,
+  type DeliveredEnvelope,
+  type RelayClient,
+  type RelayClock,
+  type RelayCloseReason,
+  type RelayConnectionState,
+  type RelayParticipant,
+  type RelayRegistration,
+} from '../relay-client/index.ts';
+import {
+  CLIENT_ID_BYTES,
+  FIRST_ONE_TIME_PREKEY_ID,
+  ONE_TIME_PREKEY_BATCH_SIZE,
+  ONE_TIME_PREKEY_REPLENISH_THRESHOLD,
+  SIGNED_PREKEY_ID,
+} from './constants.ts';
+import { ConversationError } from './errors.ts';
+import {
+  fromStoredMessage,
+  fromStoredSession,
+  serializedRatchetState,
+  toSessionSnapshot,
+  toStoredMessage,
+  type EngineSession,
+} from './records.ts';
+import { openEnvelope, openInitiatorSession, sealMessage } from './sessions.ts';
+import type { OperationTrace } from './trace.ts';
+import type {
+  ConversationEngineOptions,
+  ConversationEngineState,
+  ConversationEvent,
+  ConversationMessage,
+  ConversationState,
+  EngineCloseReason,
+  EngineConnection,
+  HeldEnvelope,
+  MessageFailure,
+  RoomParticipant,
+} from './types.ts';
+
+/** Relay failures after which a pending message simply waits for the next connection. */
+const TRANSIENT_SEND_FAILURES: ReadonlySet<string> = new Set([
+  'NOT_CONNECTED',
+  'CONNECTION_LOST',
+  'CLIENT_CLOSED',
+]);
+
+/** Number of random bytes drawn for one reconnection jitter value. */
+const JITTER_BYTES = 4;
+
+/** Everything the engine keeps in memory about one correspondent. */
+interface ConversationRecord {
+  /** Pseudo of the correspondent. */
+  readonly peer: string;
+  /** Current session, `null` until one is opened. */
+  session: EngineSession | null;
+  /** Verification status stored with the session. */
+  verification: SessionVerification;
+  /** Identity key the verification was last granted for, as stored. */
+  verifiedIdentityKey: Ed25519PublicKey | null;
+  /** Set when a new session arrived under another identity key since the engine started. */
+  identityKeyChangeSeen: boolean;
+  /** Messages ordered by timestamp, ties in local order of arrival. */
+  messages: ConversationMessage[];
+  /** Identifiers of the envelopes already processed, for deduplication. */
+  readonly receivedIds: Set<string>;
+}
+
+/** What an operation needs once the engine is started and not closed. */
+interface LiveEngine {
+  readonly database: KeystoreDatabase;
+  readonly keys: RecipientPrivateKeys;
+  readonly relay: RelayClient;
+}
+
+/**
+ * Wraps any failure in the engine's typed error.
+ *
+ * @param cause - Whatever was thrown.
+ * @returns The same error when it already is a `ConversationError`;
+ *   `STORAGE_FAILED` for a key store error, `RELAY_FAILURE` for a relay
+ *   client error, `INTERNAL_ERROR` otherwise. The original is kept as `cause`.
+ */
+function toConversationError(cause: unknown): ConversationError {
+  if (cause instanceof ConversationError) {
+    return cause;
+  }
+  if (cause instanceof KeystoreError) {
+    return new ConversationError(
+      'STORAGE_FAILED',
+      `The local key store failed (${cause.code}): ${cause.message}`,
+      { cause },
+    );
+  }
+  if (cause instanceof RelayClientError) {
+    return new ConversationError(
+      'RELAY_FAILURE',
+      `The relay reported a failure (${cause.code}): ${cause.message}`,
+      { cause },
+    );
+  }
+  return new ConversationError(
+    'INTERNAL_ERROR',
+    'The conversation engine failed unexpectedly; see the attached cause.',
+    { cause },
+  );
+}
+
+/**
+ * Finds the browser's `sessionStorage`, when there is one.
+ *
+ * @returns The storage, or `undefined` outside a browser or when access is blocked.
+ */
+function browserTabStorage(): TabIdentityStorage | undefined {
+  try {
+    return typeof sessionStorage === 'undefined' ? undefined : sessionStorage;
+  } catch {
+    // Reading the property throws when site data is blocked: the tab then
+    // simply does not remember its identity across reloads.
+    return undefined;
+  }
+}
+
+/**
+ * Inserts a message at its place: after every message whose timestamp is
+ * lower or equal, so equal timestamps keep their order of arrival.
+ *
+ * @param messages - Ordered list, modified in place.
+ * @param message - Message to insert.
+ */
+function insertOrdered(messages: ConversationMessage[], message: ConversationMessage): void {
+  let index = messages.length;
+  while (index > 0 && (messages[index - 1]?.timestamp ?? 0) > message.timestamp) {
+    index -= 1;
+  }
+  messages.splice(index, 0, message);
+}
+
+/**
+ * Engine of one tab identity. Build it with `createConversationEngine`,
+ * subscribe, then call `start()`.
+ *
+ * Listeners run synchronously and must not throw.
+ */
+export class ConversationEngine {
+  private readonly identity: TabIdentity;
+  private readonly clock: RelayClock;
+  private readonly random: RandomSource;
+  private readonly tabStorage: TabIdentityStorage | undefined;
+
+  private state: ConversationEngineState;
+  private readonly stateListeners = new Set<(state: ConversationEngineState) => void>();
+  private readonly eventListeners = new Set<(event: ConversationEvent) => void>();
+
+  private database: KeystoreDatabase | null = null;
+  private keys: RecipientPrivateKeys | null = null;
+  private relay: RelayClient | null = null;
+
+  private connection: EngineConnection = { status: 'idle' };
+  private participants: RoomParticipant[] = [];
+  private readonly conversations = new Map<string, ConversationRecord>();
+
+  private capricious = false;
+  /** Messages retained by the capricious network mode, oldest first. */
+  private held: { messageId: string; peer: string }[] = [];
+  /** Identifiers of the envelopes handed to the relay client and not settled yet. */
+  private readonly inFlight = new Set<string>();
+
+  /** Tail of the serial operation queue. */
+  private queue: Promise<void> = Promise.resolve();
+
+  private started = false;
+  private closed = false;
+  /** Whether this engine generated the identity keys, as opposed to loading them. */
+  private createdKeys = false;
+  /** Whether the relay ever authenticated this engine. */
+  private everOnline = false;
+  /** Last connection attempt number reported by the relay client. */
+  private attempt = 0;
+  /** Unused one-time prekeys the relay is believed to hold for this identity. */
+  private relayPrekeyCount = 0;
+  /** Highest one-time prekey identifier generated by this engine. */
+  private lastPrekeyId = 0;
+
+  /**
+   * Builds an idle engine; nothing is read or opened until `start()`.
+   *
+   * @param options - Tab identity and optional injected dependencies.
+   */
+  constructor(private readonly options: ConversationEngineOptions) {
+    this.identity = options.identity;
+    this.clock = options.clock ?? systemClock;
+    this.random = options.random ?? systemRandomSource;
+    this.tabStorage = options.tabStorage ?? browserTabStorage();
+    this.state = this.buildState();
+  }
+
+  // --- Observation ---------------------------------------------------------
+
+  /**
+   * Returns the current state snapshot.
+   *
+   * @returns An immutable snapshot; a new object is published on each change.
+   */
+  getState(): ConversationEngineState {
+    return this.state;
+  }
+
+  /**
+   * Subscribes to state changes.
+   *
+   * @param listener - Called with each new snapshot.
+   * @returns A function that removes the subscription.
+   */
+  subscribe(listener: (state: ConversationEngineState) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Subscribes to one-off events: a correspondent's identity key changed, a
+   * session lost a simultaneous opening, or a background operation failed.
+   *
+   * @param listener - Called with each event.
+   * @returns A function that removes the subscription.
+   */
+  onEvent(listener: (event: ConversationEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Waits until every operation queued so far has completed: envelopes
+   * received, messages stored, delivery states written.
+   *
+   * @returns Resolves when the queue is empty; never rejects.
+   */
+  async whenIdle(): Promise<void> {
+    let tail: Promise<void>;
+    do {
+      tail = this.queue;
+      await tail;
+    } while (tail !== this.queue);
+  }
+
+  // --- Lifecycle -----------------------------------------------------------
+
+  /**
+   * Starts the engine: opens the key store, loads the identity keys or
+   * creates them, restores sessions and history, then connects to the relay.
+   *
+   * @returns Resolves once the local state is restored and the connection
+   *   attempt has begun. Being online, or refused (`pseudo-taken`,
+   *   `room-full`…), is reported through the state.
+   * @throws {ConversationError} `ALREADY_STARTED` on a second call,
+   *   `ENGINE_CLOSED` after `stop()` or `leave()`;
+   *   `STORAGE_FAILED` or `CORRUPT_LOCAL_DATA` when the key store cannot be
+   *   opened or read, in which case the engine is closed with reason `failed`.
+   * @remarks Writes private keys to IndexedDB on first use, remembers the tab
+   *   identity in `sessionStorage`, and opens a WebSocket.
+   */
+  async start(): Promise<void> {
+    if (this.started) {
+      throw new ConversationError(
+        'ALREADY_STARTED',
+        'The conversation engine was already started.',
+      );
+    }
+    this.assertNotClosed();
+    this.started = true;
+    this.setConnection({ status: 'starting' });
+    try {
+      await this.run(() => this.loadLocalState());
+    } catch (cause) {
+      const error = toConversationError(cause);
+      this.closed = true;
+      this.database?.close();
+      this.database = null;
+      this.setConnection({ status: 'closed', reason: { kind: 'failed', error } });
+      throw error;
+    }
+    if (!this.closed) {
+      this.connectRelay();
+    }
+  }
+
+  /**
+   * Stops the engine and keeps every local data, as a tab that closes would:
+   * a new engine on the same identity restores sessions and history.
+   *
+   * @returns Resolves once the relay connection and the key store are closed.
+   * @remarks Closes the WebSocket and the IndexedDB connection. Pending
+   *   messages stay pending and are sent by the next engine.
+   */
+  async stop(): Promise<void> {
+    if (this.closed) {
+      await this.whenIdle();
+      return;
+    }
+    await this.shutdown({ kind: 'stopped' }, false);
+  }
+
+  /**
+   * Leaves the room: closes the relay connection, then erases the private
+   * keys, sessions and history of this identity and forgets the tab identity.
+   *
+   * @returns Resolves once everything is erased.
+   * @throws {ConversationError} `STORAGE_FAILED` when the key store refuses
+   *   the deletion; nothing is erased in that case.
+   * @remarks Permanently deletes local data. The relay keeps the public keys
+   *   of the pseudo until the room expires.
+   */
+  async leave(): Promise<void> {
+    await this.shutdown({ kind: 'left' }, true);
+  }
+
+  // --- Conversation --------------------------------------------------------
+
+  /**
+   * Encrypts a message for a correspondent and queues it for the relay.
+   *
+   * Without a session, the correspondent's key bundle is requested first
+   * (they may be offline), X3DH runs and the Double Ratchet is initialized.
+   * The message is encrypted exactly once: it is stored as `pending` with the
+   * advanced session state, then sent; after a connection loss or a reload it
+   * is sent again with the same identifier, which the relay deduplicates.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @param text - Text to send, 1 to `MAX_MESSAGE_TEXT_BYTES` bytes of UTF-8.
+   * @returns The identifier of the message, once it is encrypted and stored.
+   *   Delivery progress is reported through the state.
+   * @throws {ConversationError} `NOT_STARTED`, `ENGINE_CLOSED`,
+   *   `INVALID_PEER`, `EMPTY_MESSAGE`, `MESSAGE_TOO_LONG`; when a session
+   *   must be opened: `RELAY_OFFLINE`, `UNKNOWN_PEER`,
+   *   `BUNDLE_REQUEST_FAILED`, `INVALID_BUNDLE`; `ENCRYPTION_FAILED`;
+   *   `STORAGE_FAILED`. Nothing is stored or sent when it throws.
+   * @remarks Writes the session state and the plaintext to IndexedDB and
+   *   sends an envelope to the relay.
+   */
+  sendMessage(peer: string, text: string): Promise<string> {
+    return this.run(() => this.encryptAndQueue(peer, text));
+  }
+
+  /**
+   * Records that the visitor verified a correspondent's identity key.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @param identityKey - Identity key whose fingerprint was compared, so a
+   *   key that changed in the meantime is never marked verified by mistake.
+   * @returns `verified`, `identity-key-mismatch` (the session now holds
+   *   another key; nothing is written) or `no-session`.
+   * @throws {ConversationError} `NOT_STARTED`, `ENGINE_CLOSED`, `STORAGE_FAILED`.
+   * @remarks Updates the session record in IndexedDB.
+   */
+  markVerified(peer: string, identityKey: Ed25519PublicKey): Promise<VerificationOutcome> {
+    return this.run(async () => {
+      const { database } = this.live();
+      const outcome = await markSessionVerified(database, this.identity, peer, identityKey);
+      const conversation = this.conversations.get(peer);
+      if (outcome === 'verified' && conversation !== undefined) {
+        conversation.verification = 'verified';
+        conversation.verifiedIdentityKey = identityKey;
+        conversation.identityKeyChangeSeen = false;
+        this.publish();
+      }
+      return outcome;
+    });
+  }
+
+  /**
+   * Withdraws the verification of a correspondent.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns True when a session exists (now unverified); false otherwise.
+   * @throws {ConversationError} `NOT_STARTED`, `ENGINE_CLOSED`, `STORAGE_FAILED`.
+   * @remarks Updates the session record in IndexedDB.
+   */
+  markUnverified(peer: string): Promise<boolean> {
+    return this.run(async () => {
+      const { database } = this.live();
+      const found = await clearSessionVerification(database, this.identity, peer);
+      const conversation = this.conversations.get(peer);
+      if (found && conversation !== undefined) {
+        conversation.verification = 'unverified';
+        conversation.verifiedIdentityKey = null;
+        this.publish();
+      }
+      return found;
+    });
+  }
+
+  /**
+   * Returns the local Ed25519 identity public key, for fingerprints.
+   *
+   * @returns The key.
+   * @throws {ConversationError} `NOT_STARTED` before `start()` loaded the keys.
+   */
+  getLocalIdentityKey(): Ed25519PublicKey {
+    if (this.keys === null) {
+      throw new ConversationError(
+        'NOT_STARTED',
+        'The identity keys are not loaded: call start() first.',
+      );
+    }
+    return this.keys.identityKeyPair.publicKey;
+  }
+
+  /**
+   * Returns the identity public key of a correspondent, for fingerprints.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns The key of the current session, or `null` without a session.
+   */
+  getPeerIdentityKey(peer: string): Ed25519PublicKey | null {
+    return this.conversations.get(peer)?.session?.peerIdentityKey ?? null;
+  }
+
+  /**
+   * Returns the serialized Double Ratchet state of the session with a
+   * correspondent, as the key-theft simulation copies it.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns The JSON text accepted by the Double Ratchet `deserializeState`,
+   *   or `null` without a session.
+   * @remarks The result contains secret keys: it must stay in the tab.
+   */
+  getSerializedSessionState(peer: string): string | null {
+    const session = this.conversations.get(peer)?.session ?? null;
+    return session === null ? null : serializedRatchetState(session);
+  }
+
+  // --- Capricious network --------------------------------------------------
+
+  /**
+   * Turns the capricious network mode on or off. While it is on, outgoing
+   * envelopes are retained after encryption instead of being sent, so they
+   * can be released in any order or dropped, to demonstrate out-of-order
+   * delivery and loss. Off by default and not persisted.
+   *
+   * @param enabled - New state of the mode. Turning it off releases every
+   *   retained envelope, oldest first.
+   * @throws {ConversationError} `ENGINE_CLOSED` after the engine closed.
+   */
+  setCapriciousNetwork(enabled: boolean): void {
+    this.assertNotClosed();
+    this.capricious = enabled;
+    if (!enabled) {
+      for (const { messageId } of [...this.held]) {
+        this.releaseHeldEnvelope(messageId);
+      }
+    }
+    this.publish();
+  }
+
+  /**
+   * Releases one retained envelope: it is sent now, or as soon as the relay
+   * is reachable.
+   *
+   * @param messageId - Identifier of the message the envelope carries.
+   * @throws {ConversationError} `UNKNOWN_HELD_ENVELOPE` when no retained
+   *   envelope has this identifier; `ENGINE_CLOSED` after the engine closed.
+   */
+  releaseHeldEnvelope(messageId: string): void {
+    this.assertNotClosed();
+    const entry = this.takeHeld(messageId);
+    const conversation = this.conversations.get(entry.peer);
+    const message = conversation?.messages.find(
+      (candidate) => candidate.id === messageId && candidate.direction === 'sent',
+    );
+    if (conversation === undefined || message === undefined) {
+      return;
+    }
+    const released: ConversationMessage = { ...message, status: 'pending' };
+    this.replaceMessage(conversation, released);
+    this.publish();
+    this.transmit(released);
+  }
+
+  /**
+   * Drops one retained envelope, as a network that loses a message would:
+   * it never reaches the relay and the message becomes `failed`.
+   *
+   * @param messageId - Identifier of the message the envelope carries.
+   * @returns Resolves once the new state is stored.
+   * @throws {ConversationError} `UNKNOWN_HELD_ENVELOPE` when no retained
+   *   envelope has this identifier; `ENGINE_CLOSED`; `STORAGE_FAILED`.
+   * @remarks Updates the message record in IndexedDB.
+   */
+  dropHeldEnvelope(messageId: string): Promise<void> {
+    return this.run(async () => {
+      this.live();
+      const entry = this.takeHeld(messageId);
+      await this.settleDelivery(entry.peer, messageId, 'failed', { kind: 'dropped' });
+    });
+  }
+
+  // --- Start-up ------------------------------------------------------------
+
+  /**
+   * Opens the key store, loads or creates the identity keys and restores
+   * every conversation that has a session.
+   *
+   * @throws {KeystoreError} When the key store cannot be opened or read.
+   * @throws {ConversationError} `CORRUPT_LOCAL_DATA` when a record is malformed.
+   */
+  private async loadLocalState(): Promise<void> {
+    const database = await this.openDatabase();
+    this.database = database;
+    this.keys = await this.loadOrCreateKeys(database);
+    this.lastPrekeyId = Math.max(0, ...this.keys.oneTimePrekeys.map((prekey) => prekey.id));
+    storeTabIdentity(this.tabStorage, this.identity);
+    for (const peer of await listSessionPeers(database, this.identity)) {
+      await this.loadConversation(database, peer);
+    }
+    this.publish();
+  }
+
+  /**
+   * Opens the key store database with the injected IndexedDB, if any.
+   *
+   * @returns The open database.
+   * @throws {KeystoreError} When IndexedDB is unavailable or refuses to open.
+   */
+  private openDatabase(): Promise<KeystoreDatabase> {
+    return openKeystoreDatabase(
+      this.options.indexedDb === undefined ? {} : { factory: this.options.indexedDb },
+    );
+  }
+
+  /**
+   * Loads the identity keys, or generates and stores them on first use.
+   *
+   * @param database - Open key store database.
+   * @returns The private key material of this identity.
+   * @throws {KeystoreError} When the keys cannot be read or written.
+   * @remarks Sets `createdKeys` when the keys were generated by this call.
+   */
+  private async loadOrCreateKeys(database: KeystoreDatabase): Promise<RecipientPrivateKeys> {
+    const existing = await loadIdentityKeys(database, this.identity);
+    if (existing !== null) {
+      return existing;
+    }
+    const fresh = generateRecipientKeys({
+      signedPrekeyId: SIGNED_PREKEY_ID,
+      firstOneTimePrekeyId: FIRST_ONE_TIME_PREKEY_ID,
+      oneTimePrekeyCount: ONE_TIME_PREKEY_BATCH_SIZE,
+      random: this.random,
+    });
+    try {
+      await createIdentityKeys(database, this.identity, fresh);
+    } catch (cause) {
+      // Another tab of this browser created the same identity in between:
+      // its keys are the identity, ours are discarded.
+      if (cause instanceof KeystoreError && cause.code === 'ALREADY_EXISTS') {
+        const concurrent = await loadIdentityKeys(database, this.identity);
+        if (concurrent !== null) {
+          return concurrent;
+        }
+      }
+      throw cause;
+    }
+    this.createdKeys = true;
+    return fresh;
+  }
+
+  /**
+   * Returns the in-memory record of a conversation, restoring its session
+   * and history from the key store on first access.
+   *
+   * @param database - Open key store database.
+   * @param peer - Pseudo of the correspondent.
+   * @returns The record, registered in `conversations`.
+   * @throws {KeystoreError} When the key store cannot be read.
+   * @throws {ConversationError} `CORRUPT_LOCAL_DATA` when a record is malformed.
+   */
+  private async loadConversation(
+    database: KeystoreDatabase,
+    peer: string,
+  ): Promise<ConversationRecord> {
+    const loaded = this.conversations.get(peer);
+    if (loaded !== undefined) {
+      return loaded;
+    }
+    const stored = await loadSession(database, this.identity, peer);
+    const messages = (await listMessages(database, this.identity, peer)).map(fromStoredMessage);
+    const record: ConversationRecord = {
+      peer,
+      session: stored === null ? null : fromStoredSession(stored),
+      verification: stored?.verification ?? 'unverified',
+      verifiedIdentityKey: stored?.verifiedIdentityKey ?? null,
+      identityKeyChangeSeen: false,
+      messages,
+      receivedIds: new Set(
+        messages.filter((message) => message.direction === 'received').map(({ id }) => id),
+      ),
+    };
+    this.conversations.set(peer, record);
+    return record;
+  }
+
+  // --- Relay ---------------------------------------------------------------
+
+  /**
+   * Creates the relay client, wires its events and starts connecting.
+   *
+   * @remarks Opens a WebSocket. The client signs the relay's challenge with
+   *   the identity key and publishes the public keys when the relay does not
+   *   know the pseudo.
+   */
+  private connectRelay(): void {
+    const relay = createRelayClient({
+      roomId: this.identity.roomId,
+      pseudo: this.identity.pseudo,
+      sign: (message) => ed25519Sign(this.requireKeys().identityKeyPair.privateKey, message),
+      registration: () => this.registration(),
+      clock: this.clock,
+      random: () => this.jitter(),
+      ...(this.options.relayUrl === undefined ? {} : { url: this.options.relayUrl }),
+      ...(this.options.createSocket === undefined
+        ? {}
+        : { createSocket: this.options.createSocket }),
+    });
+    this.relay = relay;
+    relay.onState((state) => {
+      this.handleRelayState(state);
+    });
+    relay.onPresence((participants) => {
+      this.handlePresence(participants);
+    });
+    relay.onEnvelope((envelope) => {
+      this.runInBackground(() => this.receiveEnvelope(envelope));
+    });
+    relay.onError((error) => {
+      this.emit({ type: 'error', error: toConversationError(error) });
+    });
+    relay.connect();
+  }
+
+  /**
+   * Builds the public material the relay client publishes with `register`.
+   *
+   * @returns Identity key, signed prekey and the one-time prekeys in stock,
+   *   in wire form. Public keys and signatures only.
+   */
+  private registration(): RelayRegistration {
+    const published = toPublishedKeys(this.requireKeys());
+    return {
+      identityKey: bytesToBase64Url(published.identityKey),
+      signedPrekey: {
+        id: published.signedPrekey.id,
+        publicKey: bytesToBase64Url(published.signedPrekey.publicKey),
+        signature: bytesToBase64Url(published.signedPrekey.signature),
+      },
+      oneTimePrekeys: published.oneTimePrekeys
+        .slice(0, MAX_ONE_TIME_PREKEYS_PER_FRAME)
+        .map((prekey) => ({ id: prekey.id, publicKey: bytesToBase64Url(prekey.publicKey) })),
+    };
+  }
+
+  /**
+   * Draws the reconnection jitter from the injected random source.
+   *
+   * @returns A number in `[0, 1)`.
+   */
+  private jitter(): number {
+    const bytes = this.random(JITTER_BYTES);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0) / 2 ** 32;
+  }
+
+  /**
+   * Mirrors the relay client's connection state into the engine state.
+   *
+   * @param state - New state of the relay client.
+   * @remarks Once online, resends pending messages and tops up the one-time
+   *   prekeys; a refusal by the relay closes the engine.
+   */
+  private handleRelayState(state: RelayConnectionState): void {
+    if (this.closed) {
+      return;
+    }
+    switch (state.status) {
+      case 'idle':
+        return;
+      case 'connecting':
+        this.attempt = state.attempt;
+        this.setConnection({ status: 'connecting', attempt: state.attempt });
+        return;
+      case 'authenticating':
+        this.setConnection({ status: 'connecting', attempt: this.attempt });
+        return;
+      case 'online':
+        this.everOnline = true;
+        this.relayPrekeyCount = state.oneTimePrekeyCount;
+        this.setConnection({ status: 'online' });
+        this.runInBackground(() => this.afterOnline());
+        return;
+      case 'reconnecting':
+        this.setConnection({
+          status: 'reconnecting',
+          attempt: state.attempt,
+          retryInMs: state.retryInMs,
+          cause: state.cause,
+        });
+        return;
+      case 'closed':
+        this.handleRelayClosed(state.reason);
+    }
+  }
+
+  /**
+   * Closes the engine when the relay client stopped for good.
+   *
+   * A pseudo bound to another identity key shows up either as
+   * `PSEUDO_TAKEN`, or as a refused `auth` (`INVALID_CHALLENGE_SIGNATURE`)
+   * when this engine just created its keys: the relay knows the pseudo and
+   * checks the signature against the first owner's key.
+   *
+   * @param reason - Why the relay client closed.
+   * @remarks Erases the local keys only when this engine created them and
+   *   never got online with them: they identify nobody.
+   */
+  private handleRelayClosed(reason: RelayCloseReason): void {
+    const newcomer = this.createdKeys && !this.everOnline;
+    let closeReason: EngineCloseReason;
+    let erase = false;
+    switch (reason.kind) {
+      case 'client-closed':
+        return;
+      case 'session-replaced':
+        closeReason = { kind: 'session-replaced' };
+        break;
+      case 'room-expired':
+        closeReason = { kind: 'room-expired' };
+        break;
+      case 'local-failure':
+        closeReason = { kind: 'failed', error: toConversationError(reason.error) };
+        break;
+      case 'rejected':
+        erase = newcomer;
+        if (
+          reason.code === 'PSEUDO_TAKEN' ||
+          (reason.code === 'INVALID_CHALLENGE_SIGNATURE' && reason.step === 'auth' && newcomer)
+        ) {
+          closeReason = { kind: 'pseudo-taken' };
+        } else if (reason.code === 'ROOM_FULL') {
+          closeReason = { kind: 'room-full' };
+        } else {
+          closeReason = { kind: 'rejected', code: reason.code };
+        }
+    }
+    this.shutdown(closeReason, erase).catch((cause: unknown) => {
+      this.emit({ type: 'error', error: toConversationError(cause) });
+    });
+  }
+
+  /**
+   * Records who is in the room and restores the conversation of each
+   * participant, so the interface has an entry for everyone.
+   *
+   * @param participants - Participants announced by the relay.
+   */
+  private handlePresence(participants: RelayParticipant[]): void {
+    if (this.closed) {
+      return;
+    }
+    this.participants = participants.map((participant) => ({
+      pseudo: participant.pseudo,
+      online: participant.online,
+      isSelf: participant.pseudo === this.identity.pseudo,
+    }));
+    this.publish();
+    this.runInBackground(async () => {
+      if (this.closed) {
+        return;
+      }
+      const { database } = this.live();
+      for (const participant of this.participants) {
+        if (!participant.isSelf) {
+          await this.loadConversation(database, participant.pseudo);
+        }
+      }
+      this.publish();
+    });
+  }
+
+  /**
+   * Runs what a fresh connection calls for: resending pending messages and
+   * topping up the one-time prekeys.
+   *
+   * @throws {KeystoreError} When new prekeys cannot be stored.
+   * @throws {RelayClientError} When the relay refuses the new prekeys.
+   */
+  private async afterOnline(): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    this.flushPending();
+    await this.replenishPrekeys();
+  }
+
+  /**
+   * Publishes new one-time prekeys when the relay's stock is below the
+   * threshold, so correspondents keep opening sessions with four
+   * Diffie-Hellman exchanges.
+   *
+   * @throws {KeystoreError} When the new private keys cannot be stored;
+   *   nothing is published in that case.
+   * @throws {RelayClientError} When the relay refuses or does not answer; the
+   *   keys stay in the local stock and the next connection tops up again.
+   * @remarks Writes private keys to IndexedDB, then sends their public
+   *   halves to the relay. Identifiers continue after the highest one in
+   *   stock, which is never below what the relay still holds.
+   */
+  private async replenishPrekeys(): Promise<void> {
+    const { database, keys, relay } = this.live();
+    if (
+      relay.getState().status !== 'online' ||
+      this.relayPrekeyCount >= ONE_TIME_PREKEY_REPLENISH_THRESHOLD
+    ) {
+      return;
+    }
+    const firstId =
+      Math.max(this.lastPrekeyId, ...keys.oneTimePrekeys.map((prekey) => prekey.id)) + 1;
+    const fresh: OneTimePrekeyPair[] = generateOneTimePrekeys(
+      Math.max(firstId, FIRST_ONE_TIME_PREKEY_ID),
+      ONE_TIME_PREKEY_BATCH_SIZE - this.relayPrekeyCount,
+      this.random,
+    );
+    await addOneTimePrekeys(database, this.identity, fresh);
+    this.keys = { ...keys, oneTimePrekeys: [...keys.oneTimePrekeys, ...fresh] };
+    this.lastPrekeyId = Math.max(this.lastPrekeyId, ...fresh.map((prekey) => prekey.id));
+    this.relayPrekeyCount = await relay.addPrekeys(
+      fresh.map((prekey) => ({
+        id: prekey.id,
+        publicKey: bytesToBase64Url(prekey.keyPair.publicKey),
+      })),
+    );
+  }
+
+  // --- Sending -------------------------------------------------------------
+
+  /**
+   * Body of `sendMessage`, run inside the serial queue.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @param text - Text to send.
+   * @returns The identifier of the stored message.
+   * @throws {ConversationError} See `sendMessage`.
+   * @throws {KeystoreError} When the session and message cannot be stored.
+   */
+  private async encryptAndQueue(peer: string, text: string): Promise<string> {
+    const { database, keys, relay } = this.live();
+    if (!pseudoSchema.safeParse(peer).success || peer === this.identity.pseudo) {
+      throw new ConversationError(
+        'INVALID_PEER',
+        'Cannot send the message: the correspondent must be another participant of the room, named by a valid pseudo.',
+      );
+    }
+    const conversation = await this.loadConversation(database, peer);
+    let keyAgreement: OperationTrace | null = null;
+    let session = conversation.session;
+    if (session === null) {
+      const opened = await this.openSession(relay, keys, peer, this.nextTimestamp(conversation));
+      session = opened.session;
+      keyAgreement = opened.keyAgreement;
+    }
+    // Strictly after everything already in the conversation, so the
+    // correspondent can restore the sending order whatever the delivery order.
+    const timestamp = this.nextTimestamp(conversation);
+    const sealed = sealMessage(session, { sentAt: timestamp, text });
+    const message: ConversationMessage = {
+      id: bytesToBase64Url(this.random(CLIENT_ID_BYTES)),
+      peer,
+      direction: 'sent',
+      status: this.capricious ? 'held' : 'pending',
+      text,
+      timestamp,
+      rejection: null,
+      failure: null,
+      trace: {
+        payload: sealed.payload,
+        keyAgreement,
+        ratchet: sealed.ratchet,
+        secretsErased: false,
+      },
+    };
+    const stored = await saveSessionWithMessage(
+      database,
+      this.identity,
+      toSessionSnapshot(peer, sealed.session),
+      toStoredMessage(message),
+    );
+    if (!stored) {
+      throw new ConversationError(
+        'STORAGE_FAILED',
+        'Cannot store the message: its random identifier already exists. Send it again.',
+      );
+    }
+    conversation.session = sealed.session;
+    if (keyAgreement !== null) {
+      // A first session starts unverified, whatever an erased one was.
+      await this.refreshVerification(database, conversation);
+    }
+    insertOrdered(conversation.messages, message);
+    if (this.capricious) {
+      this.held.push({ messageId: message.id, peer });
+    }
+    this.publish();
+    this.transmit(message);
+    return message.id;
+  }
+
+  /**
+   * Requests a correspondent's key bundle and opens a session from it.
+   *
+   * @param relay - Relay client.
+   * @param keys - Local key material.
+   * @param peer - Pseudo of the correspondent, who may be offline.
+   * @param establishedAt - Timestamp of the first message of the session.
+   * @returns The new session and the X3DH trace.
+   * @throws {ConversationError} `RELAY_OFFLINE` when the relay is not
+   *   reachable, `BUNDLE_REQUEST_FAILED` when it does not answer,
+   *   `UNKNOWN_PEER` when the pseudo is not registered, `INVALID_BUNDLE` when
+   *   X3DH refuses the bundle.
+   * @remarks The relay deletes the one-time prekey it serves.
+   */
+  private async openSession(
+    relay: RelayClient,
+    keys: RecipientPrivateKeys,
+    peer: string,
+    establishedAt: number,
+  ): Promise<{ session: EngineSession; keyAgreement: OperationTrace }> {
+    if (relay.getState().status !== 'online') {
+      throw new ConversationError(
+        'RELAY_OFFLINE',
+        `Cannot open a session with "${peer}": the relay is not reachable, and the first message needs their public keys. Retry once reconnected.`,
+      );
+    }
+    let bundle;
+    try {
+      bundle = await relay.requestBundle(peer);
+    } catch (cause) {
+      const offline = cause instanceof RelayClientError && TRANSIENT_SEND_FAILURES.has(cause.code);
+      throw new ConversationError(
+        offline ? 'RELAY_OFFLINE' : 'BUNDLE_REQUEST_FAILED',
+        `Cannot open a session with "${peer}": the relay did not return their public keys. Retry once reconnected.`,
+        { cause },
+      );
+    }
+    if (bundle === null) {
+      throw new ConversationError(
+        'UNKNOWN_PEER',
+        `Cannot open a session with "${peer}": this pseudo is not registered in the room.`,
+      );
+    }
+    return openInitiatorSession({
+      identityKeyPair: keys.identityKeyPair,
+      bundle,
+      establishedAt,
+      random: this.random,
+    });
+  }
+
+  /**
+   * Hands a pending message to the relay client, unless the relay is
+   * offline, the message is already on its way, or it is retained by the
+   * capricious network mode. The message keeps its identifier across
+   * attempts, so the relay stores it once.
+   *
+   * @param message - Sent message whose status is `pending`.
+   * @remarks Sends an `envelope.send` frame; the outcome is written to the
+   *   key store by `settleDelivery`.
+   */
+  private transmit(message: ConversationMessage): void {
+    const { relay } = this;
+    const { payload } = message.trace;
+    if (
+      relay === null ||
+      payload === null ||
+      message.status !== 'pending' ||
+      relay.getState().status !== 'online' ||
+      this.inFlight.has(message.id)
+    ) {
+      return;
+    }
+    this.inFlight.add(message.id);
+    relay.sendEnvelope(message.peer, payload, message.id).then(
+      () => {
+        this.inFlight.delete(message.id);
+        this.runInBackground(() => this.settleDelivery(message.peer, message.id, 'sent', null));
+      },
+      (cause: unknown) => {
+        this.inFlight.delete(message.id);
+        this.runInBackground(() => this.handleSendFailure(message.peer, message.id, cause));
+      },
+    );
+  }
+
+  /**
+   * Decides what a failed `envelope.send` means for the message.
+   *
+   * @param peer - Pseudo of the recipient.
+   * @param messageId - Identifier of the message.
+   * @param cause - What the relay client rejected with.
+   * @throws {Error} The cause itself when it is not a relay client error.
+   * @remarks A lost connection leaves the message `pending` for the next
+   *   connection; a timeout sends it again; a refusal by the relay makes it
+   *   `failed`.
+   */
+  private async handleSendFailure(peer: string, messageId: string, cause: unknown): Promise<void> {
+    if (!(cause instanceof RelayClientError)) {
+      throw cause;
+    }
+    if (this.closed || TRANSIENT_SEND_FAILURES.has(cause.code)) {
+      return;
+    }
+    if (cause.code === 'REQUEST_TIMEOUT') {
+      const message = this.findSent(peer, messageId);
+      if (message !== undefined) {
+        this.transmit(message);
+      }
+      return;
+    }
+    await this.settleDelivery(peer, messageId, 'failed', {
+      kind: 'relay-refused',
+      code: cause.code,
+    });
+  }
+
+  /**
+   * Writes the final delivery state of a sent message, in the key store then
+   * in memory.
+   *
+   * @param peer - Pseudo of the recipient.
+   * @param messageId - Identifier of the message.
+   * @param status - `sent` once the relay accepted it, `failed` otherwise.
+   * @param failure - Reason of the failure; `null` for `sent`.
+   * @throws {KeystoreError} When the key store refuses the update.
+   * @remarks A message that already failed keeps its failure: an envelope
+   *   accepted by the relay after its session was superseded is still unreadable.
+   */
+  private async settleDelivery(
+    peer: string,
+    messageId: string,
+    status: 'sent' | 'failed',
+    failure: MessageFailure | null,
+  ): Promise<void> {
+    const conversation = this.conversations.get(peer);
+    const message = this.findSent(peer, messageId);
+    if (this.database === null || conversation === undefined || message === undefined) {
+      return;
+    }
+    if (message.status === 'failed') {
+      return;
+    }
+    await updateMessageDelivery(this.database, this.identity, 'sent', messageId, status);
+    this.replaceMessage(conversation, { ...message, status, failure });
+    this.publish();
+  }
+
+  /** Sends every pending message, conversation by conversation, in order. */
+  private flushPending(): void {
+    for (const conversation of this.conversations.values()) {
+      for (const message of conversation.messages) {
+        if (message.direction === 'sent' && message.status === 'pending') {
+          this.transmit(message);
+        }
+      }
+    }
+  }
+
+  // --- Receiving -----------------------------------------------------------
+
+  /**
+   * Processes one envelope delivered by the relay.
+   *
+   * An envelope already processed (redelivered after a reconnection) is only
+   * acknowledged again. Otherwise the payload is opened; on success the
+   * advanced session state, the message and the deletion of the consumed
+   * one-time prekey are written in one transaction, and only then is the
+   * envelope acknowledged. A rejected envelope leaves the session untouched,
+   * is recorded without any plaintext and is acknowledged too, so the relay
+   * does not deliver it forever.
+   *
+   * @param envelope - Envelope delivered by the relay.
+   * @throws {KeystoreError} When the key store refuses a write: nothing is
+   *   acknowledged and the relay delivers the envelope again later.
+   * @remarks Writes to IndexedDB and sends `envelope.ack`.
+   */
+  private async receiveEnvelope(envelope: DeliveredEnvelope): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    const { database, keys, relay } = this.live();
+    const conversation = await this.loadConversation(database, envelope.sender);
+    if (conversation.receivedIds.has(envelope.id)) {
+      relay.ackEnvelope(envelope.id);
+      return;
+    }
+    const previous = conversation.session;
+    const opened = openEnvelope({
+      payload: envelope.payload,
+      session: previous,
+      keys,
+      now: this.clock.now(),
+      random: this.random,
+    });
+
+    if (!opened.accepted) {
+      const rejected: ConversationMessage = {
+        id: envelope.id,
+        peer: envelope.sender,
+        direction: 'received',
+        status: 'rejected',
+        text: null,
+        timestamp: this.nextTimestamp(conversation),
+        rejection: opened.reason,
+        failure: null,
+        trace: { payload: null, keyAgreement: null, ratchet: opened.ratchet, secretsErased: false },
+      };
+      await saveMessage(database, this.identity, toStoredMessage(rejected));
+      conversation.receivedIds.add(envelope.id);
+      insertOrdered(conversation.messages, rejected);
+      this.publish();
+      relay.ackEnvelope(envelope.id);
+      return;
+    }
+
+    const message: ConversationMessage = {
+      id: envelope.id,
+      peer: envelope.sender,
+      direction: 'received',
+      status: 'received',
+      text: opened.plaintext.text,
+      timestamp: opened.plaintext.sentAt,
+      rejection: null,
+      failure: null,
+      trace: {
+        payload: envelope.payload,
+        keyAgreement: opened.keyAgreement,
+        ratchet: opened.ratchet,
+        secretsErased: false,
+      },
+    };
+    const stored = await saveSessionWithMessage(
+      database,
+      this.identity,
+      toSessionSnapshot(envelope.sender, opened.session),
+      toStoredMessage(message),
+      opened.consumedOneTimePrekeyId ?? undefined,
+    );
+    conversation.receivedIds.add(envelope.id);
+    if (!stored) {
+      // Another connection to the same database stored it first: its state
+      // is the truth, ours is dropped.
+      this.conversations.delete(envelope.sender);
+      await this.loadConversation(database, envelope.sender);
+      this.publish();
+      relay.ackEnvelope(envelope.id);
+      return;
+    }
+    conversation.session = opened.session;
+    insertOrdered(conversation.messages, message);
+    if (opened.consumedOneTimePrekeyId !== null) {
+      this.forgetOneTimePrekey(opened.consumedOneTimePrekeyId);
+    }
+    if (opened.newSession) {
+      await this.adoptNewSession(database, conversation, previous, opened.session);
+    }
+    this.publish();
+    relay.ackEnvelope(envelope.id);
+    if (opened.consumedOneTimePrekeyId !== null) {
+      await this.replenishPrekeys();
+    }
+  }
+
+  /**
+   * Applies the consequences of a correspondent's new session replacing the
+   * current one.
+   *
+   * - Another identity key: verification is back to `unverified` (the key
+   *   store did it with the write) and `peer-identity-changed` is emitted.
+   * - Same identity key while the replaced session had been opened locally:
+   *   a simultaneous opening that the local side lost. The messages sent in
+   *   the replaced session cannot be read by the correspondent, who rejects
+   *   them; they become `failed` and `session-superseded` is emitted.
+   *
+   * @param database - Open key store database.
+   * @param conversation - Conversation whose session was just replaced.
+   * @param previous - Replaced session, `null` when there was none.
+   * @param current - New session, already stored.
+   * @throws {KeystoreError} When the key store refuses a read or an update.
+   * @remarks Updates message records in IndexedDB.
+   */
+  private async adoptNewSession(
+    database: KeystoreDatabase,
+    conversation: ConversationRecord,
+    previous: EngineSession | null,
+    current: EngineSession,
+  ): Promise<void> {
+    const wasVerified = conversation.verification === 'verified';
+    await this.refreshVerification(database, conversation);
+    if (previous === null) {
+      return;
+    }
+    if (!constantTimeEqual(previous.peerIdentityKey, current.peerIdentityKey)) {
+      conversation.identityKeyChangeSeen = true;
+      this.emit({
+        type: 'peer-identity-changed',
+        peer: conversation.peer,
+        previousIdentityKey: previous.peerIdentityKey,
+        identityKey: current.peerIdentityKey,
+        wasVerified,
+      });
+      return;
+    }
+    if (previous.role !== 'initiator') {
+      return;
+    }
+    const failedMessageIds: string[] = [];
+    for (const message of [...conversation.messages]) {
+      if (
+        message.direction === 'sent' &&
+        message.timestamp >= previous.establishedAt &&
+        (message.status === 'pending' || message.status === 'held' || message.status === 'sent')
+      ) {
+        await updateMessageDelivery(database, this.identity, 'sent', message.id, 'failed');
+        this.replaceMessage(conversation, {
+          ...message,
+          status: 'failed',
+          failure: { kind: 'session-superseded' },
+        });
+        failedMessageIds.push(message.id);
+      }
+    }
+    this.held = this.held.filter(({ messageId }) => !failedMessageIds.includes(messageId));
+    this.emit({ type: 'session-superseded', peer: conversation.peer, failedMessageIds });
+  }
+
+  /**
+   * Reads the verification status of a session back from the key store,
+   * which resets it when the identity key changes.
+   *
+   * @param database - Open key store database.
+   * @param conversation - Conversation to refresh.
+   * @throws {KeystoreError} When the key store cannot be read.
+   */
+  private async refreshVerification(
+    database: KeystoreDatabase,
+    conversation: ConversationRecord,
+  ): Promise<void> {
+    const stored = await loadSession(database, this.identity, conversation.peer);
+    conversation.verification = stored?.verification ?? 'unverified';
+    conversation.verifiedIdentityKey = stored?.verifiedIdentityKey ?? null;
+  }
+
+  /**
+   * Removes a consumed one-time prekey from the in-memory key material; the
+   * key store already deleted it with the session write.
+   *
+   * @param prekeyId - Identifier of the consumed key.
+   */
+  private forgetOneTimePrekey(prekeyId: number): void {
+    const keys = this.requireKeys();
+    this.keys = {
+      ...keys,
+      oneTimePrekeys: keys.oneTimePrekeys.filter((prekey) => prekey.id !== prekeyId),
+    };
+    // The relay deleted its copy when it served the bundle.
+    this.relayPrekeyCount = Math.max(0, this.relayPrekeyCount - 1);
+  }
+
+  // --- Shutdown ------------------------------------------------------------
+
+  /**
+   * Closes the engine: no operation is accepted afterwards.
+   *
+   * @param reason - Why the engine closes, published in the state.
+   * @param erase - Whether to erase the local data of the identity.
+   * @returns Resolves once operations already running have finished, the
+   *   data is erased when requested and the key store is closed.
+   * @throws {ConversationError} `STORAGE_FAILED` when the erasure fails.
+   * @remarks Closes the WebSocket and the IndexedDB connection; with
+   *   `erase`, deletes private keys, sessions and history from IndexedDB and
+   *   the tab identity from `sessionStorage`.
+   */
+  private shutdown(reason: EngineCloseReason, erase: boolean): Promise<void> {
+    this.closed = true;
+    this.relay?.close();
+    this.held = [];
+    this.setConnection({ status: 'closed', reason });
+    return this.run(async () => {
+      if (erase) {
+        const database = this.database ?? (await this.openDatabase());
+        this.database = database;
+        await eraseIdentityData(database, this.identity);
+        clearTabIdentity(this.tabStorage);
+        this.keys = null;
+        this.conversations.clear();
+        this.participants = [];
+        this.publish();
+      }
+      this.database?.close();
+      this.database = null;
+    });
+  }
+
+  // --- Internals -----------------------------------------------------------
+
+  /**
+   * Runs an operation after every operation queued before it.
+   *
+   * @param operation - Operation to run; it may read and write sessions freely.
+   * @returns What the operation returned.
+   * @throws {ConversationError} Whatever the operation threw, typed.
+   */
+  private run<Result>(operation: () => Promise<Result>): Promise<Result> {
+    const result = this.queue.then(operation).catch((cause: unknown) => {
+      throw toConversationError(cause);
+    });
+    // The queue itself never rejects: the caller of `run` owns the failure.
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /**
+   * Queues an operation nobody awaits (relay events) and reports its failure
+   * as an `error` event instead of losing it.
+   *
+   * @param operation - Operation to run.
+   */
+  private runInBackground(operation: () => Promise<void>): void {
+    this.run(operation).catch((error: unknown) => {
+      this.emit({ type: 'error', error: toConversationError(error) });
+    });
+  }
+
+  /**
+   * Checks that the engine is started and not closed.
+   *
+   * @returns The key store, the keys and the relay client.
+   * @throws {ConversationError} `ENGINE_CLOSED` or `NOT_STARTED`.
+   */
+  private live(): LiveEngine {
+    this.assertNotClosed();
+    if (this.database === null || this.keys === null || this.relay === null) {
+      throw new ConversationError(
+        'NOT_STARTED',
+        'The conversation engine is not ready: await start() first.',
+      );
+    }
+    return { database: this.database, keys: this.keys, relay: this.relay };
+  }
+
+  /**
+   * Refuses an operation on a closed engine.
+   *
+   * @throws {ConversationError} `ENGINE_CLOSED` once the engine closed.
+   */
+  private assertNotClosed(): void {
+    if (this.closed) {
+      throw new ConversationError(
+        'ENGINE_CLOSED',
+        'The conversation engine is closed; create a new one to join the room again.',
+      );
+    }
+  }
+
+  /**
+   * Returns the loaded identity keys.
+   *
+   * @returns The private key material.
+   * @throws {ConversationError} `NOT_STARTED` when the keys are not loaded.
+   */
+  private requireKeys(): RecipientPrivateKeys {
+    if (this.keys === null) {
+      throw new ConversationError('NOT_STARTED', 'The identity keys are not loaded.');
+    }
+    return this.keys;
+  }
+
+  /**
+   * Computes the timestamp of a new entry of a conversation: the current
+   * time, or one millisecond after the latest entry when the clock has not
+   * moved past it. Entries therefore sort strictly in the order they were
+   * created, even within one millisecond or with clocks slightly apart.
+   *
+   * @param conversation - Conversation the entry is added to.
+   * @returns The timestamp, in Unix milliseconds.
+   */
+  private nextTimestamp(conversation: ConversationRecord): number {
+    const latest = conversation.messages.at(-1)?.timestamp ?? -1;
+    return Math.max(this.clock.now(), latest + 1);
+  }
+
+  /**
+   * Finds a sent message by identifier.
+   *
+   * @param peer - Pseudo of the recipient.
+   * @param messageId - Identifier of the message.
+   * @returns The message, or `undefined` when there is none.
+   */
+  private findSent(peer: string, messageId: string): ConversationMessage | undefined {
+    return this.conversations
+      .get(peer)
+      ?.messages.find((message) => message.direction === 'sent' && message.id === messageId);
+  }
+
+  /**
+   * Replaces a message by a new version of itself, at the same position.
+   *
+   * @param conversation - Conversation that holds the message.
+   * @param next - New version; same identifier and direction.
+   */
+  private replaceMessage(conversation: ConversationRecord, next: ConversationMessage): void {
+    conversation.messages = conversation.messages.map((message) =>
+      message.id === next.id && message.direction === next.direction ? next : message,
+    );
+  }
+
+  /**
+   * Removes an envelope from the retained list.
+   *
+   * @param messageId - Identifier of the message the envelope carries.
+   * @returns The removed entry.
+   * @throws {ConversationError} `UNKNOWN_HELD_ENVELOPE` when it is not retained.
+   */
+  private takeHeld(messageId: string): { messageId: string; peer: string } {
+    const entry = this.held.find((candidate) => candidate.messageId === messageId);
+    if (entry === undefined) {
+      throw new ConversationError(
+        'UNKNOWN_HELD_ENVELOPE',
+        `No retained envelope carries the message "${messageId}"; it was already released or dropped.`,
+      );
+    }
+    this.held = this.held.filter((candidate) => candidate !== entry);
+    return entry;
+  }
+
+  /**
+   * Updates the connection status and publishes the state.
+   *
+   * @param connection - New connection status.
+   */
+  private setConnection(connection: EngineConnection): void {
+    this.connection = connection;
+    this.publish();
+  }
+
+  /**
+   * Notifies the event listeners.
+   *
+   * @param event - Event to deliver.
+   */
+  private emit(event: ConversationEvent): void {
+    for (const listener of [...this.eventListeners]) {
+      listener(event);
+    }
+  }
+
+  /** Builds a new state snapshot and notifies the state listeners. */
+  private publish(): void {
+    this.state = this.buildState();
+    for (const listener of [...this.stateListeners]) {
+      listener(this.state);
+    }
+  }
+
+  /**
+   * Builds an immutable snapshot of the current state.
+   *
+   * @returns The snapshot; it shares no mutable structure with the engine.
+   */
+  private buildState(): ConversationEngineState {
+    const conversations: Record<string, ConversationState> = {};
+    for (const record of this.conversations.values()) {
+      const { session } = record;
+      conversations[record.peer] = Object.freeze({
+        peer: record.peer,
+        hasSession: session !== null,
+        sessionRole: session?.role ?? null,
+        peerIdentityKey: session?.peerIdentityKey ?? null,
+        verification: session === null ? null : record.verification,
+        identityKeyChanged:
+          record.identityKeyChangeSeen ||
+          (session !== null &&
+            record.verification === 'unverified' &&
+            record.verifiedIdentityKey !== null),
+        messages: Object.freeze([...record.messages]),
+      });
+    }
+    const held: HeldEnvelope[] = [];
+    for (const entry of this.held) {
+      const payload = this.findSent(entry.peer, entry.messageId)?.trace.payload;
+      if (typeof payload === 'string') {
+        held.push({ messageId: entry.messageId, peer: entry.peer, payload });
+      }
+    }
+    return Object.freeze({
+      identity: this.identity,
+      connection: this.connection,
+      localIdentityKey: this.keys?.identityKeyPair.publicKey ?? null,
+      participants: Object.freeze([...this.participants]),
+      conversations: Object.freeze(conversations),
+      capriciousNetwork: Object.freeze({
+        enabled: this.capricious,
+        held: Object.freeze(held),
+      }),
+    });
+  }
+}
+
+/**
+ * Creates the conversation engine of a tab identity, idle until `start()`.
+ *
+ * @param options - Room and pseudo of the tab; optionally an IndexedDB
+ *   implementation, a tab storage, a clock, a random source, the relay URL
+ *   and a socket factory. Everything optional defaults to the browser's.
+ * @returns The engine.
+ */
+export function createConversationEngine(options: ConversationEngineOptions): ConversationEngine {
+  return new ConversationEngine(options);
+}

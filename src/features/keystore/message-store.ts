@@ -9,9 +9,11 @@
  */
 import { z } from 'zod';
 
+import type { PrekeyId } from '../../protocol/x3dh/index.ts';
 import {
   CONVERSATION_INDEX,
   ENVELOPE_INDEX,
+  IDENTITY_STORE,
   MESSAGES_STORE,
   SESSIONS_STORE,
   requestToPromise,
@@ -19,6 +21,7 @@ import {
   type KeystoreDatabase,
 } from './database.ts';
 import { KeystoreError } from './errors.ts';
+import { removeOneTimePrekey } from './identity-store.ts';
 import { namespaceOf, namespaceSchema, parsePeer, parseRecord, peerSchema } from './records.ts';
 import { writeSession, type SessionSnapshot } from './session-store.ts';
 import type { TabIdentity } from './tab-identity.ts';
@@ -196,21 +199,28 @@ export async function saveMessage(
  * @param identity - Room and pseudo that own the session and the history.
  * @param session - Session state after the message was encrypted or decrypted.
  * @param message - The message; its `peer` must be the session's `peer`.
+ * @param consumedOneTimePrekeyId - Identifier of the one-time prekey this
+ *   message consumed by opening the session, when there is one. The private
+ *   key is deleted in the same transaction, so it is gone exactly when the
+ *   session it served is stored. A key that is no longer in stock is ignored.
  * @returns True when both were stored; false when the message is a duplicate,
- *   in which case nothing is written, the session included.
+ *   in which case nothing is written, the session included, and no key is
+ *   deleted.
  * @throws {KeystoreError} `INVALID_INPUT` when a field is malformed, the two
  *   correspondents differ or the public trace cannot be structured-cloned;
  *   `CORRUPT_RECORD` when the session being replaced is malformed;
  *   `QUOTA_EXCEEDED` when the browser has no space left. Nothing is written
  *   in any of these cases.
- * @remarks Writes secret session state and plaintext to IndexedDB. Applies
- *   the same verification rule as `saveSession`.
+ * @remarks Writes secret session state and plaintext to IndexedDB, and
+ *   deletes the consumed one-time prekey when one is named. Applies the same
+ *   verification rule as `saveSession`.
  */
 export async function saveSessionWithMessage(
   database: KeystoreDatabase,
   identity: TabIdentity,
   session: SessionSnapshot,
   message: StoredMessage,
+  consumedOneTimePrekeyId?: PrekeyId,
 ): Promise<boolean> {
   const namespace = namespaceOf(identity);
   const input = toMessageInput(namespace, message);
@@ -222,13 +232,16 @@ export async function saveSessionWithMessage(
   }
   return runTransaction(
     database,
-    [SESSIONS_STORE, MESSAGES_STORE],
+    [IDENTITY_STORE, SESSIONS_STORE, MESSAGES_STORE],
     'readwrite',
     'Cannot save the session and its message',
     async (transaction) => {
       const store = transaction.objectStore(MESSAGES_STORE);
       if (await isDuplicate(store, input)) return false;
       await writeSession(transaction, namespace, session);
+      if (consumedOneTimePrekeyId !== undefined) {
+        await removeOneTimePrekey(transaction, namespace, consumedOneTimePrekeyId);
+      }
       await requestToPromise(store.add(input));
       return true;
     },

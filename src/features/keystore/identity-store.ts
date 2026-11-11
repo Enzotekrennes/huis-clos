@@ -3,7 +3,8 @@
  * (identity key pair, signed prekey, unused one-time prekeys).
  *
  * Exposes creation, loading, the atomic removal of a consumed one-time prekey
- * and the addition of new ones. Everything here is private key material: it
+ * (alone, or inside the transaction of another store) and the addition of new
+ * ones. Everything here is private key material: it
  * is read from and written to IndexedDB only, never sent or logged. No key is
  * generated or used here; that is the protocol's job.
  */
@@ -228,6 +229,34 @@ export async function consumeOneTimePrekey(
     },
   );
   return consumed === null ? null : toOneTimePrekeyPair(consumed);
+}
+
+/**
+ * Deletes a one-time prekey inside a caller-provided transaction, so the
+ * deletion commits or rolls back with the other writes of that transaction.
+ * Shared with the message store for the atomic "session, message and
+ * consumed prekey" write.
+ *
+ * @param transaction - Live `readwrite` transaction that includes the `identity` store.
+ * @param namespace - Namespace of the owner.
+ * @param prekeyId - Identifier of the one-time prekey to delete.
+ * @returns True when the key was in stock and is now deleted; false when the
+ *   identity has no keys or no one-time prekey with this identifier.
+ * @throws {KeystoreError} `CORRUPT_RECORD` when the stored record is malformed.
+ */
+export async function removeOneTimePrekey(
+  transaction: IDBTransaction,
+  namespace: string,
+  prekeyId: PrekeyId,
+): Promise<boolean> {
+  const store = transaction.objectStore(IDENTITY_STORE);
+  const record = await readIdentityRecord(store, namespace);
+  if (record?.oneTimePrekeys.some((candidate) => candidate.id === prekeyId) !== true) {
+    return false;
+  }
+  const remaining = record.oneTimePrekeys.filter((candidate) => candidate.id !== prekeyId);
+  await requestToPromise(store.put({ ...record, oneTimePrekeys: remaining }));
+  return true;
 }
 
 /**

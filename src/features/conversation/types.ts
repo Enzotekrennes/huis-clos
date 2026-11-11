@@ -1,0 +1,279 @@
+/**
+ * Types of the conversation engine: its options, the observable state
+ * snapshot (connection, participants, conversations, messages, held
+ * envelopes) and the events it emits.
+ *
+ * Types only. Every snapshot is immutable: the engine publishes a new object
+ * on each change and never mutates one it handed out.
+ */
+import type { DoubleRatchetErrorCode } from '../../protocol/double-ratchet/index.ts';
+import type { Ed25519PublicKey, RandomSource } from '../../protocol/primitives/index.ts';
+import type { X3dhErrorCode } from '../../protocol/x3dh/index.ts';
+import type { RelayErrorCode } from '../../shared/frames.ts';
+import type { TabIdentity, TabIdentityStorage } from '../keystore/index.ts';
+import type {
+  RelayClientErrorCode,
+  RelayClock,
+  RelayDisconnectCause,
+  RelaySocketFactory,
+} from '../relay-client/index.ts';
+import type { ConversationError } from './errors.ts';
+import type { MessageTrace } from './trace.ts';
+
+/** What the caller provides to build an engine. Only `identity` is required. */
+export interface ConversationEngineOptions {
+  /** Room and pseudo of this tab. */
+  readonly identity: TabIdentity;
+  /** IndexedDB implementation; defaults to the browser's. Tests pass a fake. */
+  readonly indexedDb?: IDBFactory;
+  /**
+   * Where the tab identity is remembered across reloads; defaults to the
+   * browser's `sessionStorage` when there is one.
+   */
+  readonly tabStorage?: TabIdentityStorage;
+  /** Time and timers, shared with the relay client; defaults to the system clock. */
+  readonly clock?: RelayClock;
+  /**
+   * Source of every random byte (keys, envelope identifiers, reconnection
+   * jitter); defaults to the platform generator. Inject a deterministic
+   * source only in tests.
+   */
+  readonly random?: RandomSource;
+  /** WebSocket URL of the room; defaults to `/ws/<roomId>` on the page's origin. */
+  readonly relayUrl?: string;
+  /** Socket factory of the relay client; defaults to the browser WebSocket. */
+  readonly createSocket?: RelaySocketFactory;
+}
+
+/**
+ * Why the engine stopped for good. A new engine is needed afterwards.
+ *
+ * - `pseudo-taken`: the pseudo belongs to another identity key in this room.
+ *   Keys created by this attempt were erased.
+ * - `room-full`: the room already has its maximum number of participants.
+ * - `room-expired`: the relay purged the room after its inactivity delay.
+ * - `session-replaced`: the same identity connected from another tab or a reload.
+ * - `rejected`: the relay refused the identity for another reason.
+ * - `left`: `leave()` was called; local data of the identity was erased.
+ * - `stopped`: `stop()` was called; local data is kept.
+ * - `failed`: the engine could not start or lost its local storage.
+ */
+export type EngineCloseReason =
+  | { readonly kind: 'pseudo-taken' }
+  | { readonly kind: 'room-full' }
+  | { readonly kind: 'room-expired' }
+  | { readonly kind: 'session-replaced' }
+  | { readonly kind: 'rejected'; readonly code: RelayErrorCode }
+  | { readonly kind: 'left' }
+  | { readonly kind: 'stopped' }
+  | { readonly kind: 'failed'; readonly error: ConversationError };
+
+/**
+ * Connection status of the engine.
+ *
+ * `idle` → `starting` (local keys and history) → `connecting` → `online`; a
+ * drop leads to `reconnecting`, then `connecting` again. `closed` is terminal.
+ */
+export type EngineConnection =
+  | { readonly status: 'idle' }
+  | { readonly status: 'starting' }
+  | {
+      readonly status: 'connecting';
+      /** 0 for the first connection, then the number of the retry. */
+      readonly attempt: number;
+    }
+  | { readonly status: 'online' }
+  | {
+      readonly status: 'reconnecting';
+      /** Number of the retry being waited for, starting at 1. */
+      readonly attempt: number;
+      /** Delay before that retry, in milliseconds. */
+      readonly retryInMs: number;
+      /** Why the previous attempt or connection ended. */
+      readonly cause: RelayDisconnectCause;
+    }
+  | { readonly status: 'closed'; readonly reason: EngineCloseReason };
+
+/** One participant of the room, as last announced by the relay. */
+export interface RoomParticipant {
+  /** Pseudo of the participant. */
+  readonly pseudo: string;
+  /** Whether the participant is connected right now. */
+  readonly online: boolean;
+  /** `true` for the local identity. */
+  readonly isSelf: boolean;
+}
+
+/**
+ * Why a received envelope was rejected.
+ *
+ * - `INVALID_PAYLOAD`: the payload does not follow the wire format or
+ *   carries unusable key material.
+ * - `NO_SESSION`: a normal message arrived although no session exists with
+ *   its sender.
+ * - `SESSION_SUPERSEDED`: an initial message for a session that lost the
+ *   simultaneous-opening tie-break; the sender switches to the kept session.
+ * - `INVALID_PLAINTEXT`: the message decrypted but its content does not
+ *   follow the plaintext format.
+ * - An X3DH code: the initial header could not be answered (unknown prekey,
+ *   unusable key).
+ * - A Double Ratchet code: `AUTHENTICATION_FAILED` (altered), `DUPLICATE_MESSAGE`
+ *   (replayed), `INVALID_HEADER`, `TOO_MANY_SKIPPED_MESSAGES`.
+ */
+export type RejectionReason =
+  | 'INVALID_PAYLOAD'
+  | 'NO_SESSION'
+  | 'SESSION_SUPERSEDED'
+  | 'INVALID_PLAINTEXT'
+  | X3dhErrorCode
+  | DoubleRatchetErrorCode;
+
+/**
+ * Why a sent message is `failed`.
+ *
+ * - `dropped`: the envelope was discarded by the capricious network mode.
+ * - `relay-refused`: the relay refused the envelope; `code` says why.
+ * - `session-superseded`: the message was encrypted in a session that lost
+ *   the simultaneous-opening tie-break; the correspondent cannot read it.
+ * - `unknown`: the message was restored from the key store, which keeps the
+ *   state but not the reason.
+ */
+export type MessageFailure =
+  | { readonly kind: 'dropped' }
+  | { readonly kind: 'relay-refused'; readonly code: RelayClientErrorCode }
+  | { readonly kind: 'session-superseded' }
+  | { readonly kind: 'unknown' };
+
+/**
+ * Where a message stands.
+ *
+ * - `pending`: encrypted and stored locally, not yet accepted by the relay;
+ *   sent again with the same identifier after a reconnection or a reload.
+ * - `held`: retained by the capricious network mode until released or dropped.
+ * - `sent`: accepted by the relay.
+ * - `failed`: will never reach the correspondent; see `failure`.
+ * - `received`: decrypted locally.
+ * - `rejected`: a received envelope that could not be accepted; see `rejection`.
+ */
+export type MessageStatus = 'pending' | 'held' | 'sent' | 'failed' | 'received' | 'rejected';
+
+/** One entry of a conversation. */
+export interface ConversationMessage {
+  /**
+   * Identifier, unique per direction: the client-chosen envelope identifier
+   * for a sent message, the relay's envelope identifier for a received or
+   * rejected one.
+   */
+  readonly id: string;
+  /** Pseudo of the correspondent. */
+  readonly peer: string;
+  /** Whether the local identity wrote the message or received it. */
+  readonly direction: 'sent' | 'received';
+  /** Current status. */
+  readonly status: MessageStatus;
+  /** Plaintext; `null` for a rejected envelope, which never yields any. */
+  readonly text: string | null;
+  /**
+   * Position of the message in the conversation, in Unix milliseconds: the
+   * sender's sending time for a sent or received message, the local time of
+   * arrival for a rejected envelope.
+   */
+  readonly timestamp: number;
+  /** Reason of a rejection; `null` unless `status` is `rejected`. */
+  readonly rejection: RejectionReason | null;
+  /** Reason of a failure; `null` unless `status` is `failed`. */
+  readonly failure: MessageFailure | null;
+  /** Educational trace of the message. */
+  readonly trace: MessageTrace;
+}
+
+/** Verification status of a correspondent; `null` while no session exists. */
+export type ConversationVerification = 'unverified' | 'verified' | null;
+
+/** Everything the engine knows about the exchange with one correspondent. */
+export interface ConversationState {
+  /** Pseudo of the correspondent. */
+  readonly peer: string;
+  /** Whether a session exists with this correspondent. */
+  readonly hasSession: boolean;
+  /** Which side opened the current session; `null` without a session. */
+  readonly sessionRole: 'initiator' | 'responder' | null;
+  /** Ed25519 identity public key of the correspondent for the current session. */
+  readonly peerIdentityKey: Ed25519PublicKey | null;
+  /** Whether the visitor verified that identity key. */
+  readonly verification: ConversationVerification;
+  /**
+   * `true` when the correspondent's identity key is not the one of an
+   * earlier session: seen changing since the engine started, or different
+   * from the key that had been verified.
+   */
+  readonly identityKeyChanged: boolean;
+  /**
+   * Messages sent, received and rejected, ordered by `timestamp`; entries
+   * with the same timestamp keep their local order of arrival.
+   */
+  readonly messages: readonly ConversationMessage[];
+}
+
+/** An outgoing envelope retained by the capricious network mode. */
+export interface HeldEnvelope {
+  /** Identifier of the message the envelope carries. */
+  readonly messageId: string;
+  /** Pseudo of the recipient. */
+  readonly peer: string;
+  /** Payload as the relay would see it (base64url). */
+  readonly payload: string;
+}
+
+/** State of the capricious network mode. */
+export interface CapriciousNetworkState {
+  /** Whether new outgoing envelopes are retained instead of sent. */
+  readonly enabled: boolean;
+  /** Retained envelopes, in the order they were encrypted. */
+  readonly held: readonly HeldEnvelope[];
+}
+
+/** Immutable snapshot of everything the interface displays. */
+export interface ConversationEngineState {
+  /** Room and pseudo of this tab. */
+  readonly identity: TabIdentity;
+  /** Connection status. */
+  readonly connection: EngineConnection;
+  /** Local Ed25519 identity public key; `null` until `start()` loaded or created the keys. */
+  readonly localIdentityKey: Ed25519PublicKey | null;
+  /** Participants of the room, local identity included; empty until the relay announces them. */
+  readonly participants: readonly RoomParticipant[];
+  /** Conversations by correspondent pseudo. */
+  readonly conversations: Readonly<Record<string, ConversationState>>;
+  /** Capricious network mode. */
+  readonly capriciousNetwork: CapriciousNetworkState;
+}
+
+/**
+ * Something the interface must react to once, in addition to the state.
+ *
+ * - `peer-identity-changed`: a correspondent opened a new session under
+ *   another identity key; verification was reset to `unverified`.
+ * - `session-superseded`: both sides opened a session at the same time and
+ *   the local one lost the tie-break; messages sent in it are now `failed`.
+ * - `error`: a background operation failed (storage, relay); nothing was
+ *   silently dropped, the affected envelope will be delivered again.
+ */
+export type ConversationEvent =
+  | {
+      readonly type: 'peer-identity-changed';
+      readonly peer: string;
+      /** Identity key of the replaced session. */
+      readonly previousIdentityKey: Ed25519PublicKey;
+      /** Identity key of the new session. */
+      readonly identityKey: Ed25519PublicKey;
+      /** Whether the previous key had been marked verified. */
+      readonly wasVerified: boolean;
+    }
+  | {
+      readonly type: 'session-superseded';
+      readonly peer: string;
+      /** Identifiers of the sent messages that became `failed`. */
+      readonly failedMessageIds: readonly string[];
+    }
+  | { readonly type: 'error'; readonly error: ConversationError };

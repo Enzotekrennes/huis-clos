@@ -3,7 +3,8 @@
  * correspondent's identity key, the associated data and the verification
  * status.
  *
- * Exposes saving, loading and the verification updates. The session state is
+ * Exposes saving, loading, the list of correspondents and the verification
+ * updates. The session state is
  * an opaque byte string serialized by the caller: this module never looks
  * inside it and runs no protocol logic. It is secret all the same and stays
  * in IndexedDB. `writeSession` is shared with the message store for the
@@ -18,6 +19,7 @@ import {
   type Ed25519PublicKey,
 } from '../../protocol/primitives/index.ts';
 import {
+  NAMESPACE_INDEX,
   SESSIONS_STORE,
   requestToPromise,
   runTransaction,
@@ -226,6 +228,37 @@ export async function loadSession(
       readSessionRecord(transaction.objectStore(SESSIONS_STORE), namespace, validPeer),
   );
   return record === null ? null : toStoredSession(record);
+}
+
+/**
+ * Lists the correspondents this identity has a session with, so a reloaded
+ * tab can restore its conversations before the relay says who is in the room.
+ *
+ * @param database - Open key store database.
+ * @param identity - Room and pseudo that own the sessions.
+ * @returns The pseudo of every correspondent with a stored session, in
+ *   alphabetical order; empty when there is none. Sessions of other
+ *   identities are never listed.
+ * @throws {KeystoreError} `CORRUPT_RECORD` when a stored session is malformed.
+ */
+export async function listSessionPeers(
+  database: KeystoreDatabase,
+  identity: TabIdentity,
+): Promise<string[]> {
+  const namespace = namespaceOf(identity);
+  const stored: unknown[] = await runTransaction(
+    database,
+    SESSIONS_STORE,
+    'readonly',
+    'Cannot list the sessions',
+    (transaction) =>
+      requestToPromise(
+        transaction.objectStore(SESSIONS_STORE).index(NAMESPACE_INDEX).getAll(namespace),
+      ),
+  );
+  return stored
+    .map((value) => parseRecord(sessionRecordSchema, value, 'CORRUPT_RECORD', 'session').peer)
+    .sort();
 }
 
 /**

@@ -39,6 +39,7 @@ export {
 } from './message-store.ts';
 export {
   clearSessionVerification,
+  listSessionPeers,
   loadSession,
   markSessionVerified,
   saveSession,

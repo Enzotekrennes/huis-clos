@@ -12,6 +12,7 @@ import {
   saveSessionWithMessage,
   updateMessageDelivery,
 } from './message-store.ts';
+import { createIdentityKeys, loadIdentityKeys } from './identity-store.ts';
 import { loadSession, markSessionVerified, saveSession } from './session-store.ts';
 import {
   ALICE,
@@ -19,6 +20,7 @@ import {
   filledBytes,
   openFreshDatabase,
   putRaw,
+  sampleKeys,
   sampleMessage,
   sampleSession,
 } from './test-support.ts';
@@ -177,6 +179,50 @@ describe('messages', () => {
 });
 
 describe('saveSessionWithMessage', () => {
+  it('deletes the consumed one-time prekey in the same transaction', async () => {
+    const { database } = await openFreshDatabase();
+    await createIdentityKeys(database, ALICE, sampleKeys(3));
+
+    expect(
+      await saveSessionWithMessage(database, ALICE, sampleSession('Bob', 2), sampleMessage(), 11),
+    ).toBe(true);
+
+    const keys = await loadIdentityKeys(database, ALICE);
+    expect(keys?.oneTimePrekeys.map((prekey) => prekey.id)).toEqual([10, 12]);
+  });
+
+  it('keeps the one-time prekey when the write fails or the message is a duplicate', async () => {
+    const { database } = await openFreshDatabase();
+    await createIdentityKeys(database, ALICE, sampleKeys(3));
+
+    await expect(
+      saveSessionWithMessage(
+        database,
+        ALICE,
+        sampleSession('Bob', 2),
+        sampleMessage({ publicTrace: { explain: () => 'not cloneable' } }),
+        11,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect((await loadIdentityKeys(database, ALICE))?.oneTimePrekeys).toHaveLength(3);
+
+    await saveSessionWithMessage(database, ALICE, sampleSession('Bob', 2), sampleMessage());
+    expect(
+      await saveSessionWithMessage(database, ALICE, sampleSession('Bob', 3), sampleMessage(), 11),
+    ).toBe(false);
+    expect((await loadIdentityKeys(database, ALICE))?.oneTimePrekeys).toHaveLength(3);
+  });
+
+  it('ignores a consumed one-time prekey that is no longer in stock', async () => {
+    const { database } = await openFreshDatabase();
+    await createIdentityKeys(database, ALICE, sampleKeys(1));
+
+    expect(
+      await saveSessionWithMessage(database, ALICE, sampleSession('Bob', 2), sampleMessage(), 99),
+    ).toBe(true);
+    expect((await loadIdentityKeys(database, ALICE))?.oneTimePrekeys).toHaveLength(1);
+  });
+
   it('stores the new session state and the message together', async () => {
     const { database } = await openFreshDatabase();
     await saveSession(database, ALICE, sampleSession('Bob', 1));
