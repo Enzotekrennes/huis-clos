@@ -17,16 +17,30 @@
  * server-view store shows the malicious mode, and an intruder with an
  * unknown target, then a second intruder, are refused for good.
  *
+ * A fifth test opens and closes a server view more often than the relay
+ * serves snapshots: the client holds its requests back and is never refused;
+ * then its clock is made to run ahead of the relay's, so the relay does
+ * refuse one, and the client and the store wait as told and get the view.
+ *
+ * A sixth test fills a room's window of new connections, then lets a client
+ * arrive: the relay turns it away, the client waits for the window to end
+ * without reporting anything, and gets in.
+ *
  * The client's socket factory is replaced by one that upgrades through the
  * Worker's own `fetch` handler; everything else is the production client.
  */
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { RECONNECT_BASE_DELAY_MS } from '../src/features/relay-client/constants.ts';
+import {
+  RECONNECT_BASE_DELAY_MS,
+  ROOM_BUSY_RETRY_DELAY_MS,
+  SNAPSHOT_REQUEST_WINDOW_MS,
+} from '../src/features/relay-client/constants.ts';
 import { RelayClient } from '../src/features/relay-client/relay-client.ts';
+import { ManualClock } from '../src/features/relay-client/testing/fake-relay.ts';
 import type {
   DeliveredEnvelope,
   RelayClock,
@@ -40,7 +54,13 @@ import { ServerViewStore } from '../src/features/server-view/store.ts';
 import type { ServerViewState } from '../src/features/server-view/types.ts';
 import { encodeBase64Url } from '../src/shared/base64url.ts';
 import type { IntruderDeclaration } from '../src/shared/frames.ts';
-import { ROOM_ID_BYTES } from '../src/shared/limits.ts';
+import {
+  CLOSE_CODE_ROOM_BUSY,
+  MAX_NEW_CONNECTIONS_PER_WINDOW,
+  NEW_CONNECTION_WINDOW_MS,
+  ROOM_ID_BYTES,
+  SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW,
+} from '../src/shared/limits.ts';
 import type { RoomRelay } from './room-relay.ts';
 
 /** Origin of the deployment in these tests. */
@@ -66,10 +86,15 @@ const runtimeClock: RelayClock = {
 /** Clients opened by the current test, closed after it. */
 const openClients: RelayClient[] = [];
 
+/** Close codes the clients' sockets ended with in the current test, in order. */
+const closeCodes: number[] = [];
+
 afterEach(() => {
   for (const client of openClients.splice(0)) {
     client.close();
   }
+  closeCodes.length = 0;
+  vi.restoreAllMocks();
 });
 
 /**
@@ -95,6 +120,7 @@ function openWorkerSocket(url: string, handlers: RelaySocketHandlers): RelaySock
         handlers.onMessage(event.data);
       });
       upgraded.addEventListener('close', (event) => {
+        closeCodes.push(event.code);
         handlers.onClose(event.code);
       });
       upgraded.accept();
@@ -131,6 +157,7 @@ function openWorkerSocket(url: string, handlers: RelaySocketHandlers): RelaySock
  * @param secretKey - Identity key to reuse, to come back as the same pseudo.
  * @param intruder - Declaration that registers the pseudo as the room's
  *   intruder; left out for a member.
+ * @param clock - Clock of the client; the runtime's real one by default.
  * @returns The client, not connected yet, and what its listeners collect.
  */
 function createParticipant(
@@ -138,6 +165,7 @@ function createParticipant(
   pseudo: string,
   secretKey = ed25519.keygen().secretKey,
   intruder?: IntruderDeclaration,
+  clock: RelayClock = runtimeClock,
 ) {
   const signedPrekey = x25519.keygen().publicKey;
   const registration: RelayRegistration = {
@@ -157,7 +185,7 @@ function createParticipant(
     sign: (message) => ed25519.sign(message, secretKey),
     registration: () => registration,
     createSocket: openWorkerSocket,
-    clock: runtimeClock,
+    clock,
     random: () => 0,
   });
   openClients.push(client);
@@ -432,6 +460,115 @@ describe('RelayClient against RoomRelay', () => {
     ]);
     expect(followed.snapshot).toEqual(restored.snapshot);
     expect(await countStoredEnvelopes(roomId)).toBe(1);
+  });
+
+  it('keeps an honest server view under the snapshot limit, and waits out a refusal', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    // Two clocks moved by hand: the client's, and the relay's (`Date.now`).
+    const clock = new ManualClock();
+    const relayStartedAt = Date.now();
+    let relayElapsed = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => relayStartedAt + relayElapsed);
+    const alice = createParticipant(roomId, 'alice', undefined, undefined, clock);
+    const errors: string[] = [];
+    const refusals: number[] = [];
+    alice.client.onError((error) => errors.push(error.code));
+    alice.client.onServerViewRefusal((retryAfterMs) => refusals.push(retryAfterMs));
+    const view = new ServerViewStore(alice.client, {
+      schedule: (callback, delayMs) => clock.schedule(callback, delayMs),
+    });
+    const statuses: string[] = [];
+    view.subscribe(() => statuses.push(view.getState().status));
+    alice.client.connect();
+    await waitForStatus(alice.client, 'online');
+
+    /**
+     * Opens the panel, waits for the view, and closes the panel again.
+     */
+    async function openAndClose(): Promise<void> {
+      view.start();
+      await waitForView(view, (state) => state.status === 'ready');
+      view.stop();
+    }
+
+    // The panel is opened and closed as often as the relay serves a
+    // connection in one window: every request is answered.
+    for (let index = 0; index < SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW; index += 1) {
+      await openAndClose();
+    }
+
+    // Opened once more: the client holds the request back instead of having
+    // it refused. A round trip later the store is still waiting, unharmed.
+    view.start();
+    await alice.client.requestIdentityKey('alice');
+    expect(view.getState().status).toBe('loading');
+    expect(refusals).toEqual([]);
+
+    // Both clocks pass the window: the request leaves and is served.
+    relayElapsed += SNAPSHOT_REQUEST_WINDOW_MS;
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS);
+    const served = await waitForView(view, (state) => state.status === 'ready');
+    expect(served.snapshot?.participants.map(({ pseudo }) => pseudo)).toEqual(['alice']);
+    expect(refusals).toEqual([]);
+
+    // The client's clock now runs ahead of the relay's: the client believes a
+    // new window began, the relay still counts the previous one and refuses.
+    view.stop();
+    for (let index = 1; index < SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW; index += 1) {
+      await openAndClose();
+    }
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS);
+    view.start();
+    await alice.client.requestIdentityKey('alice');
+    expect(refusals).toHaveLength(1);
+    expect(view.getState().status).toBe('loading');
+
+    // The client waits as told, asks again by itself, and the view arrives.
+    relayElapsed += SNAPSHOT_REQUEST_WINDOW_MS;
+    clock.advance(refusals[0] ?? Number.NaN);
+    await waitForView(view, (state) => state.status === 'ready');
+
+    expect(refusals).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(statuses).not.toContain('error');
+  });
+
+  it('waits out a room that took too many new connections, then gets in', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    // Two clocks moved by hand: the client's, and the relay's (`Date.now`).
+    const clock = new ManualClock();
+    const relayStartedAt = Date.now();
+    let relayElapsed = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => relayStartedAt + relayElapsed);
+    // Other connections fill the room's window.
+    for (let index = 0; index < MAX_NEW_CONNECTIONS_PER_WINDOW; index += 1) {
+      const response = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
+        headers: { Upgrade: 'websocket', Origin: ORIGIN },
+      });
+      response.webSocket?.accept();
+      response.webSocket?.close(1000, 'Done');
+    }
+    const alice = createParticipant(roomId, 'alice', undefined, undefined, clock);
+    const statuses: string[] = [];
+    const errors: string[] = [];
+    alice.client.onState((state) => statuses.push(state.status));
+    alice.client.onError((error) => errors.push(error.code));
+
+    // The relay turns the client away; the client says nothing and waits.
+    alice.client.connect();
+    await vi.waitFor(() => {
+      expect(closeCodes).toEqual([CLOSE_CODE_ROOM_BUSY]);
+    });
+    expect(alice.client.getState()).toEqual({ status: 'connecting', attempt: 0 });
+
+    // The room's window ends: the client's next socket is accepted.
+    relayElapsed += NEW_CONNECTION_WINDOW_MS;
+    clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+    const online = await waitForStatus(alice.client, 'online');
+
+    expect(online.step).toBe('register');
+    expect(statuses).not.toContain('reconnecting');
+    expect(errors).toEqual([]);
   });
 
   it('serves participants, requests and identifiers named like members of Object.prototype', async () => {

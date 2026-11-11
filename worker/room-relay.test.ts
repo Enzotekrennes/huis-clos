@@ -6,6 +6,10 @@
  * signatures are produced here with the Ed25519 library directly: the tests
  * play the client and hold the private keys the relay never sees.
  *
+ * The tests of a repeated registration count the rows the relay changed with
+ * SQLite's `total_changes()`, read in the room's own database: what they
+ * bound is what the hosting platform bills as rows written.
+ *
  * The last part fills a room with pseudos that are also members of
  * `Object.prototype` (`constructor`, `__proto__`, `toString`): the shared
  * pattern accepts them, so the relay must serve them like any other pseudo.
@@ -24,12 +28,15 @@ import {
 } from '../src/shared/frames.ts';
 import {
   CHALLENGE_NONCE_BYTES,
+  CLOSE_CODE_ROOM_BUSY,
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_FRAME_BYTES,
+  MAX_NEW_CONNECTIONS_PER_WINDOW,
   MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT,
   MAX_PENDING_ENVELOPES_PER_ROOM,
+  NEW_CONNECTION_WINDOW_MS,
   RATE_LIMIT_MAX_FRAMES,
   ROOM_ID_BYTES,
   ROOM_INACTIVITY_TTL_MS,
@@ -390,6 +397,117 @@ async function countRows(roomId: string, table: string): Promise<number> {
 }
 
 /**
+ * Reads how many rows the relay inserted, updated or deleted in a room's
+ * database since the object was loaded.
+ *
+ * @param roomId - Room to inspect.
+ * @returns The running total; the difference between two readings is what
+ *   was written in between.
+ */
+async function rowsChanged(roomId: string): Promise<number> {
+  const rows = await queryRoom(roomId, 'SELECT total_changes() AS total');
+  return Number(rows[0]?.total);
+}
+
+/**
+ * Lists the one-time prekeys the relay holds for a pseudo, in serving order.
+ *
+ * @param roomId - Room to inspect.
+ * @param pseudo - Owner of the keys.
+ * @returns Identifier and public key of each stored key.
+ */
+function storedOneTimePrekeys(
+  roomId: string,
+  pseudo: string,
+): Promise<Record<string, SqlStorageValue>[]> {
+  return queryRoom(
+    roomId,
+    'SELECT key_id, public_key FROM one_time_prekeys WHERE pseudo = ? ORDER BY rowid',
+    pseudo,
+  );
+}
+
+/**
+ * Builds a batch of one-time prekeys with consecutive identifiers.
+ *
+ * @param firstId - Identifier of the first key.
+ * @param count - Number of keys.
+ * @returns Fresh public keys under the identifiers `firstId` onwards.
+ */
+function createOneTimePrekeys(firstId: number, count: number): RegisterFrame['oneTimePrekeys'] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: firstId + index,
+    publicKey: encodeBase64Url(createPrekey()),
+  }));
+}
+
+/**
+ * Registers a pseudo again, on a new connection, with the identity key it is
+ * bound to.
+ *
+ * @param roomId - Room the pseudo is registered in.
+ * @param pseudo - Registered pseudo.
+ * @param identity - Identity the pseudo is bound to.
+ * @param bundle - Signed prekey and one-time prekeys to send; a fresh signed
+ *   prekey and no one-time prekey for the fields left out.
+ * @returns The new connection, the frame sent and the relay's `registered`
+ *   answer.
+ */
+async function registerAgain(
+  roomId: string,
+  pseudo: string,
+  identity: Identity,
+  bundle: Partial<Pick<RegisterFrame, 'signedPrekey' | 'oneTimePrekeys'>>,
+): Promise<{
+  connection: RelayConnection;
+  frame: RegisterFrame;
+  registered: RelayFrameOf<'registered'>;
+}> {
+  const { connection, nonce } = await connect(roomId);
+  const frame = { ...buildRegisterFrame(identity, roomId, pseudo, nonce, 0), ...bundle };
+  connection.send(frame);
+  return { connection, frame, registered: await connection.expect('registered') };
+}
+
+/**
+ * Opens and closes connections on a room until its window of new connections
+ * is used up, without ever holding more than one open.
+ *
+ * @param roomId - Room to connect to.
+ */
+async function useUpNewConnections(roomId: string): Promise<void> {
+  for (let index = 0; index < MAX_NEW_CONNECTIONS_PER_WINDOW; index += 1) {
+    const { connection } = await connect(roomId);
+    // The relay stops counting a socket as open as soon as its client closes it.
+    connection.close();
+  }
+}
+
+/**
+ * Asks a room for a connection and tells what the relay did with it first.
+ *
+ * @param roomId - Room to connect to.
+ * @returns The type of the first frame the relay sent, or the close code
+ *   when it closed the socket before sending any.
+ * @throws {Error} When the upgrade itself is refused.
+ */
+async function firstOutcome(roomId: string): Promise<string | number> {
+  const response = await upgrade(roomId);
+  if (response.webSocket === null) {
+    throw new Error(`Upgrade refused with status ${String(response.status)}`);
+  }
+  const connection = new RelayConnection(response.webSocket);
+  openConnections.push(connection);
+  return Promise.race([
+    connection.next().then(
+      (frame) => frame.type,
+      () => 'no frame',
+    ),
+    connection.closed,
+  ]);
+}
+
+/**
  * Builds an `envelope.send` frame.
  *
  * @param recipient - Recipient pseudo.
@@ -558,6 +676,116 @@ describe('registration', () => {
     connection.send(buildRegisterFrame(identity, roomId, 'alice', nonce));
 
     expect(await connection.expectError()).toBe('ALREADY_AUTHENTICATED');
+  });
+
+  it('writes nothing when a pseudo registers again with the bundle it already published', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', 3);
+    const stockBefore = await storedOneTimePrekeys(roomId, 'alice');
+    const changesBefore = await rowsChanged(roomId);
+
+    const again = await registerAgain(roomId, 'alice', alice.identity, {
+      signedPrekey: alice.frame.signedPrekey,
+      oneTimePrekeys: alice.frame.oneTimePrekeys,
+    });
+
+    expect(again.registered).toMatchObject({ pseudo: 'alice', oneTimePrekeyCount: 3 });
+    expect(await rowsChanged(roomId)).toBe(changesBefore);
+    expect(await storedOneTimePrekeys(roomId, 'alice')).toEqual(stockBefore);
+    // The first connection gave way to the new one, as for any authentication.
+    expect(await alice.connection.closed).toBe(CLOSE_CODE_SESSION_REPLACED);
+  });
+
+  it('only stores the one-time prekeys the stock lacks when a pseudo registers again', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', 2);
+    const stockBefore = await storedOneTimePrekeys(roomId, 'alice');
+    const changesBefore = await rowsChanged(roomId);
+
+    // Identifier 2 is in stock already, under another public key.
+    const again = await registerAgain(roomId, 'alice', alice.identity, {
+      signedPrekey: alice.frame.signedPrekey,
+      oneTimePrekeys: createOneTimePrekeys(2, 3),
+    });
+
+    expect(again.registered.oneTimePrekeyCount).toBe(4);
+    expect(await rowsChanged(roomId)).toBe(changesBefore + 2);
+    expect(await storedOneTimePrekeys(roomId, 'alice')).toEqual([
+      ...stockBefore,
+      { key_id: 3, public_key: again.frame.oneTimePrekeys[1]?.publicKey },
+      { key_id: 4, public_key: again.frame.oneTimePrekeys[2]?.publicKey },
+    ]);
+  });
+
+  it('writes one row at most when a pseudo with a full stock registers again with new keys', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT);
+    const stockBefore = await storedOneTimePrekeys(roomId, 'alice');
+    const changesBefore = await rowsChanged(roomId);
+
+    // What cost about 400 rows when a registration replaced the stock: a
+    // hundred keys under new identifiers, and a new signed prekey.
+    const first = await registerAgain(roomId, 'alice', alice.identity, {
+      oneTimePrekeys: createOneTimePrekeys(1_000, MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT),
+    });
+    const second = await registerAgain(roomId, 'alice', alice.identity, {
+      signedPrekey: first.frame.signedPrekey,
+      oneTimePrekeys: createOneTimePrekeys(2_000, MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT),
+    });
+
+    expect(first.registered.oneTimePrekeyCount).toBe(MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT);
+    expect(second.registered.oneTimePrekeyCount).toBe(MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT);
+    // One row for the first one's new signed prekey, none for the second.
+    expect(await rowsChanged(roomId)).toBe(changesBefore + 1);
+    expect(await storedOneTimePrekeys(roomId, 'alice')).toEqual(stockBefore);
+  });
+
+  it('fills the free room of the stock, in frame order, and leaves the rest out', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT - 2);
+
+    const again = await registerAgain(roomId, 'alice', alice.identity, {
+      signedPrekey: alice.frame.signedPrekey,
+      oneTimePrekeys: createOneTimePrekeys(1_000, 5),
+    });
+
+    expect(again.registered.oneTimePrekeyCount).toBe(MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT);
+    const stock = await storedOneTimePrekeys(roomId, 'alice');
+    expect(stock.slice(-3).map((row) => row.key_id)).toEqual([
+      MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT - 2,
+      1_000,
+      1_001,
+    ]);
+  });
+
+  it('serves the new signed prekey after a pseudo registered again with another one', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice', 1);
+    const bob = await register(roomId, 'bob');
+    const [before] = await queryRoom(
+      roomId,
+      'SELECT identity_key, registered_at FROM participants WHERE pseudo = ?',
+      'alice',
+    );
+
+    const again = await registerAgain(roomId, 'alice', alice.identity, {});
+    bob.connection.send({ type: 'bundle.request', pseudo: 'alice' });
+    const { bundle } = await bob.connection.waitFor('bundle.response');
+
+    expect(again.frame.signedPrekey).not.toEqual(alice.frame.signedPrekey);
+    expect(bundle).toEqual({
+      identityKey: alice.identity.publicKey,
+      signedPrekey: again.frame.signedPrekey,
+      oneTimePrekey: alice.frame.oneTimePrekeys[0],
+    });
+    // The identity key and the date of the first registration are kept.
+    expect(
+      await queryRoom(
+        roomId,
+        'SELECT identity_key, registered_at FROM participants WHERE pseudo = ?',
+        'alice',
+      ),
+    ).toEqual([before]);
   });
 
   it('tells through "hello" whether a pseudo is registered', async () => {
@@ -1068,6 +1296,97 @@ describe('limits', () => {
 
     expect(response.status).toBe(429);
     expect(response.webSocket).toBeNull();
+    // Refused for the number of open connections, not for their rate.
+    expect(response.headers.has('retry-after')).toBe(false);
+    expect(await response.text()).toBe('Too many connections on this room');
+  });
+
+  it('turns away the connections that follow one another too fast, with a close code and no challenge', async () => {
+    const roomId = createRoomId();
+    await useUpNewConnections(roomId);
+    const changesBefore = await rowsChanged(roomId);
+
+    const outcomes = [await firstOutcome(roomId), await firstOutcome(roomId)];
+
+    expect(outcomes).toEqual([CLOSE_CODE_ROOM_BUSY, CLOSE_CODE_ROOM_BUSY]);
+    // A connection turned away costs no row.
+    expect(await rowsChanged(roomId)).toBe(changesBefore);
+  });
+
+  it('accepts new connections again once the window has passed, and not before', async () => {
+    const roomId = createRoomId();
+    const startedAt = Date.now();
+    await useUpNewConnections(roomId);
+    const clock = vi.spyOn(Date, 'now');
+
+    // The window opened with the first connection, at `startedAt` or later.
+    clock.mockReturnValue(startedAt + NEW_CONNECTION_WINDOW_MS - 1);
+    const early = await firstOutcome(roomId);
+    clock.mockReturnValue(Date.now() + NEW_CONNECTION_WINDOW_MS + 1);
+    const late = await firstOutcome(roomId);
+
+    expect(early).toBe(CLOSE_CODE_ROOM_BUSY);
+    expect(late).toBe('challenge');
+  });
+
+  it('counts new connections per room', async () => {
+    const busyRoom = createRoomId();
+    await useUpNewConnections(busyRoom);
+
+    expect(await firstOutcome(createRoomId())).toBe('challenge');
+    expect(await firstOutcome(busyRoom)).toBe(CLOSE_CODE_ROOM_BUSY);
+  });
+
+  it('does not count a connection it turned away among the open ones', async () => {
+    const roomId = createRoomId();
+    await useUpNewConnections(roomId);
+    for (let index = 0; index < MAX_CONNECTIONS_PER_ROOM; index += 1) {
+      await firstOutcome(roomId);
+    }
+
+    const openSockets = await runInDurableObject(
+      env.ROOM_RELAY.getByName(roomId),
+      (_relay: RoomRelay, state) => state.getWebSockets().length,
+    );
+
+    expect(openSockets).toBe(0);
+  });
+
+  it('lets three participants join, lose their connection and come back within one window', async () => {
+    const roomId = createRoomId();
+    const participants = [];
+    for (const pseudo of ['alice', 'bob', 'carol']) {
+      participants.push({ pseudo, ...(await register(roomId, pseudo)) });
+    }
+    for (const { connection } of participants) {
+      connection.close();
+    }
+
+    const confirmations = [];
+    for (const { pseudo, identity } of participants) {
+      const connection = await reconnect(roomId, pseudo, identity);
+      confirmations.push((await connection.expect('authenticated')).pseudo);
+    }
+
+    expect(confirmations).toEqual(['alice', 'bob', 'carol']);
+  });
+
+  it('keeps the count of new connections in memory only: it starts over when the object is evicted', async () => {
+    const roomId = createRoomId();
+    // One connection stays open; each new one replaces the previous, which
+    // the relay closes itself, so the object can be evicted afterwards.
+    const alice = await register(roomId, 'alice');
+    for (let index = 1; index < MAX_NEW_CONNECTIONS_PER_WINDOW; index += 1) {
+      const connection = await reconnect(roomId, 'alice', alice.identity);
+      await connection.expect('authenticated');
+    }
+    expect(await firstOutcome(roomId)).toBe(CLOSE_CODE_ROOM_BUSY);
+
+    await evictDurableObject(env.ROOM_RELAY.getByName(roomId));
+    const { connection } = await connect(roomId);
+    connection.send({ type: 'hello', pseudo: 'alice' });
+
+    expect((await connection.expect('hello.ack')).registered).toBe(true);
   });
 });
 

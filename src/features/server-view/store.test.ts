@@ -3,8 +3,9 @@
  * relay and a manual clock: snapshot and events, journal bound, sequence
  * gaps, reconnection, error states, retry (which asks the client for an
  * immediate connection attempt when the relay is unreachable), a request
- * delayed by the client's send budget, and participants named like members
- * of `Object.prototype`. No network, no real timer.
+ * delayed by the client's send budget, a request delayed by the snapshot
+ * budget or refused by the relay, and participants named like members of
+ * `Object.prototype`. No network, no real timer.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -16,6 +17,8 @@ import {
   type RelaySocketFactory,
   SEND_BUDGET_FRAMES,
   SEND_WINDOW_MS,
+  SNAPSHOT_REQUEST_BUDGET,
+  SNAPSHOT_REQUEST_WINDOW_MS,
 } from '../relay-client/index.ts';
 import { FakeRelay, type FakeSocket, ManualClock } from '../relay-client/testing/fake-relay.ts';
 import { encodeBase64Url } from '../../shared/base64url.ts';
@@ -26,7 +29,11 @@ import type {
   ServerViewParticipant,
   ServerViewSnapshotFrame,
 } from '../../shared/frames.ts';
-import { CLOSE_CODE_SESSION_REPLACED, SERVER_VIEW_MAX_ENVELOPES } from '../../shared/limits.ts';
+import {
+  CLOSE_CODE_SESSION_REPLACED,
+  SERVER_VIEW_MAX_ENVELOPES,
+  SERVER_VIEW_SNAPSHOT_WINDOW_MS,
+} from '../../shared/limits.ts';
 import { SERVER_VIEW_JOURNAL_LIMIT, SERVER_VIEW_SNAPSHOT_TIMEOUT_MS } from './constants.ts';
 import { ServerViewStore } from './store.ts';
 import type { ServerViewRelay, ServerViewState } from './types.ts';
@@ -755,6 +762,188 @@ describe('send budget', () => {
     expect(store.getState()).toEqual({ status: 'loading', snapshot: null, journal: [] });
     expect(states).toHaveLength(statesAfterStop);
     expect(clock.pendingTimerCount()).toBe(0);
+  });
+});
+
+describe('snapshot limit', () => {
+  /** Margin the relay client adds to the delay a refusal states. */
+  const REFUSAL_MARGIN_MS = SNAPSHOT_REQUEST_WINDOW_MS - SERVER_VIEW_SNAPSHOT_WINDOW_MS;
+
+  /**
+   * Builds the refusal the relay answers a snapshot request with.
+   *
+   * @param retryAfterMs - Delay the relay asks to wait.
+   * @returns The `error` frame.
+   */
+  function refusal(retryAfterMs: number) {
+    return {
+      type: 'error',
+      code: 'SERVER_VIEW_RATE_LIMITED',
+      message: 'Too many server-view snapshots.',
+      retryAfterMs,
+    } as const;
+  }
+
+  /**
+   * Lists the statuses a store went through.
+   *
+   * @param states - States recorded by the setup.
+   * @returns Their statuses, in order.
+   */
+  function statuses(states: readonly ServerViewState[]): string[] {
+    return states.map((state) => state.status);
+  }
+
+  it('waits, without an error, for a request the relay client holds back, then becomes ready', () => {
+    const { clock, store, socket, states } = setupReady();
+    // The panel is closed and opened again, as often as the relay serves.
+    for (let index = 1; index < SNAPSHOT_REQUEST_BUDGET; index += 1) {
+      store.stop();
+      store.start();
+      socket.receive(snapshotFrame());
+    }
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    store.stop();
+    const statesBefore = states.length;
+
+    store.start();
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS - 1);
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    expect(store.getState()).toEqual({ status: 'loading', snapshot: null, journal: [] });
+    clock.advance(1);
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET + 1);
+    socket.receive(snapshotFrame());
+
+    expect(statuses(states.slice(statesBefore))).toEqual(['ready']);
+    expect(store.getState().status).toBe('ready');
+  });
+
+  it('times the relay from the moment a held-back request is written', () => {
+    const { clock, store, socket } = setupReady();
+    for (let index = 1; index < SNAPSHOT_REQUEST_BUDGET; index += 1) {
+      store.stop();
+      store.start();
+      socket.receive(snapshotFrame());
+    }
+    store.stop();
+
+    store.start();
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS + SERVER_VIEW_SNAPSHOT_TIMEOUT_MS - 1);
+    expect(store.getState().status).toBe('loading');
+    clock.advance(1);
+
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'snapshot-timeout' });
+  });
+
+  it('keeps waiting when the relay refuses a request, and becomes ready with the next one', () => {
+    const { client, clock, relay, store, states } = setup();
+    client.connect();
+    const socket = relay.lastSocket();
+    authenticate(socket, false);
+    store.start();
+
+    socket.receive(refusal(30_000));
+    clock.advance(30_000 + REFUSAL_MARGIN_MS - 1);
+    expect(subscribeCount(socket)).toBe(1);
+    expect(store.getState()).toEqual({ status: 'loading', snapshot: null, journal: [] });
+    clock.advance(1);
+    expect(subscribeCount(socket)).toBe(2);
+    socket.receive(snapshotFrame());
+
+    expect(statuses(states)).toEqual(['ready']);
+    expect(clock.pendingTimerCount()).toBe(0);
+  });
+
+  it('keeps the view it has while a refresh is refused, then applies the fresh snapshot', () => {
+    const { clock, store, socket, states } = setupReady();
+    // A gap in the sequence: the store asks for a fresh snapshot.
+    socket.receive(eventFrame(5, { kind: 'connection.closed', pseudo: 'bob' }));
+    const statesBefore = states.length;
+
+    socket.receive(refusal(20_000));
+    socket.receive(eventFrame(6, { kind: 'connection.closed', pseudo: 'bob' }));
+    clock.advance(20_000 + REFUSAL_MARGIN_MS);
+    socket.receive(snapshotFrame({ seq: 6, participants: [] }));
+
+    // The event received meanwhile only reached the journal.
+    expect(statuses(states.slice(statesBefore))).toEqual(['loading', 'ready']);
+    expect(store.getState()).toMatchObject({
+      status: 'ready',
+      snapshot: { participants: [] },
+    });
+    expect(store.getState().journal.map((entry) => entry.seq)).toEqual([5, 6]);
+  });
+
+  it('times the relay again once the request that follows a refusal is written', () => {
+    const { client, clock, relay, store } = setup();
+    client.connect();
+    const socket = relay.lastSocket();
+    authenticate(socket, false);
+    store.start();
+    socket.receive(refusal(30_000));
+
+    clock.advance(30_000 + REFUSAL_MARGIN_MS + SERVER_VIEW_SNAPSHOT_TIMEOUT_MS - 1);
+    expect(store.getState().status).toBe('loading');
+    clock.advance(1);
+
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'snapshot-timeout' });
+  });
+
+  it('ignores a refusal when no snapshot is awaited', () => {
+    const { clock, store, socket, states } = setupReady();
+    const statesBefore = states.length;
+
+    socket.receive(refusal(5_000));
+    clock.advance(SERVER_VIEW_SNAPSHOT_TIMEOUT_MS + 5_000 + REFUSAL_MARGIN_MS);
+
+    expect(states).toHaveLength(statesBefore);
+    expect(store.getState().status).toBe('ready');
+  });
+
+  it('stops waiting when it is stopped after a refusal', () => {
+    const { client, clock, relay, store } = setup();
+    client.connect();
+    const socket = relay.lastSocket();
+    authenticate(socket, false);
+    store.start();
+    socket.receive(refusal(30_000));
+
+    store.stop();
+    clock.advance(10 * SNAPSHOT_REQUEST_WINDOW_MS);
+
+    expect(subscribeCount(socket)).toBe(1);
+    expect(store.getState()).toEqual({ status: 'loading', snapshot: null, journal: [] });
+    expect(clock.pendingTimerCount()).toBe(0);
+  });
+
+  it('on a relay that does not report refusals, shows a late snapshot, then the one asked again', () => {
+    const { client, clock, relay } = setup();
+    // What an object written before refusals were reported hands out.
+    const withoutRefusals: ServerViewRelay = {
+      getState: () => client.getState(),
+      onState: (listener) => client.onState(listener),
+      onServerViewSnapshot: (listener) => client.onServerViewSnapshot(listener),
+      onServerViewEvent: (listener) => client.onServerViewEvent(listener),
+      subscribeServerView: (onSent) => client.subscribeServerView(onSent),
+      unsubscribeServerView: () => client.unsubscribeServerView(),
+    };
+    const store = new ServerViewStore(withoutRefusals, {
+      schedule: (callback, delayMs) => clock.schedule(callback, delayMs),
+    });
+    client.connect();
+    const socket = relay.lastSocket();
+    authenticate(socket, false);
+    store.start();
+
+    socket.receive(refusal(30_000));
+    clock.advance(SERVER_VIEW_SNAPSHOT_TIMEOUT_MS);
+    expect(store.getState()).toMatchObject({ status: 'error', reason: 'snapshot-timeout' });
+    // The relay client asks again by itself: the view comes back without a retry.
+    clock.advance(30_000 + REFUSAL_MARGIN_MS);
+    expect(subscribeCount(socket)).toBe(2);
+    socket.receive(snapshotFrame());
+
+    expect(store.getState().status).toBe('ready');
   });
 });
 

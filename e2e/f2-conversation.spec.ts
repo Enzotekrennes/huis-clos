@@ -75,9 +75,9 @@ test.describe('F2.1 Bob registered then disconnected reads Alice’s messages wh
     await expect(alice.getByText('Bob hors ligne')).toBeVisible();
 
     await sendMessage(alice, 'Bob', 'Premier message, Bob est absent');
-    await expect(alice.getByText('Envoyé')).toHaveCount(1);
+    await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(1);
     await sendMessage(alice, 'Bob', 'Deuxième message, toujours absent');
-    await expect(alice.getByText('Envoyé')).toHaveCount(2);
+    await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(2);
 
     const returning = await bobContext.newPage();
     const wire = recordWire(returning);
@@ -186,7 +186,7 @@ test.describe('F2.3 messages delivered out of order are displayed in the right o
       await expect(alice.getByText('Bob hors ligne')).toBeVisible();
       for (const [index, text] of ['un', 'deux', 'trois'].entries()) {
         await sendMessage(alice, 'Bob', text);
-        await expect(alice.getByText('Envoyé')).toHaveCount(index + 1);
+        await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(index + 1);
       }
 
       const returning = await bobContext.newPage();
@@ -236,7 +236,7 @@ test.describe('F2.4 an altered or replayed envelope is rejected visibly and the 
     await expect(alice.getByText('Bob hors ligne')).toBeVisible();
     for (const [index, text] of ['un', 'deux', 'trois'].entries()) {
       await sendMessage(alice, 'Bob', text);
-      await expect(alice.getByText('Envoyé')).toHaveCount(index + 1);
+      await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(index + 1);
     }
     const returning = await bobContext.newPage();
     await interceptDeliveries(returning, 3, release);
@@ -363,9 +363,9 @@ test.describe('F2.5 a delivered and acknowledged message is gone from the relay'
     const spy = await RelaySpy.join(baseURL ?? '', roomId, OBSERVER);
     try {
       await sendMessage(alice, 'Bob', SECRET);
-      await expect(alice.getByText('Envoyé')).toHaveCount(1);
+      await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(1);
       await sendMessage(alice, 'Bob', `${SECRET} bis`);
-      await expect(alice.getByText('Envoyé')).toHaveCount(2);
+      await expect(alice.getByText('Envoyé', { exact: true })).toHaveCount(2);
 
       const waiting = await spy.snapshot();
       expect(waiting.envelopeTotal).toBe(2);

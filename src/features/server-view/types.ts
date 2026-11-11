@@ -113,8 +113,9 @@ export interface ServerViewRelay {
    * its snapshot timeout on that state.
    *
    * @param onSent - Called once, right after the request of this call is
-   *   written to the socket, which the send budget may delay. Not called when
-   *   the method returns `false`, nor when the connection drops first.
+   *   written to the socket, which the send budget and the snapshot budget
+   *   may delay. Not called when the method returns `false`, nor when the
+   *   connection drops first.
    * @returns Whether the request was queued on the current connection.
    */
   subscribeServerView(onSent?: () => void): boolean;
@@ -124,6 +125,19 @@ export interface ServerViewRelay {
    * @returns Whether the request was queued on the current connection.
    */
   unsubscribeServerView(): boolean;
+  /**
+   * Subscribes to the refusals of a snapshot request: the relay serves a
+   * bounded number of snapshots per connection and per window, and answered
+   * that this one came too soon. The relay client asks again by itself once
+   * the delay has passed. Optional: without it the store is not told, and
+   * reports `snapshot-timeout` until the snapshot of that later request
+   * arrives.
+   *
+   * @param listener - Called with the delay, in milliseconds, before the
+   *   relay client writes its next request.
+   * @returns A function that removes the subscription.
+   */
+  onServerViewRefusal?(listener: (retryAfterMs: number) => void): () => void;
   /**
    * Asks for a connection attempt right now instead of waiting for the next
    * automatic one. Optional: a relay without it is only waited for.

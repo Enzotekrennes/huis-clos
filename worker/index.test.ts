@@ -2,7 +2,8 @@
  * Tests of the Worker routes, run inside the local Workers runtime against
  * the Worker's own `fetch` handler: the health check and its stable format,
  * the filters applied to a WebSocket upgrade before it reaches the relay,
- * and what both routes answer when the relay cannot be called.
+ * what both routes answer when the relay cannot be called, and the security
+ * headers every response carries, refusals included.
  *
  * A free daily quota cannot be used up in a test: the relay instance is made
  * to throw the error such a quota is assumed to produce (`breakRelay`).
@@ -11,6 +12,8 @@ import { exports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
 import { relayHealthSchema } from '../src/shared/health.ts';
+import { MAX_CONNECTIONS_PER_ROOM } from '../src/shared/limits.ts';
+import { SECURITY_HEADERS } from '../src/shared/security-headers.ts';
 import { breakRelay, createRoomId, repairRelay } from './test-support.ts';
 
 /** Origin of the deployment in these tests. */
@@ -220,5 +223,106 @@ describe('other routes', () => {
     const response = await exports.default.fetch(`${ORIGIN}/api/unknown`);
 
     expect(response.status).toBe(404);
+  });
+});
+
+describe('security headers', () => {
+  /**
+   * Reads the security headers a response carries.
+   *
+   * @param response - Response of the Worker.
+   * @returns The value of each header of `SECURITY_HEADERS`, by name; `null`
+   *   for a header the response lacks.
+   */
+  function securityHeadersOf(response: Response): Record<string, string | null> {
+    return Object.fromEntries(
+      Object.keys(SECURITY_HEADERS).map((name) => [name, response.headers.get(name)]),
+    );
+  }
+
+  it('sets them on the health check, without losing its own headers', async () => {
+    const response = await exports.default.fetch(`${ORIGIN}/api/health`);
+
+    expect(response.status).toBe(200);
+    expect(securityHeadersOf(response)).toEqual(SECURITY_HEADERS);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await response.json()).toEqual({ status: 'ok' });
+  });
+
+  it.each([
+    ['a foreign origin (403)', `${ORIGIN}/ws/${ROOM_ID}`, 'https://evil.example', 403],
+    ['a missing origin (403)', `${ORIGIN}/ws/${ROOM_ID}`, null, 403],
+    ['a malformed room identifier (400)', `${ORIGIN}/ws/not-a-room`, ORIGIN, 400],
+  ] as const)('sets them on the refusal of %s', async (_label, url, origin, status) => {
+    const response = await upgrade(url, origin);
+
+    expect(response.status).toBe(status);
+    expect(securityHeadersOf(response)).toEqual(SECURITY_HEADERS);
+  });
+
+  it.each([
+    ['a request that is not an upgrade (426)', {}, 426],
+    ['another method (405)', { method: 'POST' }, 405],
+  ] as const)('sets them on the refusal of %s', async (_label, init, status) => {
+    const response = await exports.default.fetch(`${ORIGIN}/ws/${ROOM_ID}`, {
+      ...init,
+      headers: { Origin: ORIGIN },
+    });
+
+    expect(response.status).toBe(status);
+    expect(securityHeadersOf(response)).toEqual(SECURITY_HEADERS);
+    // The header of the refusal itself is kept.
+    expect(response.headers.has(status === 426 ? 'upgrade' : 'allow')).toBe(true);
+  });
+
+  it('sets them on an unknown path and on a health check refused for its method', async () => {
+    const unknown = await exports.default.fetch(`${ORIGIN}/api/unknown`);
+    const wrongMethod = await exports.default.fetch(`${ORIGIN}/api/health`, { method: 'POST' });
+
+    expect(securityHeadersOf(unknown)).toEqual(SECURITY_HEADERS);
+    expect(securityHeadersOf(wrongMethod)).toEqual(SECURITY_HEADERS);
+    expect(wrongMethod.headers.get('allow')).toBe('GET');
+  });
+
+  it('sets them on a refusal that comes from the relay itself', async () => {
+    const roomId = createRoomId();
+    const sockets: WebSocket[] = [];
+    for (let index = 0; index < MAX_CONNECTIONS_PER_ROOM; index += 1) {
+      const accepted = await exports.default.fetch(`${ORIGIN}/ws/${roomId}`, {
+        headers: { Upgrade: 'websocket', Origin: ORIGIN },
+      });
+      if (accepted.webSocket === null) {
+        throw new Error(`Upgrade refused with status ${String(accepted.status)}`);
+      }
+      accepted.webSocket.accept();
+      sockets.push(accepted.webSocket);
+    }
+
+    const response = await upgrade(`${ORIGIN}/ws/${roomId}`, ORIGIN);
+    for (const socket of sockets) {
+      socket.close(1000);
+    }
+
+    expect(response.status).toBe(429);
+    expect(securityHeadersOf(response)).toEqual(SECURITY_HEADERS);
+  });
+
+  it('sets them when the relay cannot be called', async () => {
+    const roomId = createRoomId();
+    await breakRelay(roomId, 'fetch', OTHER_MESSAGE);
+
+    const response = await upgrade(`${ORIGIN}/ws/${roomId}`, ORIGIN);
+
+    expect(response.status).toBe(503);
+    expect(securityHeadersOf(response)).toEqual(SECURITY_HEADERS);
+    expect(await response.json()).toEqual({ status: 'unavailable' });
+  });
+
+  it('leaves an accepted WebSocket upgrade as the relay built it', async () => {
+    const response = await upgrade(`${ORIGIN}/ws/${ROOM_ID}`, ORIGIN);
+
+    expect(response.status).toBe(101);
+    expect(response.webSocket).not.toBeNull();
   });
 });

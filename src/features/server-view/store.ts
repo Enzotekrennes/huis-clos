@@ -8,6 +8,11 @@
  * in the event sequence, when an event cannot be applied exactly, and after
  * each reconnection of the relay client.
  *
+ * The relay serves a bounded number of snapshots per connection and per
+ * window. A request the relay client delays for that reason, or that the
+ * relay refuses, is simply waited for: the store keeps its status and
+ * reports no error while the next request has not been written.
+ *
  * Data only: no React, no DOM, no network of its own. It shows what the
  * relay sent and rebuilds nothing from the tab's own knowledge.
  */
@@ -115,7 +120,7 @@ export class ServerViewStore {
    *   otherwise the client sends it once its connection is authenticated.
    *   The state is `loading`, or `error` when the client is reconnecting or
    *   closed. The snapshot timeout starts when the request is written to the
-   *   socket, which the client's send budget may delay.
+   *   socket, which the client's send budget and snapshot budget may delay.
    */
   start(): void {
     if (this.detach !== null) {
@@ -132,6 +137,12 @@ export class ServerViewStore {
         this.handleEvent(frame);
       }),
     ];
+    const removeRefusalListener = this.relay.onServerViewRefusal?.(() => {
+      this.handleRefusal();
+    });
+    if (removeRefusalListener !== undefined) {
+      removers.push(removeRefusalListener);
+    }
     this.detach = () => {
       for (const remove of removers) {
         remove();
@@ -280,8 +291,9 @@ export class ServerViewStore {
    * Asks the relay for a snapshot.
    *
    * @remarks The snapshot timeout is not armed here: the request may wait for
-   *   the client's send budget, so `handleRequestWritten` arms it once the
-   *   frame is on the socket. When the relay client is not online, the client
+   *   the client's send budget or snapshot budget, so `handleRequestWritten`
+   *   arms it once the frame is on the socket. A request made while another
+   *   one waits joins it. When the relay client is not online, the client
    *   sends the request itself once it is, and `handleRelayState` arms the
    *   timeout.
    */
@@ -291,6 +303,22 @@ export class ServerViewStore {
     this.relay.subscribeServerView(() => {
       this.handleRequestWritten();
     });
+  }
+
+  /**
+   * Waits for the relay client's next request after the relay refused one:
+   * the snapshot that was asked for will not come, another one will.
+   *
+   * @remarks Does nothing when no snapshot is awaited any more. Otherwise
+   *   cancels the snapshot timeout and joins the request the relay client
+   *   has planned, so the timeout starts again when that request is written.
+   *   The status does not change: a refusal is a delay, not an error.
+   */
+  private handleRefusal(): void {
+    if (!this.awaitingSnapshot) {
+      return;
+    }
+    this.requestSnapshot();
   }
 
   /**

@@ -24,6 +24,14 @@
  * the one signal a browser can read, instead of answering an internal error
  * the client would retry.
  *
+ * Three limits keep one frame or one connection from costing hundreds of
+ * rows of the free daily quotas again and again (values and reasons in
+ * `src/shared/limits.ts`): a room accepts a bounded number of new
+ * connections per window, a connection is served a bounded number of
+ * server-view snapshots per window, and registering a pseudo again never
+ * rewrites its stock of one-time prekeys. They slow abuse down; they do not
+ * put a quota out of reach.
+ *
  * The relay holds no private key and never decodes an envelope payload. It
  * logs event names and error codes only: no payload, key, pseudo, room
  * identifier or network address.
@@ -48,6 +56,7 @@ import {
 import {
   CHALLENGE_NONCE_BYTES,
   CLOSE_CODE_QUOTA_EXCEEDED,
+  CLOSE_CODE_ROOM_BUSY,
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
   MAX_CONNECTIONS_PER_ROOM,
@@ -62,7 +71,13 @@ import {
 import { actualCounterpart, type Impersonation } from '../src/shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
 import { isQuotaError } from './quota.ts';
-import { consumeRateLimit } from './rate-limit.ts';
+import {
+  consumeFixedWindow,
+  consumeRateLimit,
+  type FixedWindowState,
+  NEW_CONNECTION_LIMIT,
+  SNAPSHOT_LIMIT,
+} from './rate-limit.ts';
 import {
   type ServerViewParticipantRow,
   toParticipantRole,
@@ -160,6 +175,14 @@ const connectionStateSchema = z.object({
    * `null` while the connection is not subscribed to the server view.
    */
   serverViewSeq: z.number().nullable(),
+  /**
+   * Start of the window in which the server-view snapshots of this
+   * connection are counted, Unix milliseconds. Defaults to "never", so an
+   * attachment written before the field existed still reads.
+   */
+  snapshotWindowStartedAt: z.number().default(0),
+  /** `serverview.subscribe` frames received in that window, refused ones included. */
+  snapshotCount: z.number().default(0),
 });
 
 /** State of one connection. */
@@ -173,6 +196,7 @@ interface ParticipantRow extends Record<string, SqlStorageValue> {
   signed_prekey_id: number;
   signed_prekey: string;
   signed_prekey_signature: string;
+  registered_at: number;
 }
 
 /** Columns of `envelopes` needed to deliver an envelope. */
@@ -249,16 +273,20 @@ function sendFrame(ws: WebSocket, frame: RelayFrame): boolean {
  * @param code - Stable error code.
  * @param message - Developer-facing explanation, in English, without any
  *   frame content.
- * @param clientId - Client identifier of the `envelope.send` being refused.
+ * @param details - Optional fields of the frame.
+ * @param details.clientId - Client identifier of the `envelope.send` being
+ *   refused.
+ * @param details.retryAfterMs - Delay, in milliseconds, after which a
+ *   request refused by a limit can be served.
  */
-function sendError(ws: WebSocket, code: RelayErrorCode, message: string, clientId?: string): void {
+function sendError(
+  ws: WebSocket,
+  code: RelayErrorCode,
+  message: string,
+  details: { clientId?: string; retryAfterMs?: number } = {},
+): void {
   logEvent('warn', 'frame_rejected', { code });
-  sendFrame(ws, {
-    type: 'error',
-    code,
-    message,
-    ...(clientId === undefined ? {} : { clientId }),
-  });
+  sendFrame(ws, { type: 'error', code, message, ...details });
 }
 
 /**
@@ -324,6 +352,13 @@ export class RoomRelay extends DurableObject<Env> {
   private activityWrittenAt = 0;
 
   /**
+   * Count of the connections accepted in the current window. In memory only:
+   * it starts over when the object wakes from hibernation, which takes as
+   * long without any activity as the window lasts (`NEW_CONNECTION_WINDOW_MS`).
+   */
+  private newConnections: FixedWindowState = { windowStartedAt: 0, count: 0 };
+
+  /**
    * Creates the tables if they are missing. Runs again each time the object
    * wakes from hibernation, hence the idempotent schema.
    *
@@ -345,12 +380,17 @@ export class RoomRelay extends DurableObject<Env> {
    * @param request - Upgrade request on `/ws/<roomId>`.
    * @returns 101 with the client socket; 426 when the request is not an
    *   upgrade, 400 for a malformed room identifier, 429 when the room already
-   *   has `MAX_CONNECTIONS_PER_ROOM` open connections. When a free daily
-   *   quota stops the relay from preparing the room, still 101, but the
-   *   socket gets no challenge and is closed at once with
-   *   `CLOSE_CODE_QUOTA_EXCEEDED`.
+   *   has `MAX_CONNECTIONS_PER_ROOM` open connections. Two refusals are
+   *   still answered 101, with a socket that gets no challenge and is closed
+   *   at once, a close code being the one thing a browser can read when a
+   *   WebSocket connection is refused: `CLOSE_CODE_ROOM_BUSY` when the room
+   *   already accepted `MAX_NEW_CONNECTIONS_PER_WINDOW` connections in the
+   *   current window, `CLOSE_CODE_QUOTA_EXCEEDED` when a free daily quota
+   *   stops the relay from preparing the room.
    * @throws {Error} Any other storage failure; the Worker answers it.
-   * @remarks Records room activity and re-arms the purge alarm.
+   * @remarks Counts the connection in the room's window of new connections,
+   *   records room activity and re-arms the purge alarm. A connection
+   *   refused for the window reads and writes nothing.
    */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -361,8 +401,11 @@ export class RoomRelay extends DurableObject<Env> {
       return new Response('Invalid room identifier', { status: 400 });
     }
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS_PER_ROOM) {
+      logEvent('warn', 'connection_refused', { reason: 'open_connections' });
       return new Response('Too many connections on this room', { status: 429 });
     }
+    const admission = consumeFixedWindow(this.newConnections, Date.now(), NEW_CONNECTION_LIMIT);
+    this.newConnections = admission.state;
 
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -378,8 +421,16 @@ export class RoomRelay extends DurableObject<Env> {
       windowStartedAt: 0,
       frameCount: 0,
       serverViewSeq: null,
+      snapshotWindowStartedAt: 0,
+      snapshotCount: 0,
     };
     server.serializeAttachment(connection);
+    if (!admission.allowed) {
+      // Accepted only to be closed, like a connection refused for a quota.
+      logEvent('warn', 'connection_refused', { reason: 'new_connection_rate' });
+      server.close(CLOSE_CODE_ROOM_BUSY, 'Too many new connections on this room');
+      return new Response(null, { status: 101, webSocket: client });
+    }
     try {
       this.ensureSchema();
       await this.recordActivity(Date.now());
@@ -622,8 +673,15 @@ export class RoomRelay extends DurableObject<Env> {
    *
    * Verifies, with the identity key of the frame, the signature of the
    * challenge and the signature of the signed prekey. The pseudo is then
-   * bound to that key. Registering again with the same key replaces the
-   * signed prekey and the one-time prekeys.
+   * bound to that key.
+   *
+   * Registering again with the same key only writes what the room lacks: the
+   * signed prekey when it differs from the stored one, and the one-time
+   * prekeys whose identifier is not in stock, within the free room of the
+   * stock. It deletes nothing, so a registration repeated as is writes
+   * nothing, and a stock only shrinks when a key is served. One-time prekeys
+   * of the frame that do not fit are left out; the answer carries the
+   * resulting count.
    *
    * A frame that declares an intruder registers the pseudo with the role
    * `intruder` and writes its target in the room row: the malicious mode of
@@ -692,28 +750,7 @@ export class RoomRelay extends DurableObject<Env> {
 
     const { sql } = this.ctx.storage;
     const stored = this.ctx.storage.transactionSync(() => {
-      const row = sql
-        .exec<ServerViewParticipantRow>(
-          `INSERT INTO participants
-             (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
-              role, registered_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (pseudo) DO UPDATE SET
-             signed_prekey_id = excluded.signed_prekey_id,
-             signed_prekey = excluded.signed_prekey,
-             signed_prekey_signature = excluded.signed_prekey_signature
-           RETURNING pseudo, role, identity_key, signed_prekey_id, signed_prekey,
-             signed_prekey_signature, registered_at`,
-          frame.pseudo,
-          frame.identityKey,
-          frame.signedPrekey.id,
-          frame.signedPrekey.publicKey,
-          frame.signedPrekey.signature,
-          target === null ? 'member' : 'intruder',
-          now,
-        )
-        .one();
-      sql.exec('DELETE FROM one_time_prekeys WHERE pseudo = ?', frame.pseudo);
+      const row = this.storeParticipant(frame, existing, now);
       if (startsImpersonation) {
         // The room row exists on any connection the relay accepted; the
         // insertion only covers a room whose row would be missing.
@@ -728,11 +765,16 @@ export class RoomRelay extends DurableObject<Env> {
       }
       return {
         row,
-        oneTimePrekeyIds: this.insertOneTimePrekeys(frame.pseudo, frame.oneTimePrekeys),
+        oneTimePrekeyIds: this.topUpOneTimePrekeys(
+          frame.pseudo,
+          frame.oneTimePrekeys,
+          existing !== undefined,
+        ),
       };
     });
-    // Built from the row the statement returned, not from the frame: a
-    // registration repeated with the same key keeps its first `registered_at`.
+    // Built from the row and the stock the room holds, not from the frame: a
+    // registration repeated with the same key keeps its first `registered_at`
+    // and the one-time prekeys it already had.
     this.emitServerViewEvent(
       {
         kind: 'participant.registered',
@@ -748,6 +790,100 @@ export class RoomRelay extends DurableObject<Env> {
     }
 
     this.authenticate(ws, connection, frame.pseudo, 'registered', now);
+  }
+
+  /**
+   * Writes the participant row of a registration, and only when something
+   * in it changes.
+   *
+   * @param frame - Validated `register` frame, signatures already verified.
+   * @param existing - Row already stored for the pseudo, under the same
+   *   identity key; `undefined` for a first registration.
+   * @param now - Current time, Unix milliseconds; `registered_at` of a new row.
+   * @returns The row as the table now holds it. A first registration inserts
+   *   it. A repeated one updates the signed prekey when it differs from the
+   *   stored one and writes nothing otherwise; the identity key, the role
+   *   and `registered_at` are those of the first registration for good.
+   */
+  private storeParticipant(
+    frame: RegisterFrame,
+    existing: ParticipantRow | undefined,
+    now: number,
+  ): ServerViewParticipantRow {
+    const { sql } = this.ctx.storage;
+    const { id, publicKey, signature } = frame.signedPrekey;
+    if (existing === undefined) {
+      return sql
+        .exec<ServerViewParticipantRow>(
+          `INSERT INTO participants
+             (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
+              role, registered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           RETURNING pseudo, role, identity_key, signed_prekey_id, signed_prekey,
+             signed_prekey_signature, registered_at`,
+          frame.pseudo,
+          frame.identityKey,
+          id,
+          publicKey,
+          signature,
+          frame.intruder === undefined ? 'member' : 'intruder',
+          now,
+        )
+        .one();
+    }
+    if (
+      existing.signed_prekey_id === id &&
+      existing.signed_prekey === publicKey &&
+      existing.signed_prekey_signature === signature
+    ) {
+      return existing;
+    }
+    return sql
+      .exec<ServerViewParticipantRow>(
+        `UPDATE participants
+         SET signed_prekey_id = ?, signed_prekey = ?, signed_prekey_signature = ?
+         WHERE pseudo = ?
+         RETURNING pseudo, role, identity_key, signed_prekey_id, signed_prekey,
+           signed_prekey_signature, registered_at`,
+        id,
+        publicKey,
+        signature,
+        frame.pseudo,
+      )
+      .one();
+  }
+
+  /**
+   * Stores the one-time prekeys of a registration that the participant's
+   * stock lacks, without deleting any.
+   *
+   * @param pseudo - Owner of the keys.
+   * @param oneTimePrekeys - Keys of the `register` frame.
+   * @param registeredBefore - Whether the pseudo was already registered: a
+   *   first registration has no stock to read.
+   * @returns The identifiers of the whole stock afterwards, in serving
+   *   order. A key whose identifier is already in stock is skipped, and so
+   *   are the keys beyond `MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT`: what a
+   *   registration writes is bounded by the free room of the stock.
+   */
+  private topUpOneTimePrekeys(
+    pseudo: string,
+    oneTimePrekeys: OneTimePrekey[],
+    registeredBefore: boolean,
+  ): number[] {
+    const stock = registeredBefore
+      ? this.ctx.storage.sql
+          .exec<{
+            key_id: number;
+          }>('SELECT key_id FROM one_time_prekeys WHERE pseudo = ? ORDER BY rowid', pseudo)
+          .toArray()
+          .map((row) => row.key_id)
+      : [];
+    const inStock = new Set(stock);
+    const missing = oneTimePrekeys
+      .filter((prekey) => !inStock.has(prekey.id))
+      .slice(0, Math.max(0, MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT - stock.length));
+    return [...stock, ...this.insertOneTimePrekeys(pseudo, missing)];
   }
 
   /**
@@ -1105,12 +1241,9 @@ export class RoomRelay extends DurableObject<Env> {
   ): void {
     const { sql } = this.ctx.storage;
     if (this.findParticipant(frame.recipient) === undefined) {
-      sendError(
-        ws,
-        'UNKNOWN_PARTICIPANT',
-        'The recipient is not registered in the room.',
-        frame.clientId,
-      );
+      sendError(ws, 'UNKNOWN_PARTICIPANT', 'The recipient is not registered in the room.', {
+        clientId: frame.clientId,
+      });
       return;
     }
     const duplicate = sql
@@ -1128,7 +1261,9 @@ export class RoomRelay extends DurableObject<Env> {
       return;
     }
     if (this.count('envelopes') >= MAX_PENDING_ENVELOPES_PER_ROOM) {
-      sendError(ws, 'QUEUE_FULL', 'Too many envelopes are waiting in this room.', frame.clientId);
+      sendError(ws, 'QUEUE_FULL', 'Too many envelopes are waiting in this room.', {
+        clientId: frame.clientId,
+      });
       return;
     }
 
@@ -1240,17 +1375,46 @@ export class RoomRelay extends DurableObject<Env> {
    * Subscribes a connection to the server view, or refreshes its snapshot
    * when it is already subscribed.
    *
+   * A snapshot reads hundreds of rows, so a connection is served
+   * `SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW` of them per window. A request
+   * beyond that changes nothing: no snapshot, and the connection stays
+   * subscribed or not as it was.
+   *
    * @param ws - Authenticated socket asking for the view.
    * @param now - Current time, Unix milliseconds.
    * @remarks Answers `serverview.snapshot`, read from the tables at this
-   *   instant. Writes nothing to the database: the subscription lives in the
-   *   connection attachment.
+   *   instant, or the error `SERVER_VIEW_RATE_LIMITED` with the delay until
+   *   the window ends. Writes nothing to the database: the subscription and
+   *   the count of snapshots live in the connection attachment.
    */
   private handleServerViewSubscribe(ws: WebSocket, now: number): void {
     // Read from the attachment, not from the state the frame started with:
     // an event sent while this frame was handled already advanced the count.
-    const seq = readConnection(ws)?.serverViewSeq ?? 0;
-    this.setServerViewSeq(ws, seq);
+    const state = readConnection(ws);
+    if (state === null) {
+      return;
+    }
+    const budget = consumeFixedWindow(
+      { windowStartedAt: state.snapshotWindowStartedAt, count: state.snapshotCount },
+      now,
+      SNAPSHOT_LIMIT,
+    );
+    const seq = state.serverViewSeq ?? 0;
+    ws.serializeAttachment({
+      ...state,
+      snapshotWindowStartedAt: budget.state.windowStartedAt,
+      snapshotCount: budget.state.count,
+      serverViewSeq: budget.allowed ? seq : state.serverViewSeq,
+    } satisfies ConnectionState);
+    if (!budget.allowed) {
+      sendError(
+        ws,
+        'SERVER_VIEW_RATE_LIMITED',
+        'Too many server-view snapshots; ask again once the delay has passed.',
+        { retryAfterMs: budget.retryAfterMs },
+      );
+      return;
+    }
     sendFrame(ws, this.readServerViewSnapshot(seq, now));
   }
 
@@ -1429,7 +1593,7 @@ export class RoomRelay extends DurableObject<Env> {
     return this.ctx.storage.sql
       .exec<ParticipantRow>(
         `SELECT pseudo, role, identity_key, signed_prekey_id, signed_prekey,
-           signed_prekey_signature
+           signed_prekey_signature, registered_at
          FROM participants WHERE pseudo = ?`,
         pseudo,
       )

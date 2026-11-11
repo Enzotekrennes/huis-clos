@@ -1,13 +1,20 @@
 /**
  * Timing constants of the relay client: answer and handshake timeouts,
  * reconnection backoff and its cap, the health check made after a failed
- * connection, the wait for the daily quota reset, and the client-side send
- * budget.
+ * connection, the wait for the daily quota reset, the wait for a busy room,
+ * and the client-side send budgets (frames, and server-view snapshot
+ * requests).
  *
  * Exposes named constants only. The protocol limits they derive from (frame
- * rate, frame size) live in `src/shared/limits.ts`.
+ * rate, frame size, snapshot rate) live in `src/shared/limits.ts`.
  */
-import { RATE_LIMIT_MAX_FRAMES, RATE_LIMIT_WINDOW_MS } from '../../shared/limits.ts';
+import {
+  NEW_CONNECTION_WINDOW_MS,
+  RATE_LIMIT_MAX_FRAMES,
+  RATE_LIMIT_WINDOW_MS,
+  SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW,
+  SERVER_VIEW_SNAPSHOT_WINDOW_MS,
+} from '../../shared/limits.ts';
 
 /**
  * Delay after which a request whose frame was written to the socket is
@@ -107,6 +114,40 @@ export const SEND_WINDOW_MARGIN_MS = 1_000;
  * `SEND_BUDGET_FRAMES` frames, in milliseconds.
  */
 export const SEND_WINDOW_MS = RATE_LIMIT_WINDOW_MS + SEND_WINDOW_MARGIN_MS;
+
+/**
+ * Number of `serverview.subscribe` frames the client allows itself per
+ * snapshot window on one connection: exactly what the relay serves. The
+ * relay answers each one with a snapshot read from its tables and refuses
+ * the next ones; by waiting on its own, the client is not refused.
+ */
+export const SNAPSHOT_REQUEST_BUDGET = SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW;
+
+/**
+ * Length of the sliding window in which the client sends at most
+ * `SNAPSHOT_REQUEST_BUDGET` snapshot requests, in milliseconds: the relay's
+ * window plus the margin that absorbs network delay, as for `SEND_WINDOW_MS`.
+ */
+export const SNAPSHOT_REQUEST_WINDOW_MS = SERVER_VIEW_SNAPSHOT_WINDOW_MS + SEND_WINDOW_MARGIN_MS;
+
+/**
+ * Delay before the client connects again after the relay closed its socket
+ * with `CLOSE_CODE_ROOM_BUSY`, in milliseconds. The room refuses new
+ * connections until its current window ends, and the close code does not
+ * say when: a whole window is always enough, plus the margin that absorbs
+ * a clock or a network slightly off.
+ */
+export const ROOM_BUSY_RETRY_DELAY_MS = NEW_CONNECTION_WINDOW_MS + SEND_WINDOW_MARGIN_MS;
+
+/**
+ * Number of times in a row the client waits out a busy room without
+ * reporting anything, before it treats the refusal as an ordinary failed
+ * attempt (visible, with backoff and the cap of `MAX_RECONNECT_ATTEMPTS`).
+ * An honest room is never refused (see `MAX_NEW_CONNECTIONS_PER_WINDOW`), so
+ * one wait covers a coincidence; three waits last about half a minute, past
+ * which the visitor is owed an explanation rather than a silent wait.
+ */
+export const MAX_ROOM_BUSY_RETRIES = 3;
 
 /**
  * WebSocket close code the client uses when it closes a socket itself

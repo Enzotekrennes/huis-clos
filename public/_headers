@@ -1,0 +1,15 @@
+# Response headers of the static files, the page included, applied by the
+# hosting platform (Cloudflare Workers static assets). The Worker sets the
+# same headers itself on the responses it builds (`worker/index.ts`), since
+# this file does not apply to them.
+#
+# Keep this file identical to `SECURITY_HEADERS` in
+# `src/shared/security-headers.ts`, where each header and each directive is
+# explained: `src/shared/security-headers.test.ts` fails when they differ.
+
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin

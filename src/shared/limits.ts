@@ -6,6 +6,14 @@
  * byte lengths of the public values, the WebSocket close codes the relay
  * uses, and the bounds of the server-view frames. The frame schemas built on
  * these constants live in `frames.ts`.
+ *
+ * Several limits are sized against the free daily quotas of the hosting
+ * platform (Cloudflare Durable Objects, checked on 2026-11-11): 100 000
+ * requests, 5 million rows read and 100 000 rows written a day, an incoming
+ * WebSocket message counting as one twentieth of a request. They keep one
+ * frame or one connection from costing hundreds of rows again and again.
+ * None of them puts a quota out of reach: a request the relay refuses is
+ * still a request, and rooms are free to create.
  */
 
 /**
@@ -36,16 +44,11 @@ export const RATE_LIMIT_MAX_FRAMES = 20;
  *
  * What the limit bounds is the work one connection can ask of the relay: 20
  * handled frames per window, each reading or writing a bounded number of
- * rows. It does not put the free daily quota out of reach of deliberate
- * abuse. For example, the costliest frame a connection can repeat,
- * `serverview.subscribe`, reads up to 524 rows with the limits of this file
- * (300 one-time prekey identifiers, 200 envelopes counted, 20 envelopes
- * listed, 3 participants, the room row). A single connection kept at the
- * limit therefore reads about 1 050 rows per second and reaches the 5 million
- * rows read a day of the free plan in about 80 minutes; several connections
- * or rooms get there sooner. A frame refused by the limit is still an
- * incoming message, counted against the daily request quota (one request per
- * 20 messages).
+ * rows. The costliest frame, `serverview.subscribe`, has its own, lower
+ * limit (`SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW`). A frame refused by the
+ * limit is still an incoming message, counted against the daily request
+ * quota (one request per 20 messages): flooding a connection spends that
+ * quota whatever the relay answers.
  */
 export const RATE_LIMIT_WINDOW_MS = 10_000;
 
@@ -63,6 +66,43 @@ export const ROOM_INACTIVITY_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_CONNECTIONS_PER_ROOM = 12;
 
 /**
+ * Number of new WebSocket connections one room accepts per window of
+ * `NEW_CONNECTION_WINDOW_MS`; the next ones are closed at once with
+ * `CLOSE_CODE_ROOM_BUSY` until the window ends.
+ *
+ * Every limit of a connection starts afresh with a new connection (frames,
+ * snapshots), and a registration needs a connection of its own: without a
+ * bound on how fast connections follow one another, closing and reopening
+ * multiplies all of them.
+ *
+ * The value is sized on honest use, which it must never refuse: two or
+ * three tabs that enter a room, reload, and reconnect after a cut. Measured
+ * on 2026-11-11 over two runs of the end-to-end suite (112 scenarios, with
+ * reloads, cut links, returning tabs and the test client of the relay), a
+ * room never accepted more than 4 connections in one window. 12 is three
+ * times that, and the number of simultaneous connections a room holds
+ * (`MAX_CONNECTIONS_PER_ROOM`): a full room that lost the relay comes back
+ * within one window.
+ *
+ * What it does not bound: the attempts themselves. A refused connection is
+ * still one Worker request and one Durable Object request of the daily
+ * quotas, and the limit is per room, so it says nothing of other rooms.
+ */
+export const MAX_NEW_CONNECTIONS_PER_WINDOW = 12;
+
+/**
+ * Length of the window of `MAX_NEW_CONNECTIONS_PER_WINDOW`, in milliseconds.
+ *
+ * The count lives in the memory of the room's Durable Object: persisting it
+ * would cost a row written per connection, the scarcest daily quota. That
+ * memory is discarded when the object hibernates, after 10 s without any
+ * request or event. A window of 10 s therefore promises exactly what the
+ * relay can hold: a room that stayed silent for a whole window would have
+ * been given a new window anyway.
+ */
+export const NEW_CONNECTION_WINDOW_MS = 10_000;
+
+/**
  * Maximum number of one-time prekeys in one `register` or `prekeys.add`
  * frame. 100 keys fit comfortably in a 16 KiB frame.
  */
@@ -71,6 +111,15 @@ export const MAX_ONE_TIME_PREKEYS_PER_FRAME = 100;
 /**
  * Maximum number of unused one-time prekeys the relay stores per participant.
  * A room of three never needs more; the cap bounds replenishment abuse.
+ *
+ * It is also what bounds the rows a registration writes. A first
+ * registration stores at most this many keys (about 200 rows written, each
+ * key counting once for its row and once for its index). Registering again
+ * with the same identity key deletes nothing and only stores the keys the
+ * stock lacks, up to this cap: once the stock is full it writes at most the
+ * participant row. Replacing the stock on each registration, as the relay
+ * first did, cost about 400 rows per frame, against a daily quota of 100 000
+ * rows written.
  */
 export const MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT = 100;
 
@@ -124,6 +173,16 @@ export const CLOSE_CODE_ROOM_EXPIRED = 4002;
 export const CLOSE_CODE_QUOTA_EXCEEDED = 4003;
 
 /**
+ * WebSocket close code sent to a connection the relay accepted only to say
+ * that its room already took `MAX_NEW_CONNECTIONS_PER_WINDOW` new connections
+ * in the current window. As for the quota, a browser cannot read the HTTP
+ * answer of a refused upgrade, only a close code. Nothing is wrong with the
+ * relay: the client waits for the window to end, at most
+ * `NEW_CONNECTION_WINDOW_MS`, and connects again.
+ */
+export const CLOSE_CODE_ROOM_BUSY = 4004;
+
+/**
  * Maximum number of pending envelopes listed by one `serverview.snapshot`
  * frame: the most recent ones. With the payload preview below and three
  * participants holding a full stock of one-time prekeys, the largest possible
@@ -140,3 +199,28 @@ export const SERVER_VIEW_MAX_ENVELOPES = 20;
  * is itself valid base64url.
  */
 export const SERVER_VIEW_PAYLOAD_PREVIEW_CHARS = 256;
+
+/**
+ * Number of `serverview.subscribe` frames one connection is served per window
+ * of `SERVER_VIEW_SNAPSHOT_WINDOW_MS`; the next ones are refused with
+ * `SERVER_VIEW_RATE_LIMITED` until the window ends.
+ *
+ * Each one is answered with a snapshot read from the tables: up to 524 rows
+ * with the limits of this file (300 one-time prekey identifiers, 200
+ * envelopes counted, 20 envelopes listed, 3 participants, the room row).
+ * Under the frame rate limit alone, a connection could ask for two a second
+ * and read the 5 million rows of the free daily quota in about 80 minutes.
+ * At 6 a minute it reads at most 4.5 million rows in 24 hours: one
+ * connection kept at the limit all day no longer reaches the quota by
+ * itself. Several connections, or several rooms, still do.
+ *
+ * The honest client asks for one snapshot when the panel opens, one after
+ * each reconnection (a new connection, hence a new count) and one when it
+ * detects that its view may be wrong: 6 a minute leaves room for a panel
+ * opened and closed several times in a row. It also paces its own requests
+ * under this limit, so it is not refused in the first place.
+ */
+export const SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW = 6;
+
+/** Length of the window of `SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW`, in milliseconds. */
+export const SERVER_VIEW_SNAPSHOT_WINDOW_MS = 60_000;

@@ -194,6 +194,11 @@ export const envelopeAckFrameSchema = z.strictObject({
  * Subscribes the connection to the server view: the relay answers with a
  * `serverview.snapshot`, then sends a `serverview.event` for each thing it
  * does. Sent again on a subscribed connection, it asks for a fresh snapshot.
+ *
+ * A connection is served `SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW` of these per
+ * window. Beyond that the relay answers the error `SERVER_VIEW_RATE_LIMITED`
+ * with the delay to wait, and changes nothing: no snapshot, and the
+ * connection stays subscribed or not as it was.
  */
 export const serverViewSubscribeFrameSchema = z.strictObject({
   type: z.literal('serverview.subscribe'),
@@ -261,6 +266,13 @@ export const relayErrorCodeSchema = z.enum([
   'QUEUE_FULL',
   /** The batch would exceed `MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT`. */
   'PREKEY_LIMIT',
+  /**
+   * The connection asked for more server-view snapshots than
+   * `SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW` allows. Nothing changed: no
+   * snapshot is sent and the subscription stays as it was. The frame carries
+   * `retryAfterMs`.
+   */
+  'SERVER_VIEW_RATE_LIMITED',
   /** The pseudo authenticated on a newer connection; this one is closed. */
   'SESSION_REPLACED',
   /** The room was purged after its inactivity delay; the socket is closed. */
@@ -384,6 +396,11 @@ export const errorFrameSchema = z.object({
   message: z.string(),
   /** Set when the error answers an `envelope.send`. */
   clientId: clientEnvelopeIdSchema.optional(),
+  /**
+   * Set with `SERVER_VIEW_RATE_LIMITED`: delay, in milliseconds, after which
+   * the same request can be served.
+   */
+  retryAfterMs: z.int().min(0).optional(),
 });
 
 // --- Relay to client: server view -------------------------------------------
@@ -481,7 +498,7 @@ export const serverViewEventSchema = z.discriminatedUnion('kind', [
   /** A pseudo was registered, or registered again with the same identity key. */
   z.object({
     kind: z.literal('participant.registered'),
-    /** The stored row and its fresh stock of one-time prekeys. */
+    /** The stored row and its whole stock of one-time prekeys. */
     participant: serverViewParticipantSchema,
   }),
   /** One-time prekeys were added to a participant's stock. */

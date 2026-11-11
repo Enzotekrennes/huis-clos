@@ -13,12 +13,18 @@
  * recognised as an exhausted free daily quota, `unavailable` otherwise. No
  * error message, stack or identifier ever leaves the Worker.
  *
+ * Every response built here or by the relay carries the security headers of
+ * the deployment (`src/shared/security-headers.ts`), refusals included. The
+ * static files get the same headers from `public/_headers`, which does not
+ * apply to the responses of a Worker.
+ *
  * Not handled here, because this code does not run then: the account's daily
  * limit of Worker requests. Cloudflare answers those requests itself, with
  * its error page 1027, which the client recognises on its own.
  */
 import { HEALTH_PATH, nextQuotaResetAt, type RelayHealth } from '../src/shared/health.ts';
 import { ROOM_ID_PATTERN } from '../src/shared/limits.ts';
+import { SECURITY_HEADERS } from '../src/shared/security-headers.ts';
 import { isQuotaError } from './quota.ts';
 
 export { RoomRelay } from './room-relay.ts';
@@ -187,23 +193,57 @@ async function handleWebSocket(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/**
+ * Dispatches a request by path.
+ *
+ * @param request - Incoming HTTP request.
+ * @param env - Worker bindings.
+ * @returns The health check response (see `handleHealth`), the WebSocket
+ *   endpoint response (see `handleWebSocket`), 404 for any other path.
+ */
+async function route(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  if (pathname === HEALTH_PATH) {
+    return handleHealth(request, env);
+  }
+  if (pathname.startsWith(WEBSOCKET_PATH_PREFIX)) {
+    return handleWebSocket(request, env);
+  }
+  return new Response('Not found', { status: 404 });
+}
+
+/**
+ * Adds the security headers of the deployment to a response.
+ *
+ * @param response - Response of a route, built here or by the relay.
+ * @returns A response with the same status and body, and every header of
+ *   `SECURITY_HEADERS` set, replacing a header of the same name. An accepted
+ *   WebSocket upgrade is returned untouched: its headers end the handshake
+ *   and no document is read from it.
+ */
+function withSecurityHeaders(response: Response): Response {
+  if (response.webSocket !== null) {
+    return response;
+  }
+  // Copied first: the headers of a response received from the relay are
+  // immutable.
+  const secured = new Response(response.body, response);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    secured.headers.set(name, value);
+  }
+  return secured;
+}
+
 export default {
   /**
-   * Dispatches a request by path.
+   * Answers a request that reached the Worker.
    *
    * @param request - Incoming HTTP request.
    * @param env - Worker bindings.
-   * @returns The health check response (see `handleHealth`), the WebSocket
-   *   endpoint response (see `handleWebSocket`), 404 for any other path.
+   * @returns The response of `route`, with the security headers of the
+   *   deployment (see `withSecurityHeaders`).
    */
-  fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    if (pathname === HEALTH_PATH) {
-      return handleHealth(request, env);
-    }
-    if (pathname.startsWith(WEBSOCKET_PATH_PREFIX)) {
-      return handleWebSocket(request, env);
-    }
-    return new Response('Not found', { status: 404 });
+  async fetch(request, env) {
+    return withSecurityHeaders(await route(request, env));
   },
 } satisfies ExportedHandler<Env>;

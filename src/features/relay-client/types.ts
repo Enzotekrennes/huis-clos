@@ -266,6 +266,10 @@ export type RelayCloseReason =
  * `reconnecting` covers the whole time the client is disconnected and not
  * trying: waiting for the next automatic attempt, or `paused` once it
  * stopped trying by itself (attempt cap reached, or daily quota used up).
+ *
+ * `connecting` also covers the short wait after the relay said the room
+ * took too many new connections at once (`CLOSE_CODE_ROOM_BUSY`): the client
+ * tries again when the room's window ends, without reporting a failure.
  */
 export type RelayConnectionState =
   | { status: 'idle' }

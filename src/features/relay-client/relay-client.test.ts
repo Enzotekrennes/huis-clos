@@ -1,13 +1,18 @@
 /**
  * Tests of `RelayClient` against an in-memory relay and a manual clock:
  * authentication, validation of frames in both directions, requests and
- * their timeouts, send pacing, reconnection, the server-view subscription,
- * shutdown, and pseudos or identifiers that are members of
+ * their timeouts, send pacing, reconnection, a room too busy to take a new
+ * connection, the server-view subscription with its snapshot budget and the
+ * relay's refusals, shutdown, and pseudos or identifiers that are members of
  * `Object.prototype`. No network and no real timer is involved.
  */
 import { describe, expect, it, vi } from 'vitest';
 
-import { consumeRateLimit } from '../../../worker/rate-limit.ts';
+import {
+  consumeFixedWindow,
+  consumeRateLimit,
+  SNAPSHOT_LIMIT,
+} from '../../../worker/rate-limit.ts';
 import { encodeBase64Url } from '../../shared/base64url.ts';
 import type {
   PrekeyBundle,
@@ -15,19 +20,26 @@ import type {
   ServerViewSnapshotFrame,
 } from '../../shared/frames.ts';
 import {
+  CLOSE_CODE_ROOM_BUSY,
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
   MAX_FRAME_BYTES,
   RATE_LIMIT_MAX_FRAMES,
+  SERVER_VIEW_SNAPSHOT_WINDOW_MS,
 } from '../../shared/limits.ts';
 import { encodeChallengeMessage } from '../../shared/relay-auth.ts';
 import {
   CLOSE_CODE_NORMAL,
   HANDSHAKE_TIMEOUT_MS,
+  MAX_ROOM_BUSY_RETRIES,
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_MAX_DELAY_MS,
   REQUEST_TIMEOUT_MS,
+  ROOM_BUSY_RETRY_DELAY_MS,
+  SEND_WINDOW_MARGIN_MS,
   SEND_WINDOW_MS,
+  SNAPSHOT_REQUEST_BUDGET,
+  SNAPSHOT_REQUEST_WINDOW_MS,
 } from './constants.ts';
 import type { RelayClientError } from './errors.ts';
 import { RelayClient } from './relay-client.ts';
@@ -1183,7 +1195,7 @@ describe('server view', () => {
     const framesBefore = socket.sent.length;
 
     for (let index = 0; index < 2 * RATE_LIMIT_MAX_FRAMES; index += 1) {
-      client.subscribeServerView();
+      client.unsubscribeServerView();
     }
 
     expect(socket.sent).toHaveLength(RATE_LIMIT_MAX_FRAMES);
@@ -1310,6 +1322,356 @@ describe('server view', () => {
 
     expect(snapshots).toEqual([]);
     expect(client.subscribeServerView()).toBe(false);
+  });
+});
+
+describe('busy room', () => {
+  /**
+   * Plays a relay that accepts the socket only to say the room is busy.
+   *
+   * @param socket - Socket the client just opened.
+   */
+  function turnAway(socket: FakeSocket): void {
+    socket.open();
+    socket.drop(CLOSE_CODE_ROOM_BUSY);
+  }
+
+  it('waits for the room window to end without reporting a failure, then connects', () => {
+    const { client, clock, relay, states, errors } = setup();
+    client.connect();
+
+    turnAway(relay.lastSocket());
+    expect(client.getState()).toEqual({ status: 'connecting', attempt: 0 });
+    clock.advance(ROOM_BUSY_RETRY_DELAY_MS - 1);
+    expect(relay.sockets).toHaveLength(1);
+    clock.advance(1);
+    expect(relay.sockets).toHaveLength(2);
+    authenticate(relay.lastSocket(), false);
+
+    expect(states.map((state) => state.status)).toEqual([
+      'connecting',
+      'connecting',
+      'authenticating',
+      'online',
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('does not count the wait as a failed attempt', () => {
+    const { client, clock, relay } = setup();
+    client.connect();
+    turnAway(relay.lastSocket());
+    clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+
+    relay.lastSocket().drop();
+
+    expect(client.getState()).toMatchObject({ status: 'reconnecting', attempt: 1 });
+  });
+
+  it('reports a room that stays busy as a failed attempt, after a few silent waits', () => {
+    const { client, clock, relay, states } = setup();
+    client.connect();
+    for (let wait = 0; wait < MAX_ROOM_BUSY_RETRIES; wait += 1) {
+      turnAway(relay.lastSocket());
+      clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+    }
+    expect(states.map((state) => state.status)).not.toContain('reconnecting');
+    expect(relay.sockets).toHaveLength(MAX_ROOM_BUSY_RETRIES + 1);
+
+    turnAway(relay.lastSocket());
+
+    expect(client.getState()).toMatchObject({
+      status: 'reconnecting',
+      attempt: 1,
+      cause: 'handshake-failed',
+      retryInMs: RECONNECT_BASE_DELAY_MS,
+    });
+  });
+
+  it('starts counting the silent waits again once a connection is authenticated', () => {
+    const { client, clock, relay, states } = setup();
+    client.connect();
+    for (let wait = 0; wait < MAX_ROOM_BUSY_RETRIES; wait += 1) {
+      turnAway(relay.lastSocket());
+      clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+    }
+    authenticate(relay.lastSocket(), false);
+    relay.lastSocket().drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const statesBefore = states.length;
+
+    turnAway(relay.lastSocket());
+    clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+    authenticate(relay.lastSocket(), true);
+
+    expect(states.slice(statesBefore).map((state) => state.status)).toEqual([
+      'connecting',
+      'authenticating',
+      'online',
+    ]);
+  });
+
+  it('gives up the wait when the client is closed', () => {
+    const { client, clock, relay } = setup();
+    client.connect();
+    turnAway(relay.lastSocket());
+
+    client.close();
+    clock.advance(10 * ROOM_BUSY_RETRY_DELAY_MS);
+
+    expect(relay.sockets).toHaveLength(1);
+    expect(clock.pendingTimerCount()).toBe(0);
+    expect(client.getState()).toEqual({ status: 'closed', reason: { kind: 'client-closed' } });
+  });
+
+  it('asks for the server view on the connection it finally gets', () => {
+    const { client, clock, relay } = setup();
+    client.subscribeServerView();
+    client.connect();
+    turnAway(relay.lastSocket());
+    clock.advance(ROOM_BUSY_RETRY_DELAY_MS);
+
+    authenticate(relay.lastSocket(), false);
+
+    expect(relay.lastSocket().sent.map((frame) => frame.type)).toEqual([
+      'hello',
+      'register',
+      'serverview.subscribe',
+    ]);
+  });
+});
+
+describe('snapshot budget', () => {
+  /** Refusal of a snapshot request, as the relay sends it. */
+  const REFUSAL = {
+    type: 'error',
+    code: 'SERVER_VIEW_RATE_LIMITED',
+    message: 'Too many server-view snapshots.',
+  } as const;
+
+  /**
+   * Counts the snapshot requests a socket received.
+   *
+   * @param socket - Socket to inspect.
+   * @returns The number of `serverview.subscribe` frames the client wrote.
+   */
+  function subscribeCount(socket: FakeSocket): number {
+    return socket.sent.filter((frame) => frame.type === 'serverview.subscribe').length;
+  }
+
+  /**
+   * Makes the client write as many snapshot requests as the relay serves in
+   * one window.
+   *
+   * @param client - Online client whose connection asked for no snapshot yet.
+   */
+  function useUpSnapshotBudget(client: RelayClient): void {
+    for (let index = 0; index < SNAPSHOT_REQUEST_BUDGET; index += 1) {
+      client.subscribeServerView();
+    }
+  }
+
+  it('writes the requests the relay serves at once, and holds the next one back', () => {
+    const { client, clock, socket } = setupOnline();
+    const told = vi.fn();
+
+    useUpSnapshotBudget(client);
+    expect(client.subscribeServerView(told)).toBe(true);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS - 1);
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    expect(told).not.toHaveBeenCalled();
+    clock.advance(1);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET + 1);
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('is never refused by the relay limiter, however often the view is asked for', () => {
+    const { client, clock, socket } = setupOnline();
+
+    // A view asked for every three seconds for five minutes.
+    for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 3_000) {
+      client.subscribeServerView();
+      clock.advance(3_000);
+    }
+
+    const requestedAt = socket.sentAt.filter(
+      (_, index) => socket.sent[index]?.type === 'serverview.subscribe',
+    );
+    expect(requestedAt.length).toBeGreaterThan(SNAPSHOT_REQUEST_BUDGET);
+    let limiter = { windowStartedAt: 0, count: 0 };
+    for (const at of requestedAt) {
+      // The relay counts on arrival: every frame arriving up to the margin
+      // late, or right away, must still be served.
+      const outcome = consumeFixedWindow(limiter, at, SNAPSHOT_LIMIT);
+      expect(outcome.allowed).toBe(true);
+      limiter = outcome.state;
+    }
+  });
+
+  it('joins a request that is waiting instead of adding a frame', () => {
+    const { client, clock, socket } = setupOnline();
+    const told = [vi.fn(), vi.fn(), vi.fn()];
+    useUpSnapshotBudget(client);
+
+    for (const callback of told) {
+      client.subscribeServerView(callback);
+    }
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET + 1);
+    for (const callback of told) {
+      expect(callback).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('gives up a waiting request when the view is unsubscribed', () => {
+    const { client, clock, socket } = setupOnline();
+    const told = vi.fn();
+    useUpSnapshotBudget(client);
+    client.subscribeServerView(told);
+
+    expect(client.unsubscribeServerView()).toBe(true);
+    clock.advance(10 * SNAPSHOT_REQUEST_WINDOW_MS);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    expect(socket.lastSent()).toEqual({ type: 'serverview.unsubscribe' });
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it('starts a new budget with each connection', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    useUpSnapshotBudget(client);
+    client.subscribeServerView();
+
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    authenticate(second, true);
+    useUpSnapshotBudget(client);
+    clock.advance(10 * SNAPSHOT_REQUEST_WINDOW_MS);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    // The automatic request of the new connection, then the budget. The
+    // request the first connection held back went with it.
+    expect(subscribeCount(second)).toBe(1 + SNAPSHOT_REQUEST_BUDGET);
+  });
+
+  it('asks again by itself after the delay a refusal states, and tells who listens', () => {
+    const { client, clock, socket, errors } = setupOnline();
+    const refusals: number[] = [];
+    client.onServerViewRefusal((retryAfterMs) => refusals.push(retryAfterMs));
+    client.subscribeServerView();
+
+    socket.receive({ ...REFUSAL, retryAfterMs: 20_000 });
+
+    expect(refusals).toEqual([20_000 + SEND_WINDOW_MARGIN_MS]);
+    expect(errors).toEqual([]);
+    clock.advance(20_000 + SEND_WINDOW_MARGIN_MS - 1);
+    expect(subscribeCount(socket)).toBe(1);
+    clock.advance(1);
+    expect(subscribeCount(socket)).toBe(2);
+    expect(client.getState().status).toBe('online');
+  });
+
+  it('tells a caller that joins the planned request when it is written', () => {
+    const { client, clock, socket } = setupOnline();
+    const toldAt: number[] = [];
+    client.onServerViewRefusal(() => {
+      client.subscribeServerView(() => toldAt.push(clock.now()));
+    });
+    client.subscribeServerView();
+
+    socket.receive({ ...REFUSAL, retryAfterMs: 5_000 });
+    clock.advance(60_000);
+
+    expect(subscribeCount(socket)).toBe(2);
+    expect(toldAt).toEqual([5_000 + SEND_WINDOW_MARGIN_MS]);
+  });
+
+  it('pushes back a request that was waiting when a refusal arrives', () => {
+    const { client, clock, socket } = setupOnline();
+    useUpSnapshotBudget(client);
+    client.subscribeServerView();
+
+    // The relay counts a longer wait than the client did.
+    clock.advance(SNAPSHOT_REQUEST_WINDOW_MS - 1_000);
+    socket.receive({ ...REFUSAL, retryAfterMs: 30_000 });
+    clock.advance(30_000 + SEND_WINDOW_MARGIN_MS - 1);
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET);
+    clock.advance(1);
+
+    expect(subscribeCount(socket)).toBe(SNAPSHOT_REQUEST_BUDGET + 1);
+  });
+
+  it('waits a whole window when the refusal states no delay', () => {
+    const { client, clock, socket } = setupOnline();
+    client.subscribeServerView();
+
+    socket.receive(REFUSAL);
+    clock.advance(SERVER_VIEW_SNAPSHOT_WINDOW_MS + SEND_WINDOW_MARGIN_MS - 1);
+    expect(subscribeCount(socket)).toBe(1);
+    clock.advance(1);
+
+    expect(subscribeCount(socket)).toBe(2);
+  });
+
+  it('reports a refusal as an error when nobody listens to refusals, and still asks again', () => {
+    const { client, clock, socket, errors } = setupOnline();
+    client.subscribeServerView();
+
+    socket.receive({ ...REFUSAL, retryAfterMs: 1_000 });
+    clock.advance(1_000 + SEND_WINDOW_MARGIN_MS);
+
+    expect(errors.map((error) => error.code)).toEqual(['SERVER_VIEW_RATE_LIMITED']);
+    expect(subscribeCount(socket)).toBe(2);
+  });
+
+  it('does not ask again once the view is unsubscribed', () => {
+    const { client, clock, socket } = setupOnline();
+    client.onServerViewRefusal(() => undefined);
+    client.subscribeServerView();
+    client.unsubscribeServerView();
+
+    socket.receive({ ...REFUSAL, retryAfterMs: 1_000 });
+    clock.advance(10 * SNAPSHOT_REQUEST_WINDOW_MS);
+
+    expect(subscribeCount(socket)).toBe(1);
+  });
+
+  it('forgets a refusal with the connection it was made on', () => {
+    const { client, clock, relay, socket } = setupOnline();
+    client.onServerViewRefusal(() => undefined);
+    client.subscribeServerView();
+    socket.receive({ ...REFUSAL, retryAfterMs: 50_000 });
+
+    socket.drop();
+    clock.advance(RECONNECT_BASE_DELAY_MS);
+    const second = relay.lastSocket();
+    authenticate(second, true);
+
+    expect(subscribeCount(second)).toBe(1);
+    clock.advance(10 * SNAPSHOT_REQUEST_WINDOW_MS);
+    expect(subscribeCount(second)).toBe(1);
+  });
+
+  it('stops telling a listener that unsubscribed, and every listener on close', () => {
+    const { client, socket } = setupOnline();
+    const first = vi.fn();
+    const second = vi.fn();
+    const removeFirst = client.onServerViewRefusal(first);
+    client.onServerViewRefusal(second);
+    client.subscribeServerView();
+
+    removeFirst();
+    socket.receive({ ...REFUSAL, retryAfterMs: 1_000 });
+    client.close();
+    socket.receive({ ...REFUSAL, retryAfterMs: 1_000 });
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });
 

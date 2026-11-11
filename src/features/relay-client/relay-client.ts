@@ -9,6 +9,16 @@
  * declaration of the intruder of the interception demo, when the caller's
  * registration material holds one.
  *
+ * The relay serves a bounded number of server-view snapshots per connection
+ * and per window. The client keeps its own requests under that limit by
+ * delaying them, and when the relay refuses one all the same it waits for
+ * the delay the relay states, then asks again by itself.
+ *
+ * A room also accepts a bounded number of new connections per window. A
+ * socket the relay closes for that reason (`CLOSE_CODE_ROOM_BUSY`) is not a
+ * failure: the client stays `connecting`, waits for the window to end and
+ * opens a new socket, a few times in a row at most.
+ *
  * Reconnection is bounded. After `MAX_RECONNECT_ATTEMPTS` failed automatic
  * attempts the client pauses until it is woken up. After each attempt that
  * failed before the socket opened it asks the health check why, and it
@@ -36,8 +46,10 @@ import type {
 import { nextQuotaResetAt } from '../../shared/health.ts';
 import {
   CLOSE_CODE_QUOTA_EXCEEDED,
+  CLOSE_CODE_ROOM_BUSY,
   CLOSE_CODE_ROOM_EXPIRED,
   CLOSE_CODE_SESSION_REPLACED,
+  SERVER_VIEW_SNAPSHOT_WINDOW_MS,
 } from '../../shared/limits.ts';
 import { encodeChallengeMessage } from '../../shared/relay-auth.ts';
 import { reconnectDelay } from './backoff.ts';
@@ -46,13 +58,17 @@ import {
   CLOSE_CODE_NORMAL,
   HANDSHAKE_TIMEOUT_MS,
   MAX_RECONNECT_ATTEMPTS,
+  MAX_ROOM_BUSY_RETRIES,
   QUOTA_RESUME_MARGIN_MS,
   REQUEST_TIMEOUT_MS,
+  ROOM_BUSY_RETRY_DELAY_MS,
   SEND_BUDGET_FRAMES,
+  SEND_WINDOW_MARGIN_MS,
+  SNAPSHOT_REQUEST_BUDGET,
 } from './constants.ts';
 import { RelayClientError } from './errors.ts';
 import { diagnoseRelayOutage } from './health.ts';
-import { sendDelay } from './pacing.ts';
+import { sendDelay, snapshotRequestDelay } from './pacing.ts';
 import type {
   AcceptedEnvelope,
   DeliveredEnvelope,
@@ -106,6 +122,20 @@ interface QueuedFrame {
   onSent: (() => void) | null;
 }
 
+/**
+ * The `serverview.subscribe` frame the client has decided to send and has
+ * not written yet. There is at most one: a request made meanwhile joins it.
+ */
+interface PendingSnapshotRequest {
+  /** Called right after the frame is written to the socket. */
+  readonly onSent: (() => void)[];
+  /**
+   * Cancels the timer the frame waits on for the snapshot budget; `null`
+   * once the frame is in the outbox.
+   */
+  cancelDelay: (() => void) | null;
+}
+
 /** A request whose answer has not arrived yet. */
 interface PendingRequest<T> {
   /** Promise handed to the caller. */
@@ -134,9 +164,19 @@ export class RelayClient {
     (snapshot: ServerViewSnapshotFrame) => void
   >();
   private readonly serverViewEventListeners = new Set<(event: ServerViewEventFrame) => void>();
+  private readonly serverViewRefusalListeners = new Set<(retryAfterMs: number) => void>();
 
   /** Whether the caller wants the server view; restored on each new connection. */
   private serverViewWanted = false;
+  /** Snapshot request waiting to be written to the current socket. */
+  private pendingSnapshotRequest: PendingSnapshotRequest | null = null;
+  /** Times the last snapshot requests were written to the current socket. */
+  private snapshotRequestedAt: number[] = [];
+  /**
+   * Clock time before which the relay said it would refuse a snapshot
+   * request on the current socket; 0 when it refused none.
+   */
+  private snapshotRefusedUntil = 0;
 
   /** Socket of the current attempt or connection. */
   private socket: RelaySocket | null = null;
@@ -153,6 +193,11 @@ export class RelayClient {
    * connection, or since the last pause ended.
    */
   private attempt = 0;
+  /**
+   * Times in a row the relay closed the socket because the room was busy;
+   * back to 0 once a connection is authenticated.
+   */
+  private busyRetries = 0;
   /** Why the last attempt or connection ended; republished with the state. */
   private lastCause: RelayDisconnectCause = 'connect-failed';
   /** What is established about the current outage. */
@@ -284,6 +329,26 @@ export class RelayClient {
   }
 
   /**
+   * Subscribes to the refusals of a snapshot request: the relay answered
+   * `SERVER_VIEW_RATE_LIMITED` because the connection asked for more
+   * snapshots than it serves per window. The client's own pacing makes this
+   * rare; it happens when the client's count and the relay's differ.
+   *
+   * The client asks again by itself once the relay's delay has passed, as
+   * long as the server view is still wanted. A caller that times the relay's
+   * answer stops counting here, and may call `subscribeServerView` again
+   * with a callback to be told when that new request is written: the call
+   * joins the request already planned and sends nothing more.
+   *
+   * @param listener - Called with the delay, in milliseconds, before the
+   *   client writes its next snapshot request.
+   * @returns A function that removes the subscription.
+   */
+  onServerViewRefusal(listener: (retryAfterMs: number) => void): () => void {
+    return subscribe(this.serverViewRefusalListeners, listener);
+  }
+
+  /**
    * Asks the relay for the server view: one snapshot, then live events.
    *
    * The subscription is remembered: after each reconnection the client asks
@@ -297,23 +362,36 @@ export class RelayClient {
    * client (one `ServerViewStore`): with two, the first that calls
    * `unsubscribeServerView` ends the view of the other as well.
    *
+   * The relay serves `SNAPSHOT_REQUEST_BUDGET` snapshots per window on one
+   * connection and refuses the next ones. The client therefore writes at
+   * most that many requests per sliding window of
+   * `SNAPSHOT_REQUEST_WINDOW_MS`: a request beyond the budget waits, up to a
+   * whole window, and a call made while a request is waiting joins it
+   * instead of adding a frame.
+   *
    * @param onSent - Called once, right after the `serverview.subscribe` frame
-   *   of this call is written to the socket. Like any frame it first waits
-   *   behind every frame already queued, and the queue only empties at
-   *   `SEND_BUDGET_FRAMES` frames per sliding window of `SEND_WINDOW_MS`: the
-   *   wait is not bounded by one window (behind 180 queued frames it lasts
-   *   about nine, close to 100 s). A caller that times the relay's answer
-   *   therefore starts counting here, not at the call. Not called when the
-   *   method returns `false`, nor when the connection drops before the frame
-   *   is written.
-   * @returns `true` when the request was queued on the current connection;
-   *   `false` when the client is not `online`, in which case the request is
-   *   sent as soon as a connection is authenticated (never on a `closed`
-   *   client).
+   *   of this call is written to the socket. The frame may first wait for
+   *   the snapshot budget, then, like any frame, behind every frame already
+   *   queued, and the queue only empties at `SEND_BUDGET_FRAMES` frames per
+   *   sliding window of `SEND_WINDOW_MS`: the wait is not bounded by one
+   *   window (behind 180 queued frames it lasts about nine, close to 100 s).
+   *   A caller that times the relay's answer therefore starts counting here,
+   *   not at the call. Not called when the method returns `false`, when the
+   *   connection drops before the frame is written, or when
+   *   `unsubscribeServerView` is called while the frame waits for the
+   *   snapshot budget.
+   * @returns `true` when the request was queued, or planned, on the current
+   *   connection; `false` when the client is not `online`, in which case the
+   *   request is sent as soon as a connection is authenticated (never on a
+   *   `closed` client).
    */
   subscribeServerView(onSent?: () => void): boolean {
     this.serverViewWanted = true;
-    return this.sendServerViewFrame('serverview.subscribe', onSent ?? null);
+    if (this.state.status !== 'online') {
+      return false;
+    }
+    this.requestSnapshot(onSent ?? null);
+    return true;
   }
 
   /**
@@ -326,10 +404,21 @@ export class RelayClient {
    * @returns `true` when the request was queued on the current connection;
    *   `false` when the client is not `online` (the relay holds no
    *   subscription for a connection that is gone).
+   * @remarks Gives up a snapshot request that was still waiting for the
+   *   snapshot budget.
    */
   unsubscribeServerView(): boolean {
     this.serverViewWanted = false;
-    return this.sendServerViewFrame('serverview.unsubscribe', null);
+    const pending = this.pendingSnapshotRequest;
+    if (pending !== null && pending.cancelDelay !== null) {
+      pending.cancelDelay();
+      this.pendingSnapshotRequest = null;
+    }
+    if (this.state.status !== 'online') {
+      return false;
+    }
+    this.enqueue(JSON.stringify({ type: 'serverview.unsubscribe' } satisfies ClientFrame), null);
+    return true;
   }
 
   /**
@@ -520,25 +609,94 @@ export class RelayClient {
     this.errorListeners.clear();
     this.serverViewSnapshotListeners.clear();
     this.serverViewEventListeners.clear();
+    this.serverViewRefusalListeners.clear();
   }
 
   /**
-   * Queues a server-view frame when the connection is authenticated.
+   * Plans a `serverview.subscribe` frame on the current socket, or joins the
+   * one already planned.
    *
-   * @param type - Frame to send; it has no other field.
    * @param onSent - Called right after the frame is written to the socket;
-   *   never called when the frame is not queued or the connection drops first.
-   * @returns Whether the frame was queued (`false` when not `online`).
+   *   `null` when nobody needs to know.
+   * @remarks Writes the frame at once when the snapshot budget and the send
+   *   budget allow it; otherwise arms a timer or leaves it in the outbox.
    */
-  private sendServerViewFrame(
-    type: 'serverview.subscribe' | 'serverview.unsubscribe',
-    onSent: (() => void) | null,
-  ): boolean {
-    if (this.state.status !== 'online') {
-      return false;
+  private requestSnapshot(onSent: (() => void) | null): void {
+    const pending = this.pendingSnapshotRequest;
+    if (pending !== null) {
+      if (onSent !== null) {
+        pending.onSent.push(onSent);
+      }
+      return;
     }
-    this.enqueue(JSON.stringify({ type } satisfies ClientFrame), onSent);
-    return true;
+    const request: PendingSnapshotRequest = {
+      onSent: onSent === null ? [] : [onSent],
+      cancelDelay: null,
+    };
+    this.pendingSnapshotRequest = request;
+    this.scheduleSnapshotRequest(request);
+  }
+
+  /**
+   * Hands a planned snapshot request to the outbox once the snapshot budget
+   * allows it, and no sooner than the relay said after a refusal.
+   *
+   * @param request - The pending request; its timer, if any, is replaced.
+   */
+  private scheduleSnapshotRequest(request: PendingSnapshotRequest): void {
+    request.cancelDelay?.();
+    request.cancelDelay = null;
+    const now = this.config.clock.now();
+    const delay = Math.max(
+      snapshotRequestDelay(this.snapshotRequestedAt, now),
+      this.snapshotRefusedUntil - now,
+    );
+    if (delay > 0) {
+      request.cancelDelay = this.config.clock.schedule(() => {
+        request.cancelDelay = null;
+        this.scheduleSnapshotRequest(request);
+      }, delay);
+      return;
+    }
+    this.enqueue(JSON.stringify({ type: 'serverview.subscribe' } satisfies ClientFrame), () => {
+      this.snapshotRequestedAt.push(this.config.clock.now());
+      if (this.snapshotRequestedAt.length > SNAPSHOT_REQUEST_BUDGET) {
+        this.snapshotRequestedAt.shift();
+      }
+      this.pendingSnapshotRequest = null;
+      for (const told of request.onSent) {
+        told();
+      }
+    });
+  }
+
+  /**
+   * Reacts to the relay refusing a snapshot request.
+   *
+   * @param retryAfterMs - Delay the relay asks to wait, in milliseconds.
+   * @param error - The refusal, for the error listeners when nobody listens
+   *   to refusals.
+   * @remarks Remembers until when the relay refuses, plans a new request
+   *   for that time when the server view is still wanted (or pushes back the
+   *   one already planned), then tells the refusal listeners how long the
+   *   client waits.
+   */
+  private handleServerViewRefusal(retryAfterMs: number, error: RelayClientError): void {
+    const now = this.config.clock.now();
+    this.snapshotRefusedUntil = now + retryAfterMs + SEND_WINDOW_MARGIN_MS;
+    if (this.serverViewWanted) {
+      const pending = this.pendingSnapshotRequest;
+      if (pending === null) {
+        this.requestSnapshot(null);
+      } else if (pending.cancelDelay !== null) {
+        this.scheduleSnapshotRequest(pending);
+      }
+    }
+    if (this.serverViewRefusalListeners.size === 0) {
+      this.emitError(error);
+      return;
+    }
+    emit(this.serverViewRefusalListeners, this.snapshotRefusedUntil - now);
   }
 
   /**
@@ -587,7 +745,10 @@ export class RelayClient {
    * @param code - WebSocket close code.
    * @remarks Stops for good on `CLOSE_CODE_SESSION_REPLACED` and
    *   `CLOSE_CODE_ROOM_EXPIRED`; pauses until the daily reset on
-   *   `CLOSE_CODE_QUOTA_EXCEEDED`; plans a reconnection otherwise.
+   *   `CLOSE_CODE_QUOTA_EXCEEDED`; waits for the room's window to end on
+   *   `CLOSE_CODE_ROOM_BUSY` (see `waitOutBusyRoom`), unless that already
+   *   happened `MAX_ROOM_BUSY_RETRIES` times in a row; plans a reconnection
+   *   otherwise.
    */
   private handleClose(code: number): void {
     // Already closed by the other side: nothing left to close.
@@ -600,6 +761,10 @@ export class RelayClient {
       this.terminate({ kind: 'room-expired' });
       return;
     }
+    if (code === CLOSE_CODE_ROOM_BUSY && this.busyRetries < MAX_ROOM_BUSY_RETRIES) {
+      this.waitOutBusyRoom();
+      return;
+    }
     const cause: RelayDisconnectCause =
       this.state.status === 'online'
         ? 'connection-lost'
@@ -607,6 +772,26 @@ export class RelayClient {
           ? 'handshake-failed'
           : 'connect-failed';
     this.handleFailure(cause, code === CLOSE_CODE_QUOTA_EXCEEDED);
+  }
+
+  /**
+   * Waits for a busy room to accept connections again, then opens a new
+   * socket. The relay closed the socket of this attempt before sending its
+   * challenge, because the room took too many new connections in its
+   * current window: the relay works, and the refusal ends with the window.
+   *
+   * @remarks The state stays `connecting`: nothing is reported as a failure,
+   *   the attempt is not counted towards `MAX_RECONNECT_ATTEMPTS`, and no
+   *   health check is made. Arms a timer of `ROOM_BUSY_RETRY_DELAY_MS`, which
+   *   `close()` cancels.
+   */
+  private waitOutBusyRoom(): void {
+    this.releaseConnection();
+    this.busyRetries += 1;
+    this.cancelReconnect = this.config.clock.schedule(() => {
+      this.cancelReconnect = null;
+      this.openSocket();
+    }, ROOM_BUSY_RETRY_DELAY_MS);
   }
 
   /**
@@ -693,16 +878,14 @@ export class RelayClient {
         this.cancelHandshakeTimeout?.();
         this.cancelHandshakeTimeout = null;
         this.attempt = 0;
+        this.busyRetries = 0;
         this.diagnosis = 'unknown';
         if (this.serverViewWanted) {
           // The subscription belonged to the previous connection: ask again,
           // which also brings a fresh snapshot. The frame is written at once,
           // before listeners see `online`: the handshake used only two frames
-          // of this connection's send budget.
-          this.enqueue(
-            JSON.stringify({ type: 'serverview.subscribe' } satisfies ClientFrame),
-            null,
-          );
+          // of this connection's send budget, and none of its snapshot budget.
+          this.requestSnapshot(null);
         }
         this.setState({ status: 'online', step, oneTimePrekeyCount: frame.oneTimePrekeyCount });
       }
@@ -830,7 +1013,9 @@ export class RelayClient {
    *   with a `rejected` reason and any other error abandons the attempt and
    *   schedules a retry. Once online, an error carrying the `clientId` of a
    *   pending `sendEnvelope` rejects it, `PREKEY_LIMIT` rejects the oldest
-   *   pending `addPrekeys`, and anything else goes to the error listeners.
+   *   pending `addPrekeys`, `SERVER_VIEW_RATE_LIMITED` is handled as a
+   *   refused snapshot request (see `handleServerViewRefusal`), and anything
+   *   else goes to the error listeners.
    */
   private handleErrorFrame(frame: RelayFrameOf<'error'>): void {
     if (frame.code === 'SESSION_REPLACED') {
@@ -860,6 +1045,11 @@ export class RelayClient {
     const prekeys = frame.code === 'PREKEY_LIMIT' ? this.pendingPrekeys[0] : undefined;
     if (prekeys !== undefined) {
       prekeys.reject(error);
+      return;
+    }
+    if (frame.code === 'SERVER_VIEW_RATE_LIMITED') {
+      // A relay that states no delay is waited for a whole window.
+      this.handleServerViewRefusal(frame.retryAfterMs ?? SERVER_VIEW_SNAPSHOT_WINDOW_MS, error);
       return;
     }
     this.emitError(error);
@@ -978,8 +1168,9 @@ export class RelayClient {
    * Abandons the current socket and everything tied to it.
    *
    * @remarks Closes the socket if it is still there, cancels the handshake
-   *   and send timers, empties the outbox, and makes the socket's later
-   *   events ignored.
+   *   and send timers, empties the outbox, forgets the snapshot request that
+   *   was planned and the snapshot budget, which were the socket's, and
+   *   makes the socket's later events ignored.
    */
   private releaseConnection(): void {
     this.generation += 1;
@@ -989,6 +1180,10 @@ export class RelayClient {
     this.cancelFlush = null;
     this.outbox = [];
     this.sentAt = [];
+    this.pendingSnapshotRequest?.cancelDelay?.();
+    this.pendingSnapshotRequest = null;
+    this.snapshotRequestedAt = [];
+    this.snapshotRefusedUntil = 0;
     this.opened = false;
     this.nonce = null;
     this.step = null;

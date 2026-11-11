@@ -2,8 +2,8 @@
  * Tests of the relay's server view, run inside the local Workers runtime
  * against the real `RoomRelay`: the snapshot matches the tables, the events
  * follow the relay's actions in order, the subscription is reserved to
- * authenticated connections and survives hibernation, and frames stay
- * bounded.
+ * authenticated connections and survives hibernation, frames stay bounded,
+ * and a connection is served a bounded number of snapshots per window.
  *
  * The tests read the room database directly and build the expected view
  * with their own mapping, so the relay is never compared with itself. One of
@@ -21,7 +21,7 @@
  */
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { applyServerViewEvent, toServerViewSnapshot } from '../src/features/server-view/reducer.ts';
 import type { ServerViewSnapshot } from '../src/features/server-view/types.ts';
@@ -36,7 +36,9 @@ import {
   RATE_LIMIT_MAX_FRAMES,
   ROOM_INACTIVITY_TTL_MS,
   SERVER_VIEW_MAX_ENVELOPES,
+  SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW,
   SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
+  SERVER_VIEW_SNAPSHOT_WINDOW_MS,
 } from '../src/shared/limits.ts';
 import type { RoomRelay } from './room-relay.ts';
 import {
@@ -61,7 +63,10 @@ const FRAGMENT_BYTES = 12;
 /** Property names that would betray secret material in a frame. */
 const SECRET_NAME_PATTERN = /priv|secret|seed|chain|root|plain|clear/i;
 
-afterEach(closeOpenConnections);
+afterEach(() => {
+  closeOpenConnections();
+  vi.restoreAllMocks();
+});
 
 /**
  * Reads a text column of a row.
@@ -456,15 +461,217 @@ describe('subscription', () => {
     const alice = await register(roomId, 'alice');
 
     // The registration was the first frame of the window: the last of these
-    // subscriptions is one frame too many.
+    // subscriptions is one frame too many. Before it, the snapshot limit
+    // refused those it does not serve.
     for (let index = 0; index < RATE_LIMIT_MAX_FRAMES; index += 1) {
       alice.connection.send({ type: 'serverview.subscribe' });
     }
+    const refusals: string[] = [];
+    while (refusals.at(-1) !== 'RATE_LIMITED') {
+      refusals.push((await alice.connection.waitFor('error')).code);
+    }
 
-    expect(await alice.connection.waitFor('error')).toMatchObject({ code: 'RATE_LIMITED' });
+    expect(refusals).toEqual([
+      ...Array.from(
+        { length: RATE_LIMIT_MAX_FRAMES - 1 - SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW },
+        () => 'SERVER_VIEW_RATE_LIMITED',
+      ),
+      'RATE_LIMITED',
+    ]);
     expect(
       alice.connection.frames.filter((frame) => frame.type === 'serverview.snapshot'),
-    ).toHaveLength(RATE_LIMIT_MAX_FRAMES - 1);
+    ).toHaveLength(SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW);
+  });
+});
+
+describe('snapshot limit', () => {
+  /**
+   * Lists the snapshots a connection received so far.
+   *
+   * @param connection - Connection to inspect.
+   * @returns The `serverview.snapshot` frames, in arrival order.
+   */
+  function snapshotsOf(connection: TestConnection): unknown[] {
+    return connection.frames.filter((frame) => frame.type === 'serverview.snapshot');
+  }
+
+  /**
+   * Asks for as many snapshots as a connection is served per window, and
+   * waits for them.
+   *
+   * @param connection - Authenticated connection with a fresh window.
+   */
+  async function useUpSnapshots(connection: TestConnection): Promise<void> {
+    for (let index = 0; index < SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW; index += 1) {
+      await connection.subscribe();
+    }
+  }
+
+  it('serves a connection its snapshots up to the limit, then refuses with the delay to wait', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+
+    alice.connection.send({ type: 'serverview.subscribe' });
+    const refusal = await alice.connection.waitFor('error');
+
+    expect(refusal.code).toBe('SERVER_VIEW_RATE_LIMITED');
+    expect(refusal.retryAfterMs).toBeGreaterThan(0);
+    expect(refusal.retryAfterMs).toBeLessThanOrEqual(SERVER_VIEW_SNAPSHOT_WINDOW_MS);
+    await alice.connection.settle();
+    expect(snapshotsOf(alice.connection)).toHaveLength(SERVER_VIEW_MAX_SNAPSHOTS_PER_WINDOW);
+  });
+
+  it('serves the snapshot of an honest view: one on opening, one after each later request', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const opening = await alice.connection.subscribe();
+    const bob = await register(roomId, 'bob');
+    await alice.connection.waitForEvent('connection.opened');
+
+    const refreshed = await alice.connection.subscribe();
+    await bob.connection.settle();
+
+    expect(opening.participants.map((participant) => participant.pseudo)).toEqual(['alice']);
+    expect(toServerViewSnapshot(refreshed)).toEqual(await readTables(roomId));
+    expect(alice.connection.frames.filter((frame) => frame.type === 'error')).toEqual([]);
+  });
+
+  it('keeps a refused connection subscribed: its events go on, in sequence', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('error');
+
+    const bob = await register(roomId, 'bob');
+    const registered = await alice.connection.waitForEvent('participant.registered');
+    const opened = await alice.connection.waitForEvent('connection.opened');
+    await bob.connection.settle();
+
+    expect(registered.seq).toBe(1);
+    expect(opened.seq).toBe(2);
+  });
+
+  it('does not subscribe a connection whose request is refused', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+    alice.connection.send({ type: 'serverview.unsubscribe' });
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('error');
+
+    const bob = await register(roomId, 'bob');
+    await bob.connection.settle();
+    await alice.connection.settle();
+
+    expect(alice.connection.events()).toEqual([]);
+  });
+
+  it('refuses until the delay it stated has passed, to the millisecond, then serves again', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+    // The relay's clock is held still, so its delays can be checked exactly.
+    const refusedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    const refusal = await alice.connection.waitFor('error');
+    const delay = refusal.retryAfterMs ?? Number.NaN;
+
+    clock.mockReturnValue(refusedAt + delay - 1);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    const tooEarly = await alice.connection.waitFor('error');
+    clock.mockReturnValue(refusedAt + delay);
+    const snapshot = await alice.connection.subscribe();
+
+    expect(tooEarly).toMatchObject({ code: 'SERVER_VIEW_RATE_LIMITED', retryAfterMs: 1 });
+    expect(toServerViewSnapshot(snapshot)).toEqual(await readTables(roomId));
+  });
+
+  it('numbers the snapshot served after a refusal with the events sent meanwhile', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+    const refusedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    const refusal = await alice.connection.waitFor('error');
+    const bob = await register(roomId, 'bob');
+    await alice.connection.waitForEvent('connection.opened');
+
+    clock.mockReturnValue(refusedAt + (refusal.retryAfterMs ?? Number.NaN));
+    const snapshot = await alice.connection.subscribe();
+    await bob.connection.settle();
+
+    const events = alice.connection.events();
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(snapshot.seq).toBe(events.at(-1)?.seq);
+    expect(snapshot.participants.map((participant) => participant.pseudo)).toEqual([
+      'alice',
+      'bob',
+    ]);
+  });
+
+  it('counts the snapshots of each connection on its own', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    await useUpSnapshots(alice.connection);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('error');
+
+    const snapshot = await bob.connection.subscribe();
+
+    expect(toServerViewSnapshot(snapshot)).toEqual(await readTables(roomId));
+  });
+
+  it('gives a pseudo that reconnects the count of a new connection', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('error');
+
+    const back = await reconnect(roomId, 'alice', alice.identity);
+    const snapshot = await back.subscribe();
+
+    expect(snapshot.seq).toBe(0);
+    expect(toServerViewSnapshot(snapshot)).toEqual(await readTables(roomId));
+  });
+
+  it('keeps the count of a connection across an eviction of the object', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    await useUpSnapshots(alice.connection);
+
+    await evictDurableObject(env.ROOM_RELAY.getByName(roomId));
+    alice.connection.send({ type: 'serverview.subscribe' });
+
+    expect(await alice.connection.waitFor('error')).toMatchObject({
+      code: 'SERVER_VIEW_RATE_LIMITED',
+    });
+  });
+
+  it('reads no table for a refused request', async () => {
+    const roomId = createRoomId();
+    const alice = await register(roomId, 'alice');
+    const bob = await register(roomId, 'bob');
+    await useUpSnapshots(alice.connection);
+    const queries = await runInDurableObject(
+      env.ROOM_RELAY.getByName(roomId),
+      (_relay: RoomRelay, state) => vi.spyOn(state.storage.sql, 'exec'),
+    );
+
+    // A served request is seen reading the tables, so the count is not blind.
+    await bob.connection.subscribe();
+    const queriesOfServedRequest = queries.mock.calls.length;
+    queries.mockClear();
+    alice.connection.send({ type: 'serverview.subscribe' });
+    await alice.connection.waitFor('error');
+
+    expect(queriesOfServedRequest).toBeGreaterThan(0);
+    expect(queries).not.toHaveBeenCalled();
   });
 });
 
