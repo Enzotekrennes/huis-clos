@@ -4,7 +4,8 @@
  *
  * Exposes one schema per frame, the two unions `clientFrameSchema`
  * (client to relay) and `relayFrameSchema` (relay to client), the stable
- * error codes, and the matching TypeScript types. Binary fields travel as
+ * error codes, and the matching TypeScript types. The intruder of the
+ * interception demo is declared by an optional field of `register`. Binary fields travel as
  * unpadded base64url text. The relay only ever sees public keys, signatures
  * and opaque payloads: no schema here carries a private key or a plaintext.
  *
@@ -89,6 +90,23 @@ export const oneTimePrekeySchema = z.strictObject({
   publicKey: publicKeySchema,
 });
 
+/**
+ * Role of a participant in the room, as stored by the relay. `intruder` is
+ * the third participant of the interception demo: while it is registered,
+ * the relay serves its keys in place of its target's (see `register`).
+ */
+export const participantRoleSchema = z.enum(['member', 'intruder']);
+
+/**
+ * Declaration a participant registers as the room's intruder with: the
+ * member it impersonates. Its presence in a `register` frame is what turns
+ * the room's malicious mode on.
+ */
+export const intruderDeclarationSchema = z.strictObject({
+  /** Pseudo of a participant already registered in the room, other than the sender. */
+  target: pseudoSchema,
+});
+
 /** Batch of one-time prekeys; may be empty. */
 export const oneTimePrekeyBatchSchema = z
   .array(oneTimePrekeySchema)
@@ -108,6 +126,16 @@ export const helloFrameSchema = z.strictObject({
 /**
  * Registers a pseudo with its public key bundle. `challengeSignature` signs
  * the challenge message (see `encodeChallengeMessage`) with the identity key.
+ *
+ * With `intruder`, the pseudo is registered with the role `intruder` and the
+ * room enters its malicious mode, explicit and visible in the server view:
+ * from then on, when another participant asks for the key bundle or the
+ * identity key of the target, the relay answers with the intruder's, and the
+ * envelopes other participants address to the target are delivered to the
+ * intruder instead; the target receives none of them. The intruder's own
+ * requests and envelopes are left alone. The relay still holds no private
+ * key: the intruder is a participant like the others, with its own keys.
+ * A room has at most one intruder, and a role never changes once registered.
  */
 export const registerFrameSchema = z.strictObject({
   type: z.literal('register'),
@@ -116,6 +144,8 @@ export const registerFrameSchema = z.strictObject({
   signedPrekey: signedPrekeySchema,
   oneTimePrekeys: oneTimePrekeyBatchSchema,
   challengeSignature: signatureSchema,
+  /** Left out by an ordinary member. */
+  intruder: intruderDeclarationSchema.optional(),
 });
 
 /** Authenticates a reconnection of an already registered pseudo. */
@@ -134,6 +164,15 @@ export const prekeysAddFrameSchema = z.strictObject({
 /** Requests the public key bundle of a participant, to open a session. */
 export const bundleRequestFrameSchema = z.strictObject({
   type: z.literal('bundle.request'),
+  pseudo: pseudoSchema,
+});
+
+/**
+ * Requests the identity public key of a participant without consuming any of
+ * its one-time prekeys, to compute a safety number before a session exists.
+ */
+export const identityRequestFrameSchema = z.strictObject({
+  type: z.literal('identity.request'),
   pseudo: pseudoSchema,
 });
 
@@ -172,6 +211,7 @@ export const clientFrameSchema = z.discriminatedUnion('type', [
   authFrameSchema,
   prekeysAddFrameSchema,
   bundleRequestFrameSchema,
+  identityRequestFrameSchema,
   envelopeSendFrameSchema,
   envelopeAckFrameSchema,
   serverViewSubscribeFrameSchema,
@@ -203,6 +243,18 @@ export const relayErrorCodeSchema = z.enum([
   'PSEUDO_TAKEN',
   /** The room already has `MAX_PARTICIPANTS_PER_ROOM` participants. */
   'ROOM_FULL',
+  /**
+   * The target of an intruder's `register` is the intruder itself or is not
+   * a pseudo registered in the room.
+   */
+  'INVALID_INTRUDER_TARGET',
+  /** An intruder's `register` reached a room that already has an intruder. */
+  'INTRUDER_ALREADY_PRESENT',
+  /**
+   * A pseudo registered again with another role, or another target, than the
+   * one it was first registered with; nothing is replaced.
+   */
+  'ROLE_MISMATCH',
   /** The pseudo named by `auth` or `envelope.send` is not registered. */
   'UNKNOWN_PARTICIPANT',
   /** The room already holds `MAX_PENDING_ENVELOPES_PER_ROOM` envelopes. */
@@ -253,10 +305,21 @@ export const prekeysAddedFrameSchema = z.object({
   oneTimePrekeyCount: z.int().min(0),
 });
 
-/** Participants of the room and whether each one is connected. */
+/** Participants of the room, whether each one is connected, and its role. */
 export const presenceFrameSchema = z.object({
   type: z.literal('presence'),
-  participants: z.array(z.object({ pseudo: pseudoSchema, online: z.boolean() })),
+  participants: z.array(
+    z.object({
+      pseudo: pseudoSchema,
+      online: z.boolean(),
+      /**
+       * Role the pseudo was registered with, so a client can keep the
+       * intruder out of the choice of a correspondent. The relay always
+       * sends it; a frame without it describes a `member`.
+       */
+      role: participantRoleSchema.optional(),
+    }),
+  ),
 });
 
 /** Public key bundle of a participant, as served by the relay. */
@@ -267,7 +330,10 @@ export const prekeyBundleSchema = z.object({
   oneTimePrekey: oneTimePrekeySchema.nullable(),
 });
 
-/** Answer to `bundle.request`. */
+/**
+ * Answer to `bundle.request`. `pseudo` is always the requested one, also
+ * when the room's malicious mode made the relay serve the intruder's bundle.
+ */
 export const bundleResponseFrameSchema = z.object({
   type: z.literal('bundle.response'),
   pseudo: pseudoSchema,
@@ -275,7 +341,23 @@ export const bundleResponseFrameSchema = z.object({
   bundle: prekeyBundleSchema.nullable(),
 });
 
-/** An envelope addressed to this connection's pseudo. */
+/**
+ * Answer to `identity.request`. `pseudo` is always the requested one; in the
+ * room's malicious mode the key served for the target is the intruder's, as
+ * in the bundle.
+ */
+export const identityResponseFrameSchema = z.object({
+  type: z.literal('identity.response'),
+  pseudo: pseudoSchema,
+  /** Ed25519 identity public key; `null` when the pseudo is not registered. */
+  identityKey: publicKeySchema.nullable(),
+});
+
+/**
+ * An envelope for this connection's pseudo: addressed to it, or, when the
+ * pseudo is the room's intruder, addressed to its target by another
+ * participant.
+ */
 export const envelopeDeliverFrameSchema = z.object({
   type: z.literal('envelope.deliver'),
   id: envelopeIdSchema,
@@ -305,9 +387,6 @@ export const errorFrameSchema = z.object({
 });
 
 // --- Relay to client: server view -------------------------------------------
-
-/** Role of a participant in the room, as stored by the relay. */
-export const participantRoleSchema = z.enum(['member', 'intruder']);
 
 /**
  * One row of the relay's `participants` table, with the identifiers of the
@@ -374,6 +453,12 @@ export const serverViewSnapshotFrameSchema = z.object({
      * once a minute. The room is purged `ROOM_INACTIVITY_TTL_MS` after it.
      */
     lastActivityAt: z.int().min(0),
+    /**
+     * Pseudo the room's intruder impersonates; `null` while the room has no
+     * intruder. The relay always sends it; a snapshot without it describes a
+     * room without an intruder.
+     */
+    impersonationTarget: pseudoSchema.nullable().optional(),
   }),
   /** Every registered participant, oldest registration first. */
   participants: z.array(serverViewParticipantSchema),
@@ -411,23 +496,64 @@ export const serverViewEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('bundle.served'),
     /** Who asked for the bundle. */
     requester: pseudoSchema,
-    /** Whose bundle was served. */
+    /** Whose bundle was asked for. */
     target: pseudoSchema,
     /** One-time prekey served and deleted, `null` when the stock was empty. */
     oneTimePrekeyId: prekeyIdSchema.nullable(),
+    /**
+     * Set only when the room's malicious mode swapped the bundle: the
+     * intruder whose bundle was served in place of the target's. The
+     * one-time prekey then came out of the intruder's stock.
+     */
+    substitutedBy: pseudoSchema.optional(),
+  }),
+  /** A participant's identity public key was handed to another participant. */
+  z.object({
+    kind: z.literal('identity.served'),
+    /** Who asked for the key. */
+    requester: pseudoSchema,
+    /** Whose key was asked for. */
+    target: pseudoSchema,
+    /**
+     * Set only when the room's malicious mode swapped the key: the intruder
+     * whose identity key was served in place of the target's.
+     */
+    substitutedBy: pseudoSchema.optional(),
+  }),
+  /**
+   * An intruder was registered and the relay wrote its target in the room
+   * row: the room is in its malicious mode from this event on.
+   */
+  z.object({
+    kind: z.literal('impersonation.started'),
+    /** Pseudo registered with the role `intruder`. */
+    intruder: pseudoSchema,
+    /** Participant the intruder impersonates; new value of `room.impersonationTarget`. */
+    target: pseudoSchema,
   }),
   /** An envelope was received from its sender and stored. */
   z.object({
     kind: z.literal('envelope.stored'),
     envelope: serverViewEnvelopeSchema,
   }),
-  /** A stored envelope was sent to its connected recipient; it stays stored. */
+  /** A stored envelope was sent to a connected participant; it stays stored. */
   z.object({
     kind: z.literal('envelope.delivered'),
     id: envelopeIdSchema,
+    /** Who the envelope was sent to. */
     recipient: pseudoSchema,
+    /**
+     * Set only when the room's malicious mode redirected the envelope: the
+     * participant it was addressed to, who did not receive it. `recipient`
+     * is then the intruder.
+     */
+    addressedTo: pseudoSchema.optional(),
   }),
-  /** The recipient acknowledged an envelope and the relay deleted it. */
+  /**
+   * The participant an envelope was delivered to acknowledged it and the
+   * relay deleted it. `recipient` is that participant: the intruder for a
+   * redirected envelope.
+   */
   z.object({
     kind: z.literal('envelope.acknowledged'),
     id: envelopeIdSchema,
@@ -480,6 +606,7 @@ export const relayFrameSchema = z.discriminatedUnion('type', [
   prekeysAddedFrameSchema,
   presenceFrameSchema,
   bundleResponseFrameSchema,
+  identityResponseFrameSchema,
   envelopeDeliverFrameSchema,
   envelopeAcceptedFrameSchema,
   errorFrameSchema,
@@ -509,6 +636,8 @@ export type OneTimePrekey = z.infer<typeof oneTimePrekeySchema>;
 export type PrekeyBundle = z.infer<typeof prekeyBundleSchema>;
 /** Role of a participant in the room. */
 export type ParticipantRole = z.infer<typeof participantRoleSchema>;
+/** Declaration of the room's intruder, carried by its `register` frame. */
+export type IntruderDeclaration = z.infer<typeof intruderDeclarationSchema>;
 /** Participant row of the server view. */
 export type ServerViewParticipant = z.infer<typeof serverViewParticipantSchema>;
 /** Pending envelope row of the server view. */

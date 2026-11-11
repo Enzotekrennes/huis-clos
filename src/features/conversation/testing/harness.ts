@@ -56,6 +56,8 @@ export interface TabOptions {
    * leave the choice to the engine, which then takes `navigator.locks`.
    */
   readonly locks?: IdentityLockManager | null | 'browser';
+  /** Makes the tab the intruder of the room, impersonating `target`. */
+  readonly intruder?: { readonly target: string };
 }
 
 /** Shared fixtures of one test. */
@@ -139,6 +141,7 @@ export function createRoom(maxParticipants?: number): Room {
       relayUrl: RELAY_URL,
       createSocket: relay.createSocket,
       ...(options.locks === 'browser' ? {} : { locks: options.locks ?? null }),
+      ...(options.intruder === undefined ? {} : { intruder: options.intruder }),
     });
     const events: ConversationEvent[] = [];
     engine.onEvent((event) => events.push(event));

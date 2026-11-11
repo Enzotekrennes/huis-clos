@@ -14,7 +14,8 @@
  * - `ALREADY_STARTED`: `start()` was called twice.
  * - `ENGINE_CLOSED`: the engine was stopped, left the room, or was refused by
  *   the relay; a new engine is needed.
- * - `INVALID_PEER`: the correspondent's pseudo is malformed or is the local one.
+ * - `INVALID_PEER`: the correspondent's pseudo is malformed or is the local
+ *   one; also raised by `start()` for such a target of an intruder.
  * - `EMPTY_MESSAGE`: the text to send is empty.
  * - `MESSAGE_TOO_LONG`: the text exceeds `MAX_MESSAGE_TEXT_BYTES`.
  * - `INVALID_SENDING_TIME`: the time to stamp an outgoing message with is not

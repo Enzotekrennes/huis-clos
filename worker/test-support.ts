@@ -1,7 +1,7 @@
 /**
- * Helpers of the server-view tests that run inside the local Workers
- * runtime: a test client over a real WebSocket to the Worker, key material
- * the relay accepts, and direct reads of a room's database.
+ * Helpers of the server-view and intruder tests that run inside the local
+ * Workers runtime: a test client over a real WebSocket to the Worker, key
+ * material the relay accepts, and direct reads of a room's database.
  *
  * Test-only. The test client keeps the raw text of every frame the relay
  * sent, so a test can inspect exactly what left the relay.
@@ -13,6 +13,7 @@ import { env, exports } from 'cloudflare:workers';
 import { decodeBase64Url, encodeBase64Url } from '../src/shared/base64url.ts';
 import {
   type ClientFrame,
+  type IntruderDeclaration,
   type RegisterFrame,
   type RelayFrame,
   relayFrameSchema,
@@ -90,6 +91,15 @@ export class TestConnection {
    */
   send(frame: ClientFrame): void {
     this.ws.send(JSON.stringify(frame));
+  }
+
+  /**
+   * Sends any text, to try frames the shared schema refuses.
+   *
+   * @param data - Text to write to the socket as is.
+   */
+  sendRaw(data: string): void {
+    this.ws.send(data);
   }
 
   /**
@@ -302,25 +312,28 @@ export async function connect(
 }
 
 /**
- * Opens a connection and registers a pseudo on it with fresh keys.
+ * Builds a `register` frame the relay accepts: fresh prekeys, signed with
+ * the given identity, for the challenge of one connection.
  *
- * @param roomId - Room to join.
+ * @param roomId - Room the connection is on.
  * @param pseudo - Pseudo to register.
+ * @param nonce - Nonce of the connection's `challenge` frame, base64url.
+ * @param identity - Identity to register with.
  * @param oneTimePrekeyCount - Number of one-time prekeys to publish, with
  *   identifiers 1 to n.
- * @param identity - Identity to register with; a new one by default.
- * @returns The authenticated connection (its `registered` frame consumed),
- *   the identity and the frame sent.
+ * @param intruder - Declaration of the intruder; left out for a member.
+ * @returns The frame, not sent.
  */
-export async function register(
+export function createRegisterFrame(
   roomId: string,
   pseudo: string,
+  nonce: string,
+  identity: TestIdentity,
   oneTimePrekeyCount = 2,
-  identity = createIdentity(),
-): Promise<{ connection: TestConnection; identity: TestIdentity; frame: RegisterFrame }> {
-  const { connection, nonce } = await connect(roomId);
+  intruder?: IntruderDeclaration,
+): RegisterFrame {
   const signedPrekey = x25519.keygen().publicKey;
-  const frame: RegisterFrame = {
+  return {
     type: 'register',
     pseudo,
     identityKey: identity.publicKey,
@@ -334,7 +347,32 @@ export async function register(
       publicKey: encodeBase64Url(x25519.keygen().publicKey),
     })),
     challengeSignature: signChallenge(identity, roomId, pseudo, nonce),
+    ...(intruder === undefined ? {} : { intruder }),
   };
+}
+
+/**
+ * Opens a connection and registers a pseudo on it with fresh keys.
+ *
+ * @param roomId - Room to join.
+ * @param pseudo - Pseudo to register.
+ * @param oneTimePrekeyCount - Number of one-time prekeys to publish, with
+ *   identifiers 1 to n.
+ * @param identity - Identity to register with; a new one by default.
+ * @param intruder - Declaration that registers the pseudo as the room's
+ *   intruder; left out for a member.
+ * @returns The authenticated connection (its `registered` frame consumed),
+ *   the identity and the frame sent.
+ */
+export async function register(
+  roomId: string,
+  pseudo: string,
+  oneTimePrekeyCount = 2,
+  identity = createIdentity(),
+  intruder?: IntruderDeclaration,
+): Promise<{ connection: TestConnection; identity: TestIdentity; frame: RegisterFrame }> {
+  const { connection, nonce } = await connect(roomId);
+  const frame = createRegisterFrame(roomId, pseudo, nonce, identity, oneTimePrekeyCount, intruder);
   connection.send(frame);
   await connection.waitFor('registered');
   return { connection, identity, frame };

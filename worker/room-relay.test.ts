@@ -421,7 +421,7 @@ describe('registration', () => {
       oneTimePrekeyCount: 2,
     });
     expect((await connection.expect('presence')).participants).toEqual([
-      { pseudo: 'alice', online: true },
+      { pseudo: 'alice', online: true, role: 'member' },
     ]);
     expect(await queryRoom(roomId, 'SELECT * FROM participants')).toEqual([
       {
@@ -634,7 +634,7 @@ describe('reconnection', () => {
     expect(await alice.connection.expectError()).toBe('SESSION_REPLACED');
     expect(await alice.connection.closed).toBe(CLOSE_CODE_SESSION_REPLACED);
     expect((await newer.expect('presence')).participants).toEqual([
-      { pseudo: 'alice', online: true },
+      { pseudo: 'alice', online: true, role: 'member' },
     ]);
   });
 
@@ -658,15 +658,15 @@ describe('presence', () => {
     const bob = await register(roomId, 'bob');
 
     expect((await alice.connection.expect('presence')).participants).toEqual([
-      { pseudo: 'alice', online: true },
-      { pseudo: 'bob', online: true },
+      { pseudo: 'alice', online: true, role: 'member' },
+      { pseudo: 'bob', online: true, role: 'member' },
     ]);
 
     bob.connection.close();
 
     expect((await alice.connection.expect('presence')).participants).toEqual([
-      { pseudo: 'alice', online: true },
-      { pseudo: 'bob', online: false },
+      { pseudo: 'alice', online: true, role: 'member' },
+      { pseudo: 'bob', online: false, role: 'member' },
     ]);
   });
 
@@ -823,6 +823,7 @@ describe('envelopes', () => {
     expect((await returning.expect('presence')).participants).toContainEqual({
       pseudo: 'bob',
       online: true,
+      role: 'member',
     });
   });
 
@@ -1277,9 +1278,9 @@ describe('pseudos named like members of Object.prototype', () => {
     // Presence: the first one saw the two others arrive.
     await first.connection.expect('presence');
     expect(byPseudo((await first.connection.expect('presence')).participants)).toEqual([
-      { pseudo: '__proto__', online: true },
-      { pseudo: 'constructor', online: true },
-      { pseudo: 'toString', online: true },
+      { pseudo: '__proto__', online: true, role: 'member' },
+      { pseudo: 'constructor', online: true, role: 'member' },
+      { pseudo: 'toString', online: true, role: 'member' },
     ]);
 
     // Bundles: the right keys for each name, nothing for a name nobody took.
@@ -1364,9 +1365,9 @@ describe('pseudos named like members of Object.prototype', () => {
     // One of them leaves, is written to, and comes back under its name.
     second.connection.close();
     expect(byPseudo((await first.connection.waitFor('presence')).participants)).toEqual([
-      { pseudo: '__proto__', online: false },
-      { pseudo: 'constructor', online: true },
-      { pseudo: 'toString', online: true },
+      { pseudo: '__proto__', online: false, role: 'member' },
+      { pseudo: 'constructor', online: true, role: 'member' },
+      { pseudo: 'toString', online: true, role: 'member' },
     ]);
     first.connection.send(envelopeTo('__proto__', 'valueOf'));
     const queued = await first.connection.waitFor('envelope.accepted');

@@ -12,6 +12,11 @@
  * and whose client identifiers, are members of `Object.prototype`
  * (`constructor`, `__proto__`, `toString`).
  *
+ * A fourth test registers a third client as the room's intruder: identity
+ * keys and bundles are swapped, the envelope goes to the intruder, the
+ * server-view store shows the malicious mode, and an intruder with an
+ * unknown target, then a second intruder, are refused for good.
+ *
  * The client's socket factory is replaced by one that upgrades through the
  * Worker's own `fetch` handler; everything else is the production client.
  */
@@ -34,6 +39,7 @@ import type {
 import { ServerViewStore } from '../src/features/server-view/store.ts';
 import type { ServerViewState } from '../src/features/server-view/types.ts';
 import { encodeBase64Url } from '../src/shared/base64url.ts';
+import type { IntruderDeclaration } from '../src/shared/frames.ts';
 import { ROOM_ID_BYTES } from '../src/shared/limits.ts';
 import type { RoomRelay } from './room-relay.ts';
 
@@ -123,9 +129,16 @@ function openWorkerSocket(url: string, handlers: RelaySocketHandlers): RelaySock
  * @param roomId - Room to join.
  * @param pseudo - Pseudo to take.
  * @param secretKey - Identity key to reuse, to come back as the same pseudo.
+ * @param intruder - Declaration that registers the pseudo as the room's
+ *   intruder; left out for a member.
  * @returns The client, not connected yet, and what its listeners collect.
  */
-function createParticipant(roomId: string, pseudo: string, secretKey = ed25519.keygen().secretKey) {
+function createParticipant(
+  roomId: string,
+  pseudo: string,
+  secretKey = ed25519.keygen().secretKey,
+  intruder?: IntruderDeclaration,
+) {
   const signedPrekey = x25519.keygen().publicKey;
   const registration: RelayRegistration = {
     identityKey: encodeBase64Url(ed25519.getPublicKey(secretKey)),
@@ -135,6 +148,7 @@ function createParticipant(roomId: string, pseudo: string, secretKey = ed25519.k
       signature: encodeBase64Url(ed25519.sign(signedPrekey, secretKey)),
     },
     oneTimePrekeys: [{ id: 1, publicKey: encodeBase64Url(x25519.keygen().publicKey) }],
+    ...(intruder === undefined ? {} : { intruder }),
   };
   const client = new RelayClient({
     roomId,
@@ -447,9 +461,9 @@ describe('RelayClient against RoomRelay', () => {
     expect(
       [...(presence.at(-1) ?? [])].sort((one, other) => (one.pseudo < other.pseudo ? -1 : 1)),
     ).toEqual([
-      { pseudo: '__proto__', online: true },
-      { pseudo: 'constructor', online: true },
-      { pseudo: 'toString', online: true },
+      { pseudo: '__proto__', online: true, role: 'member' },
+      { pseudo: 'constructor', online: true, role: 'member' },
+      { pseudo: 'toString', online: true, role: 'member' },
     ]);
     const [ofSecond, ofThird, ofNobody] = await Promise.all([
       first.client.requestBundle('__proto__'),
@@ -529,5 +543,97 @@ describe('RelayClient against RoomRelay', () => {
     expect(emptied.status).toBe('ready');
     expect(emptied.snapshot).toEqual(relayView.snapshot);
     expect(relayView.snapshot?.participants).toHaveLength(3);
+  });
+
+  it('registers an intruder, is served its keys for the target and shows the mode', async () => {
+    const roomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    const alice = createParticipant(roomId, 'alice');
+    const bob = createParticipant(roomId, 'bob');
+    const presence: RelayParticipant[][] = [];
+    alice.client.onPresence((participants) => presence.push(participants));
+    const view = new ServerViewStore(alice.client);
+    alice.client.connect();
+    view.start();
+    await waitForView(view, (state) => state.status === 'ready');
+    bob.client.connect();
+    await waitForStatus(bob.client, 'online');
+
+    // A healthy room: the identity key of Bob, and none of his one-time prekeys.
+    expect(await alice.client.requestIdentityKey('bob')).toBe(bob.registration.identityKey);
+    expect(await alice.client.requestIdentityKey('nobody')).toBeNull();
+
+    const mallory = createParticipant(roomId, 'mallory', undefined, { target: 'bob' });
+    mallory.client.connect();
+    expect(await waitForStatus(mallory.client, 'online')).toMatchObject({ step: 'register' });
+
+    // Keys of the target are now the intruder's, for everyone but the intruder.
+    expect(await alice.client.requestIdentityKey('bob')).toBe(mallory.registration.identityKey);
+    expect(await alice.client.requestBundle('bob')).toEqual({
+      identityKey: mallory.registration.identityKey,
+      signedPrekey: mallory.registration.signedPrekey,
+      oneTimePrekey: mallory.registration.oneTimePrekeys[0],
+    });
+    expect(await mallory.client.requestIdentityKey('bob')).toBe(bob.registration.identityKey);
+    expect(await bob.client.requestIdentityKey('alice')).toBe(alice.registration.identityKey);
+    expect(presence.at(-1)).toEqual([
+      { pseudo: 'alice', online: true, role: 'member' },
+      { pseudo: 'bob', online: true, role: 'member' },
+      { pseudo: 'mallory', online: true, role: 'intruder' },
+    ]);
+
+    // The envelope for Bob reaches the intruder; Bob's own request, answered
+    // after it on his connection, shows that nothing was delivered to him.
+    const accepted = await alice.client.sendEnvelope('bob', 'b3BhcXVl', 'client-1');
+    await bob.client.requestIdentityKey('alice');
+    await mallory.client.requestIdentityKey('alice');
+    expect(mallory.envelopes).toMatchObject([{ id: accepted.id, sender: 'alice' }]);
+    expect(bob.envelopes).toEqual([]);
+    expect(mallory.client.ackEnvelope(accepted.id)).toBe(true);
+
+    // The store followed every event: its view is the relay's, mode included.
+    const emptied = await waitForView(
+      view,
+      (state) => journalKinds(state).at(-1) === 'envelope.acknowledged',
+    );
+    expect(emptied.snapshot?.room.impersonationTarget).toBe('bob');
+    expect(emptied.snapshot?.participants.map(({ pseudo, role }) => [pseudo, role])).toEqual([
+      ['alice', 'member'],
+      ['bob', 'member'],
+      ['mallory', 'intruder'],
+    ]);
+    expect(journalKinds(emptied)).toContain('impersonation.started');
+    expect(emptied.journal.map((entry) => entry.event)).toContainEqual({
+      kind: 'envelope.delivered',
+      id: accepted.id,
+      recipient: 'mallory',
+      addressedTo: 'bob',
+    });
+    const otherView = new ServerViewStore(bob.client);
+    otherView.start();
+    const relayView = await waitForView(otherView, (state) => state.status === 'ready');
+    expect(emptied.snapshot).toEqual(relayView.snapshot);
+    expect(await countStoredEnvelopes(roomId)).toBe(0);
+
+    // An intruder without a registered target, then a second intruder, are
+    // refused, and their clients do not try again.
+    const otherRoomId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(ROOM_ID_BYTES)));
+    const carol = createParticipant(otherRoomId, 'carol');
+    carol.client.connect();
+    await waitForStatus(carol.client, 'online');
+    const lost = createParticipant(otherRoomId, 'lost', undefined, { target: 'nobody' });
+    lost.client.connect();
+    expect(await waitForStatus(lost.client, 'closed')).toEqual({
+      status: 'closed',
+      reason: { kind: 'rejected', code: 'INVALID_INTRUDER_TARGET', step: 'register' },
+    });
+    const first = createParticipant(otherRoomId, 'mallory', undefined, { target: 'carol' });
+    first.client.connect();
+    await waitForStatus(first.client, 'online');
+    const eve = createParticipant(otherRoomId, 'eve', undefined, { target: 'carol' });
+    eve.client.connect();
+    expect(await waitForStatus(eve.client, 'closed')).toEqual({
+      status: 'closed',
+      reason: { kind: 'rejected', code: 'INTRUDER_ALREADY_PRESENT', step: 'register' },
+    });
   });
 });

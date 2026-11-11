@@ -85,7 +85,10 @@ function text(value: SqlStorageValue | undefined): string {
  * @returns What a snapshot taken now must contain.
  */
 async function readTables(roomId: string): Promise<ServerViewSnapshot> {
-  const [meta] = await queryRoom(roomId, 'SELECT created_at, last_activity_at FROM room_meta');
+  const [meta] = await queryRoom(
+    roomId,
+    'SELECT created_at, last_activity_at, impersonation_target FROM room_meta',
+  );
   const participants = await queryRoom(
     roomId,
     'SELECT * FROM participants ORDER BY registered_at, pseudo',
@@ -100,6 +103,8 @@ async function readTables(roomId: string): Promise<ServerViewSnapshot> {
     room: {
       createdAt: Number(meta?.created_at),
       lastActivityAt: Number(meta?.last_activity_at),
+      impersonationTarget:
+        typeof meta?.impersonation_target === 'string' ? meta.impersonation_target : null,
     },
     participants: participants.map((row) => {
       const oneTimePrekeyIds = prekeys
@@ -692,7 +697,8 @@ describe('bounds', () => {
       throw new Error('No participant was registered');
     }
     // Longest values every column can hold: 10-digit identifiers, 13-digit
-    // times, the longer role, and payloads as large as a frame allows.
+    // times, the longer role, a 24-character impersonation target, and
+    // payloads as large as a frame allows.
     const payload = 'A'.repeat(MAX_FRAME_BYTES - 200);
     const seededIds = await runInDurableObject(
       env.ROOM_RELAY.getByName(roomId),
@@ -705,9 +711,10 @@ describe('bounds', () => {
           9_999_999_999_999,
         );
         sql.exec(
-          'UPDATE room_meta SET created_at = ?, last_activity_at = ?',
+          'UPDATE room_meta SET created_at = ?, last_activity_at = ?, impersonation_target = ?',
           9_999_999_999_999,
           9_999_999_999_999,
+          pseudos[2] ?? '',
         );
         const ids: string[] = [];
         for (let index = 0; index < MAX_PENDING_ENVELOPES_PER_ROOM; index += 1) {
@@ -746,6 +753,7 @@ describe('bounds', () => {
       payloadTruncated: true,
     });
     expect(snapshot.participants).toHaveLength(3);
+    expect(snapshot.room.impersonationTarget).toBe(pseudos[2]);
     expect(snapshot.participants[0]?.oneTimePrekeyIds).toHaveLength(
       MAX_ONE_TIME_PREKEYS_PER_PARTICIPANT,
     );

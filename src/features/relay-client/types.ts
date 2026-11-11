@@ -8,6 +8,7 @@
  * signature are raw bytes.
  */
 import type {
+  IntruderDeclaration,
   OneTimePrekey,
   RelayErrorCode,
   RelayFrame,
@@ -86,6 +87,12 @@ export interface RelayRegistration {
   signedPrekey: SignedPrekey;
   /** One-time prekeys to publish; may be empty. */
   oneTimePrekeys: OneTimePrekey[];
+  /**
+   * Given only by the intruder of the interception demo: registers the
+   * pseudo with the role `intruder` and names the participant whose place it
+   * takes (see the `register` frame). Left out by an ordinary member.
+   */
+  intruder?: IntruderDeclaration;
 }
 
 /** Everything a `RelayClient` needs; nothing is defaulted at this level. */
@@ -155,7 +162,9 @@ export type RelayDisconnectCause = 'connect-failed' | 'handshake-failed' | 'conn
  *   (close code 4001).
  * - `room-expired`: the relay purged the room (close code 4002).
  * - `rejected`: the relay refused `register` or `auth` in a way a retry
- *   cannot fix. `PSEUDO_TAKEN` and `ROOM_FULL` answer `register`.
+ *   cannot fix. `PSEUDO_TAKEN` and `ROOM_FULL` answer `register`, as do the
+ *   refusals of an intruder's registration (`INVALID_INTRUDER_TARGET`,
+ *   `INTRUDER_ALREADY_PRESENT`, `ROLE_MISMATCH`).
  *   `INVALID_CHALLENGE_SIGNATURE` answering `auth` means the pseudo is bound
  *   to another identity key: for a newcomer, the pseudo is taken.
  * - `local-failure`: the challenge could not be answered (`sign` or
@@ -200,7 +209,10 @@ export type RelayConnectionState =
     }
   | { status: 'closed'; reason: RelayCloseReason };
 
-/** One participant of the room, as listed by a `presence` frame. */
+/**
+ * One participant of the room, as listed by a `presence` frame: its pseudo,
+ * whether it is connected, and its role (`member` when the frame omits it).
+ */
 export type RelayParticipant = Extract<RelayFrame, { type: 'presence' }>['participants'][number];
 
 /** An envelope delivered by the relay, with the relay-assigned `id` to acknowledge. */

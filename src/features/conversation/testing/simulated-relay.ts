@@ -2,8 +2,13 @@
  * In-memory relay for the tests of the conversation engine: one room that
  * speaks the real frame protocol to real relay clients, with the behaviour
  * of `RoomRelay` that matters to a conversation (signed registration, key
- * bundles with one-time prekey consumption, envelope queue, delivery on
- * authentication, acknowledgement, presence, session replacement).
+ * bundles with one-time prekey consumption, identity keys, envelope queue,
+ * delivery on authentication, acknowledgement, presence with roles, session
+ * replacement, and the malicious mode an intruder's registration starts,
+ * decided by the very rule the real relay applies). It answers a server-view
+ * subscription with a snapshot of what it holds and sends no server-view
+ * event: enough to plug a server-view store on an engine; the events are
+ * tested against the real relay.
  *
  * It also offers what a test needs and a real relay does not: inspection of
  * the queue, forced disconnections, lost answers, ignored acknowledgements,
@@ -21,9 +26,11 @@ import {
   clientFrameSchema,
   type ClientFrame,
   type OneTimePrekey,
+  type ParticipantRole,
   type PrekeyBundle,
   type RelayErrorCode,
   type RelayFrame,
+  type ServerViewSnapshotFrame,
   type SignedPrekey,
 } from '../../../shared/frames.ts';
 import {
@@ -31,7 +38,10 @@ import {
   CLOSE_CODE_SESSION_REPLACED,
   MAX_FRAME_BYTES,
   MAX_PARTICIPANTS_PER_ROOM,
+  SERVER_VIEW_MAX_ENVELOPES,
+  SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
 } from '../../../shared/limits.ts';
+import { actualCounterpart, type Impersonation } from '../../../shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../../../shared/relay-auth.ts';
 import type {
   RelayRegistration,
@@ -47,6 +57,9 @@ interface Participant {
   identityKey: string;
   signedPrekey: SignedPrekey;
   oneTimePrekeys: OneTimePrekey[];
+  role: ParticipantRole;
+  /** Clock of the room when the pseudo was first registered. */
+  registeredAt: number;
 }
 
 /** An envelope waiting for its acknowledgement. */
@@ -93,6 +106,8 @@ function verifies(identityKey: string, message: Uint8Array, signature: string): 
 export class SimulatedRelay {
   private readonly participants = new Map<string, Participant>();
   private readonly connections = new Set<Connection>();
+  /** Malicious mode of the room; `null` until an intruder registers. */
+  private impersonation: Impersonation | null = null;
   private envelopes: QueuedEnvelope[] = [];
   private reachable = true;
   private ignoringAcknowledgements = false;
@@ -160,7 +175,8 @@ export class SimulatedRelay {
   /**
    * Lists the envelopes still waiting for an acknowledgement.
    *
-   * @param recipient - Restricts the list to one recipient.
+   * @param recipient - Restricts the list to the envelopes addressed to one
+   *   pseudo, whoever they are delivered to.
    * @returns The envelopes, oldest first.
    */
   queuedEnvelopes(recipient?: string): readonly QueuedEnvelope[] {
@@ -195,6 +211,15 @@ export class SimulatedRelay {
    */
   oneTimePrekeyCount(pseudo: string): number {
     return this.participants.get(pseudo)?.oneTimePrekeys.length ?? 0;
+  }
+
+  /**
+   * Returns the malicious mode of the room.
+   *
+   * @returns Who impersonates whom, or `null` while no intruder registered.
+   */
+  impersonationState(): Impersonation | null {
+    return this.impersonation;
   }
 
   /**
@@ -292,19 +317,24 @@ export class SimulatedRelay {
       identityKey: registration.identityKey,
       signedPrekey: registration.signedPrekey,
       oneTimePrekeys: [...registration.oneTimePrekeys],
+      role: 'member',
+      registeredAt: this.now(),
     });
     this.broadcastPresence();
   }
 
   /**
    * Serves the key bundle of a participant exactly as `bundle.request`
-   * does, deleting the one-time prekey it hands out.
+   * does, deleting the one-time prekey it hands out. In malicious mode the
+   * bundle served for the target to anyone but the intruder is the
+   * intruder's.
    *
    * @param pseudo - Pseudo whose bundle is wanted.
+   * @param requester - Pseudo that asks.
    * @returns The bundle, or `null` when the pseudo is not registered.
    */
-  serveBundle(pseudo: string): PrekeyBundle | null {
-    const target = this.participants.get(pseudo);
+  serveBundle(pseudo: string, requester: string): PrekeyBundle | null {
+    const target = this.participants.get(actualCounterpart(requester, pseudo, this.impersonation));
     if (target === undefined) {
       return null;
     }
@@ -338,6 +368,9 @@ export class SimulatedRelay {
   unregister(pseudo: string): void {
     this.disconnect(pseudo);
     this.participants.delete(pseudo);
+    if (this.impersonation?.intruder === pseudo || this.impersonation?.target === pseudo) {
+      this.impersonation = null;
+    }
     this.envelopes = this.envelopes.filter((envelope) => envelope.recipient !== pseudo);
     this.broadcastPresence();
   }
@@ -395,7 +428,16 @@ export class SimulatedRelay {
         this.send(connection, {
           type: 'bundle.response',
           pseudo: frame.pseudo,
-          bundle: this.serveBundle(frame.pseudo),
+          bundle: this.serveBundle(frame.pseudo, pseudo),
+        });
+        return;
+      case 'identity.request':
+        this.send(connection, {
+          type: 'identity.response',
+          pseudo: frame.pseudo,
+          identityKey:
+            this.participants.get(actualCounterpart(pseudo, frame.pseudo, this.impersonation))
+              ?.identityKey ?? null,
         });
         return;
       case 'envelope.send':
@@ -404,10 +446,69 @@ export class SimulatedRelay {
       case 'envelope.ack':
         if (!this.ignoringAcknowledgements) {
           this.envelopes = this.envelopes.filter(
-            (envelope) => envelope.id !== frame.id || envelope.recipient !== pseudo,
+            (envelope) => envelope.id !== frame.id || this.receiverOf(envelope) !== pseudo,
           );
         }
+        return;
+      case 'serverview.subscribe':
+        this.send(connection, this.serverViewSnapshot());
+        return;
+      case 'serverview.unsubscribe':
+        // No event is ever sent: there is nothing to stop.
+        return;
     }
+  }
+
+  /**
+   * Describes what the room holds, as the real relay answers a server-view
+   * subscription. No event follows it: its sequence number stays 0.
+   *
+   * @returns The snapshot frame: participants in registration order and the
+   *   most recent pending envelopes.
+   */
+  private serverViewSnapshot(): ServerViewSnapshotFrame {
+    const listed = this.envelopes.slice(-SERVER_VIEW_MAX_ENVELOPES);
+    return {
+      type: 'serverview.snapshot',
+      seq: 0,
+      at: this.now(),
+      room: {
+        createdAt: 0,
+        lastActivityAt: 0,
+        impersonationTarget: this.impersonation?.target ?? null,
+      },
+      participants: [...this.participants].map(([pseudo, participant]) => ({
+        pseudo,
+        role: participant.role,
+        identityKey: participant.identityKey,
+        signedPrekey: participant.signedPrekey,
+        oneTimePrekeyCount: participant.oneTimePrekeys.length,
+        oneTimePrekeyIds: participant.oneTimePrekeys.map(({ id }) => id),
+        registeredAt: participant.registeredAt,
+      })),
+      envelopes: listed.map((envelope) => ({
+        id: envelope.id,
+        sender: envelope.sender,
+        recipient: envelope.recipient,
+        payloadBytes: Math.floor((envelope.payload.length * 3) / 4),
+        receivedAt: this.now(),
+        payloadPreview: envelope.payload.slice(0, SERVER_VIEW_PAYLOAD_PREVIEW_CHARS),
+        payloadTruncated: envelope.payload.length > SERVER_VIEW_PAYLOAD_PREVIEW_CHARS,
+      })),
+      envelopeTotal: this.envelopes.length,
+      envelopesTruncated: this.envelopes.length > listed.length,
+    };
+  }
+
+  /**
+   * Tells which participant an envelope is delivered to.
+   *
+   * @param envelope - Queued envelope.
+   * @returns Its recipient, or the intruder for an envelope the malicious
+   *   mode redirects.
+   */
+  private receiverOf(envelope: QueuedEnvelope): string {
+    return actualCounterpart(envelope.sender, envelope.recipient, this.impersonation);
   }
 
   /**
@@ -441,12 +542,54 @@ export class SimulatedRelay {
       this.sendError(connection, 'ROOM_FULL');
       return;
     }
+    const target = frame.intruder?.target ?? null;
+    const refusal = this.checkRole(frame.pseudo, target, existing);
+    if (refusal !== null) {
+      this.sendError(connection, refusal);
+      return;
+    }
     this.participants.set(frame.pseudo, {
       identityKey: frame.identityKey,
       signedPrekey: frame.signedPrekey,
       oneTimePrekeys: [...frame.oneTimePrekeys],
+      role: target === null ? 'member' : 'intruder',
+      registeredAt: existing?.registeredAt ?? this.now(),
     });
+    if (target !== null) {
+      this.impersonation = { intruder: frame.pseudo, target };
+    }
     this.authenticate(connection, frame.pseudo, 'registered');
+  }
+
+  /**
+   * Checks the role a `register` frame asks for, with the refusals of the
+   * real relay.
+   *
+   * @param pseudo - Pseudo being registered.
+   * @param target - Target the frame declares as an intruder; `null` for a member.
+   * @param existing - Participant already registered under the pseudo, if any.
+   * @returns `null` when the registration may proceed, otherwise the error code.
+   */
+  private checkRole(
+    pseudo: string,
+    target: string | null,
+    existing: Participant | undefined,
+  ): RelayErrorCode | null {
+    if (existing !== undefined) {
+      const storedTarget =
+        this.impersonation?.intruder === pseudo ? this.impersonation.target : null;
+      return target === storedTarget ? null : 'ROLE_MISMATCH';
+    }
+    if (target === null) {
+      return null;
+    }
+    if (target === pseudo) {
+      return 'INVALID_INTRUDER_TARGET';
+    }
+    if (this.impersonation !== null) {
+      return 'INTRUDER_ALREADY_PRESENT';
+    }
+    return this.participants.has(target) ? null : 'INVALID_INTRUDER_TARGET';
   }
 
   /**
@@ -500,8 +643,10 @@ export class SimulatedRelay {
       pseudo,
       oneTimePrekeyCount: this.oneTimePrekeyCount(pseudo),
     });
-    for (const envelope of this.queuedEnvelopes(pseudo)) {
-      this.deliver(envelope);
+    for (const envelope of this.envelopes) {
+      if (this.receiverOf(envelope) === pseudo) {
+        this.deliver(envelope);
+      }
     }
     this.broadcastPresence();
   }
@@ -561,13 +706,15 @@ export class SimulatedRelay {
   }
 
   /**
-   * Sends an envelope to every connection of its recipient.
+   * Sends an envelope to every connection of the participant that receives
+   * it: its recipient, or the intruder in malicious mode.
    *
    * @param envelope - Envelope to deliver.
    */
   private deliver(envelope: QueuedEnvelope): void {
+    const receiver = this.receiverOf(envelope);
     for (const connection of this.connections) {
-      if (connection.pseudo === envelope.recipient) {
+      if (connection.pseudo === receiver) {
         this.send(connection, {
           type: 'envelope.deliver',
           id: envelope.id,
@@ -581,9 +728,10 @@ export class SimulatedRelay {
 
   /** Sends the list of participants to every authenticated connection. */
   private broadcastPresence(): void {
-    const participants = [...this.participants.keys()].map((pseudo) => ({
+    const participants = [...this.participants].map(([pseudo, { role }]) => ({
       pseudo,
       online: this.isOnline(pseudo),
+      role,
     }));
     for (const connection of this.connections) {
       if (connection.pseudo !== null) {

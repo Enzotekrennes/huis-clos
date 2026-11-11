@@ -5,7 +5,9 @@
  * `register` or `auth`), validates every incoming frame, paces outgoing
  * frames under the relay's rate limit, matches answers to pending requests,
  * and reconnects with a capped exponential backoff. It also carries the
- * server-view subscription, restored after each reconnection.
+ * server-view subscription, restored after each reconnection, and the
+ * declaration of the intruder of the interception demo, when the caller's
+ * registration material holds one.
  *
  * It carries no protocol logic and no React: payloads are opaque, keys are
  * public and in wire form, and the only secret operation, signing the
@@ -57,6 +59,9 @@ const FATAL_AUTH_ERROR_CODES: ReadonlySet<RelayErrorCode> = new Set<RelayErrorCo
   'ROOM_FULL',
   'INVALID_CHALLENGE_SIGNATURE',
   'INVALID_PREKEY_SIGNATURE',
+  'INVALID_INTRUDER_TARGET',
+  'INTRUDER_ALREADY_PRESENT',
+  'ROLE_MISMATCH',
 ]);
 
 /** Relay frame of a given type. */
@@ -70,6 +75,7 @@ type SessionFrame = RelayFrameOf<
   | 'presence'
   | 'envelope.deliver'
   | 'bundle.response'
+  | 'identity.response'
   | 'envelope.accepted'
   | 'prekeys.added'
   | 'serverview.snapshot'
@@ -140,6 +146,8 @@ export class RelayClient {
 
   /** Pending `bundle.request`, by requested pseudo. */
   private readonly pendingBundles = new Map<string, PendingRequest<PrekeyBundle | null>>();
+  /** Pending `identity.request`, by requested pseudo. */
+  private readonly pendingIdentities = new Map<string, PendingRequest<string | null>>();
   /** Pending `envelope.send`, by client identifier. */
   private readonly pendingEnvelopes = new Map<string, PendingRequest<AcceptedEnvelope>>();
   /** Pending `prekeys.add`, oldest first; the relay answers them in order. */
@@ -321,6 +329,35 @@ export class RelayClient {
       this.pendingBundles.set(pseudo, request);
       return () => {
         this.pendingBundles.delete(pseudo);
+      };
+    });
+  }
+
+  /**
+   * Requests the identity public key of a participant, to compute a safety
+   * number before any session exists with it.
+   *
+   * Unlike `requestBundle`, the request consumes none of that participant's
+   * one-time prekeys. A call for a pseudo whose answer is still awaited
+   * returns the same promise and sends nothing.
+   *
+   * @param pseudo - Participant whose identity key is requested.
+   * @returns The Ed25519 identity public key in base64url, or `null` when
+   *   the pseudo is not registered in the room. In a room with an intruder,
+   *   the key served for its target is the intruder's, as in the bundle.
+   *   Rejects with a `RelayClientError`: `NOT_CONNECTED`,
+   *   `OUTGOING_FRAME_INVALID` (malformed pseudo), `REQUEST_TIMEOUT`,
+   *   `CONNECTION_LOST` or `CLIENT_CLOSED`.
+   */
+  requestIdentityKey(pseudo: string): Promise<string | null> {
+    const pending = this.pendingIdentities.get(pseudo);
+    if (pending !== undefined) {
+      return pending.promise;
+    }
+    return this.submit<string | null>({ type: 'identity.request', pseudo }, (request) => {
+      this.pendingIdentities.set(pseudo, request);
+      return () => {
+        this.pendingIdentities.delete(pseudo);
       };
     });
   }
@@ -630,7 +667,7 @@ export class RelayClient {
       if (step === 'auth') {
         frame = { type: 'auth', pseudo, challengeSignature };
       } else {
-        const { identityKey, signedPrekey, oneTimePrekeys } = this.config.registration();
+        const { identityKey, signedPrekey, oneTimePrekeys, intruder } = this.config.registration();
         frame = {
           type: 'register',
           pseudo,
@@ -638,6 +675,7 @@ export class RelayClient {
           signedPrekey,
           oneTimePrekeys,
           challengeSignature,
+          ...(intruder === undefined ? {} : { intruder }),
         };
       }
     } catch (cause) {
@@ -699,6 +737,9 @@ export class RelayClient {
         return;
       case 'bundle.response':
         this.pendingBundles.get(frame.pseudo)?.resolve(frame.bundle);
+        return;
+      case 'identity.response':
+        this.pendingIdentities.get(frame.pseudo)?.resolve(frame.identityKey);
         return;
       case 'envelope.accepted':
         this.pendingEnvelopes

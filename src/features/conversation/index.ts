@@ -12,12 +12,17 @@
  * can be given, and the typed error. The interface imports from this file
  * only.
  *
- * Not here: fingerprint computation, the intruder role and the key-theft
- * attacker; the engine only gives them access to identity keys, to the
- * serialized session state and to the associated data of a session.
+ * Not here: fingerprint computation, the verification store and the
+ * key-theft attacker; the engine only gives them access to identity keys
+ * (with or without a session), to the serialized session state and to the
+ * associated data of a session. The intruder of the interception demo is
+ * this same engine, started with the `intruder` option. The server view is
+ * not here either: the engine only hands out, with `getServerViewRelay`,
+ * the part of its relay connection a server-view store plugs on.
  *
  * @packageDocumentation
  */
+export type { ParticipantRole } from '../../shared/frames.ts';
 export { MAX_MESSAGE_TIMESTAMP_MS, type IdentityLockManager } from '../keystore/index.ts';
 export {
   INITIAL_HEADER_LENGTH,
@@ -65,6 +70,7 @@ export type {
   ConversationVerification,
   EngineCloseReason,
   EngineConnection,
+  EngineServerViewRelay,
   HeldEnvelope,
   MessageFailure,
   MessageStatus,

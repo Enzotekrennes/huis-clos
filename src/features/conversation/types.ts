@@ -9,9 +9,10 @@
 import type { DoubleRatchetErrorCode } from '../../protocol/double-ratchet/index.ts';
 import type { Ed25519PublicKey, RandomSource } from '../../protocol/primitives/index.ts';
 import type { X3dhErrorCode } from '../../protocol/x3dh/index.ts';
-import type { RelayErrorCode } from '../../shared/frames.ts';
+import type { ParticipantRole, RelayErrorCode } from '../../shared/frames.ts';
 import type { IdentityLockManager, TabIdentity, TabIdentityStorage } from '../keystore/index.ts';
 import type {
+  RelayClient,
   RelayClientErrorCode,
   RelayClock,
   RelayDisconnectCause,
@@ -52,7 +53,51 @@ export interface ConversationEngineOptions {
    * the first tab's connection (`session-replaced`).
    */
   readonly locks?: IdentityLockManager | null;
+  /**
+   * Makes this tab the intruder of the interception demo. Left out, the tab
+   * is an ordinary member.
+   *
+   * Given, the pseudo is registered with the role `intruder`, which puts the
+   * room in its explicit malicious mode: the relay serves this tab's public
+   * keys to whoever asks for the target's, and delivers here the envelopes
+   * the others address to the target. The engine itself behaves as any
+   * other: it holds its own keys only and decrypts with the normal protocol
+   * what was, unknowingly, encrypted for it.
+   *
+   * Only sent when the relay does not know the pseudo yet; a reloaded tab
+   * re-authenticates and keeps the role the relay stored. `start()` throws
+   * `INVALID_PEER`, and nothing is created, when the target is not a
+   * well-formed pseudo or is the pseudo of this tab. The relay refuses the
+   * registration, which closes the engine with the reason `rejected` and
+   * erases the keys just created, when the target is not registered in the
+   * room (`INVALID_INTRUDER_TARGET`) and when the room already has an
+   * intruder (`INTRUDER_ALREADY_PRESENT`).
+   */
+  readonly intruder?: {
+    /** Pseudo of the participant, already registered in the room, to impersonate. */
+    readonly target: string;
+  };
 }
+
+/**
+ * What the engine hands out of its relay connection for the server view: the
+ * connection state, the server-view frames and the subscription, and nothing
+ * else. It gives no access to envelopes, key bundles, registration or keys.
+ *
+ * It has the shape the server-view store expects of a relay
+ * (`ServerViewRelay`), so it can be passed to `new ServerViewStore(…)` as
+ * is. The type is derived from the relay client, not from the server view:
+ * the engine does not depend on that feature.
+ */
+export type EngineServerViewRelay = Pick<
+  RelayClient,
+  | 'getState'
+  | 'onState'
+  | 'onServerViewSnapshot'
+  | 'onServerViewEvent'
+  | 'subscribeServerView'
+  | 'unsubscribeServerView'
+>;
 
 /**
  * Why the engine stopped for good. A new engine is needed afterwards.
@@ -65,7 +110,10 @@ export interface ConversationEngineOptions {
  * - `room-full`: the room already has its maximum number of participants.
  * - `room-expired`: the relay purged the room after its inactivity delay.
  * - `session-replaced`: the same identity connected from another tab or a reload.
- * - `rejected`: the relay refused the identity for another reason.
+ * - `rejected`: the relay refused the identity for another reason; `code`
+ *   says which, among them the refusals of an intruder's registration
+ *   (`INVALID_INTRUDER_TARGET`, `INTRUDER_ALREADY_PRESENT`, `ROLE_MISMATCH`).
+ *   Keys created by this attempt were erased.
  * - `left`: `leave()` was called; local data of the identity was erased.
  * - `stopped`: `stop()` was called; local data is kept.
  * - `failed`: the engine could not start or lost its local storage.
@@ -114,6 +162,14 @@ export interface RoomParticipant {
   readonly online: boolean;
   /** `true` for the local identity. */
   readonly isSelf: boolean;
+  /**
+   * Role the relay announces for the participant: `intruder` for the third
+   * participant of the interception demo, to keep out of the choice of a
+   * correspondent, `member` for everyone else. The engine always sets it;
+   * the field is optional only so that a participant described without a
+   * role, as before roles existed, is still valid, and reads as a `member`.
+   */
+  readonly role?: ParticipantRole;
 }
 
 /**

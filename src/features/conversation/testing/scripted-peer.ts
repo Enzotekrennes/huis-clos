@@ -151,7 +151,7 @@ export class ScriptedPeer {
    * @throws {Error} When the recipient is not registered.
    */
   private openSession(peer: string): EngineSession {
-    const bundle = this.relay.serveBundle(peer);
+    const bundle = this.relay.serveBundle(peer, this.pseudo);
     if (bundle === null) {
       throw new Error(`${peer} is not registered on the simulated relay`);
     }

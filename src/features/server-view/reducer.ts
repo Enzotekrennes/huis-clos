@@ -252,24 +252,47 @@ function recordActivity(snapshot: ServerViewSnapshot, lastActivityAt: number): S
 }
 
 /**
+ * Records the target of the room's intruder in the view.
+ *
+ * @param snapshot - Current view.
+ * @param target - Pseudo the relay wrote in the room row.
+ * @returns The new view; the view it was given when it already holds that
+ *   target.
+ */
+function startImpersonation(snapshot: ServerViewSnapshot, target: string): ServerViewReduction {
+  if (snapshot.room.impersonationTarget === target) {
+    return unchanged(snapshot);
+  }
+  return {
+    snapshot: { ...snapshot, room: { ...snapshot.room, impersonationTarget: target } },
+    resync: false,
+  };
+}
+
+/**
  * Empties the tables of the view after the relay purged the room.
  *
  * @param snapshot - Current view.
- * @returns The view without participants or envelopes; the view it was given
- *   when it was already empty.
+ * @returns The view without participants, envelopes or intruder's target;
+ *   the view it was given when it was already empty.
  */
 function purgeRoom(snapshot: ServerViewSnapshot): ServerViewReduction {
+  const hadIntruder = typeof snapshot.room.impersonationTarget === 'string';
   if (
     snapshot.participants.length === 0 &&
     snapshot.envelopes.length === 0 &&
     snapshot.envelopeTotal === 0 &&
-    !snapshot.envelopesTruncated
+    !snapshot.envelopesTruncated &&
+    !hadIntruder
   ) {
     return unchanged(snapshot);
   }
   return {
     snapshot: {
       ...snapshot,
+      // Left as it was in a view that never held a target: a room row
+      // without the field stays without it.
+      ...(hadIntruder ? { room: { ...snapshot.room, impersonationTarget: null } } : {}),
       participants: [],
       envelopes: [],
       envelopeTotal: 0,
@@ -282,8 +305,10 @@ function purgeRoom(snapshot: ServerViewSnapshot): ServerViewReduction {
 /**
  * Applies one relay event to the view. Pure: the input is never modified.
  *
- * Deliveries and connection events change no table and leave the view as it
- * is; they only matter to the journal.
+ * Deliveries, served identity keys and connection events change no table and
+ * leave the view as it is; they only matter to the journal. A served bundle
+ * takes its one-time prekey out of the stock of the participant whose bundle
+ * was really served: the intruder's when the event reports a swap.
  *
  * @param snapshot - View before the event.
  * @param event - What the relay did, from a `serverview.event` frame whose
@@ -312,7 +337,7 @@ export function applyServerViewEvent(
         return { ...participant, oneTimePrekeyIds, oneTimePrekeyCount: oneTimePrekeyIds.length };
       });
     case 'bundle.served':
-      return changeParticipant(snapshot, event.target, (participant) => {
+      return changeParticipant(snapshot, event.substitutedBy ?? event.target, (participant) => {
         if (event.oneTimePrekeyId === null) {
           return participant;
         }
@@ -330,8 +355,11 @@ export function applyServerViewEvent(
       return removeEnvelope(snapshot, event.id);
     case 'room.activity':
       return recordActivity(snapshot, event.lastActivityAt);
+    case 'impersonation.started':
+      return startImpersonation(snapshot, event.target);
     case 'room.purged':
       return purgeRoom(snapshot);
+    case 'identity.served':
     case 'envelope.delivered':
     case 'connection.opened':
     case 'connection.closed':

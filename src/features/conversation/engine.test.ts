@@ -65,8 +65,8 @@ describe('starting', () => {
     const { alice, bob } = await openAliceAndBob(room);
 
     expect(alice.engine.getState().participants).toEqual([
-      { pseudo: 'Alice', online: true, isSelf: true },
-      { pseudo: 'Bob', online: true, isSelf: false },
+      { pseudo: 'Alice', online: true, isSelf: true, role: 'member' },
+      { pseudo: 'Bob', online: true, isSelf: false, role: 'member' },
     ]);
     expect(conversation(alice, 'Bob')).toMatchObject({
       hasSession: false,
@@ -173,6 +173,7 @@ describe('conversation', () => {
       pseudo: 'Bob',
       online: false,
       isSelf: false,
+      role: 'member',
     });
 
     await alice.engine.sendMessage('Bob', 'premier message');

@@ -1,13 +1,18 @@
 /**
  * Wire form of the relay's rows for the server view.
  *
- * Exposes the row shapes read from the room database and the two pure
+ * Exposes the row shapes read from the room database, the two pure
  * functions that turn a `participants` row and an `envelopes` row into what
- * `serverview.snapshot` and `serverview.event` frames carry. The snapshot and
+ * `serverview.snapshot` and `serverview.event` frames carry, and the reading
+ * of the `role` column that the presence frames share. The snapshot and
  * the events go through the same functions, so both describe a row the same
  * way. Nothing here reads the database, decodes a payload or sends a frame.
  */
-import type { ServerViewEnvelope, ServerViewParticipant } from '../src/shared/frames.ts';
+import type {
+  ParticipantRole,
+  ServerViewEnvelope,
+  ServerViewParticipant,
+} from '../src/shared/frames.ts';
 import { SERVER_VIEW_PAYLOAD_PREVIEW_CHARS } from '../src/shared/limits.ts';
 
 /** Columns of `participants` shown by the server view. */
@@ -32,6 +37,17 @@ export interface ServerViewEnvelopeRow {
 }
 
 /**
+ * Reads the `role` column of a `participants` row.
+ *
+ * @param role - Stored value; the column only holds `member` or `intruder`
+ *   (CHECK constraint).
+ * @returns The role in wire form; anything but `intruder` reads as `member`.
+ */
+export function toParticipantRole(role: string): ParticipantRole {
+  return role === 'intruder' ? 'intruder' : 'member';
+}
+
+/**
  * Describes a stored participant for the server view.
  *
  * @param row - Row of `participants`.
@@ -45,8 +61,7 @@ export function toServerViewParticipant(
 ): ServerViewParticipant {
   return {
     pseudo: row.pseudo,
-    // The column only holds these two values (CHECK constraint).
-    role: row.role === 'intruder' ? 'intruder' : 'member',
+    role: toParticipantRole(row.role),
     identityKey: row.identity_key,
     signedPrekey: {
       id: row.signed_prekey_id,

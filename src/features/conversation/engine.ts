@@ -13,7 +13,9 @@
  * Every operation that reads or writes a session runs in one serial queue,
  * so two messages never advance the same ratchet state concurrently. Full
  * educational traces stay in memory; only their public part is persisted.
- * Fingerprints, the intruder role and the key-theft attacker are not here.
+ * Fingerprints and the key-theft attacker are not here. The intruder of the
+ * interception demo is this same engine: the `intruder` option only changes
+ * what it declares when it registers, and the relay does the rest.
  *
  * Two things a correspondent or another tab could otherwise impose are
  * bounded here. Time: the sending time a message declares is kept at most
@@ -24,6 +26,8 @@
  * the lock held is refused instead of taking the identity over.
  */
 import {
+  asEd25519PublicKey,
+  base64UrlToBytes,
   ed25519Sign,
   bytesToBase64Url,
   constantTimeEqual,
@@ -108,6 +112,7 @@ import type {
   ConversationState,
   EngineCloseReason,
   EngineConnection,
+  EngineServerViewRelay,
   HeldEnvelope,
   MessageFailure,
   RoomParticipant,
@@ -211,6 +216,26 @@ function createBareRecord<Value>(): Record<string, Value> {
 }
 
 /**
+ * Builds what the engine hands out of its relay client for the server view:
+ * an object limited to the connection state, the server-view frames and the
+ * subscription. The client itself is not handed out, so nothing else of it
+ * (envelopes, key bundles, registration) can be reached through the result.
+ *
+ * @param relay - Relay client of the engine.
+ * @returns A frozen object whose six functions call the client's.
+ */
+function toServerViewRelay(relay: RelayClient): EngineServerViewRelay {
+  return Object.freeze<EngineServerViewRelay>({
+    getState: () => relay.getState(),
+    onState: (listener) => relay.onState(listener),
+    onServerViewSnapshot: (listener) => relay.onServerViewSnapshot(listener),
+    onServerViewEvent: (listener) => relay.onServerViewEvent(listener),
+    subscribeServerView: (onSent) => relay.subscribeServerView(onSent),
+    unsubscribeServerView: () => relay.unsubscribeServerView(),
+  });
+}
+
+/**
  * Inserts a message at its place: after every message whose timestamp is
  * lower or equal, so equal timestamps keep their order of arrival.
  *
@@ -244,6 +269,8 @@ export class ConversationEngine {
   private database: KeystoreDatabase | null = null;
   private keys: RecipientPrivateKeys | null = null;
   private relay: RelayClient | null = null;
+  /** What `getServerViewRelay` hands out of `relay`; built with it, once. */
+  private serverViewRelay: EngineServerViewRelay | null = null;
 
   /** Lock manager of the tab; `null` when nothing can lock the identity. */
   private readonly lockManager: IdentityLockManager | null;
@@ -366,8 +393,11 @@ export class ConversationEngine {
    *   reported through the state.
    * @throws {ConversationError} `ALREADY_STARTED` on a second call,
    *   `ENGINE_CLOSED` after `stop()` or `leave()`;
-   *   `STORAGE_FAILED` or `CORRUPT_LOCAL_DATA` when the key store cannot be
-   *   opened or read, in which case the engine is closed with reason `failed`.
+   *   `INVALID_PEER` when the engine was given an intruder's target that is
+   *   not a well-formed pseudo or is its own pseudo, before anything is
+   *   locked, created or sent; `STORAGE_FAILED` or `CORRUPT_LOCAL_DATA` when
+   *   the key store cannot be opened or read. In those last three cases the
+   *   engine is closed with reason `failed`.
    * @remarks Requests a Web Lock, held until the engine closes; writes
    *   private keys to IndexedDB on first use, remembers the tab identity in
    *   `sessionStorage`, and opens a WebSocket.
@@ -383,6 +413,7 @@ export class ConversationEngine {
     this.started = true;
     this.setConnection({ status: 'starting' });
     try {
+      this.assertIntruderTarget();
       // Claimed here, synchronously, rather than inside the queued operation:
       // an engine of this tab that is stopping then sees this claim before it
       // gives the lock back, and hands it over instead of freeing it.
@@ -555,6 +586,77 @@ export class ConversationEngine {
   }
 
   /**
+   * Returns the identity public key to compute a safety number with, for a
+   * correspondent with or without a session.
+   *
+   * With a session it is the key of that session: the one messages are
+   * really encrypted for. Without one, the relay is asked which key it
+   * announces for the pseudo right now, which consumes none of the
+   * correspondent's one-time prekeys. Either way the key comes from the
+   * relay and is not to be trusted before the safety numbers were compared:
+   * in a room with an intruder, the key announced for its target is the
+   * intruder's.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns The key, or `null` when there is no session and the pseudo is
+   *   not registered in the room.
+   * @throws {ConversationError} `NOT_STARTED`, `ENGINE_CLOSED`,
+   *   `INVALID_PEER`; without a session: `RELAY_OFFLINE` when the relay is
+   *   not reachable, `RELAY_FAILURE` when it does not answer.
+   * @remarks Without a session, sends an `identity.request` frame. Nothing
+   *   is stored, and no session is opened.
+   */
+  async requestPeerIdentityKey(peer: string): Promise<Ed25519PublicKey | null> {
+    const { relay } = this.live();
+    if (!pseudoSchema.safeParse(peer).success || peer === this.identity.pseudo) {
+      throw new ConversationError(
+        'INVALID_PEER',
+        'Cannot look up the identity key: the correspondent must be another participant of the room, named by a valid pseudo.',
+      );
+    }
+    const sessionKey = this.getPeerIdentityKey(peer);
+    if (sessionKey !== null) {
+      return sessionKey;
+    }
+    if (relay.getState().status !== 'online') {
+      throw new ConversationError(
+        'RELAY_OFFLINE',
+        `Cannot look up the identity key of "${peer}": the relay is not reachable. Retry once reconnected.`,
+      );
+    }
+    try {
+      const identityKey = await relay.requestIdentityKey(peer);
+      return identityKey === null ? null : asEd25519PublicKey(base64UrlToBytes(identityKey));
+    } catch (cause) {
+      if (cause instanceof RelayClientError && TRANSIENT_SEND_FAILURES.has(cause.code)) {
+        throw new ConversationError(
+          'RELAY_OFFLINE',
+          `Cannot look up the identity key of "${peer}": the relay connection dropped. Retry once reconnected.`,
+          { cause },
+        );
+      }
+      throw toConversationError(cause);
+    }
+  }
+
+  /**
+   * Returns the identity key the visitor last verified for a correspondent,
+   * as stored with the session.
+   *
+   * It tells a conversation that was never verified from one whose verified
+   * key was replaced: with a verification status `unverified`, a non-null
+   * value means the correspondent's identity key changed since it was
+   * verified, and the value is the key that had been verified.
+   *
+   * @param peer - Pseudo of the correspondent.
+   * @returns The key; `null` without a session, when the correspondent was
+   *   never verified, and once the verification was withdrawn.
+   */
+  getVerifiedIdentityKey(peer: string): Ed25519PublicKey | null {
+    return this.conversations.get(peer)?.verifiedIdentityKey ?? null;
+  }
+
+  /**
    * Returns the serialized Double Ratchet state of the session with a
    * correspondent, as the key-theft simulation copies it.
    *
@@ -581,6 +683,38 @@ export class ConversationEngine {
   getSessionAssociatedData(peer: string): Uint8Array | null {
     const session = this.conversations.get(peer)?.session ?? null;
     return session === null ? null : Uint8Array.from(session.associatedData);
+  }
+
+  // --- Server view ---------------------------------------------------------
+
+  /**
+   * Returns what a server-view store needs of the engine's relay connection,
+   * so the server view rides on the one authenticated connection of the tab
+   * instead of opening a second one: `new ServerViewStore(relay)`.
+   *
+   * Read-only access to the connection state and to the server-view frames,
+   * plus the subscription itself; envelopes, key bundles, registration and
+   * keys are out of reach through it.
+   *
+   * It is `null` until `start()` has restored the local state and created
+   * the relay client, which happens just before the state `connecting`
+   * (attempt 0) is published: a listener that reads the accessor on each
+   * state snapshot gets the object from the first snapshot whose connection
+   * is `connecting`, and gets the same object for as long as the engine
+   * lives, reconnections included. It is `null` again as soon as the engine
+   * closes, whatever the reason (the `closed` snapshot is already published
+   * with `null`), and it stays `null` for an engine that never got to create
+   * its client (identity in use in another tab, failed start).
+   *
+   * One relay connection carries one server-view subscription, which is not
+   * counted per caller: plug a single `ServerViewStore` on this object.
+   * With two, the first one stopped would end the view of the other.
+   *
+   * @returns The access, or `null` before the relay client exists and after
+   *   the engine closed.
+   */
+  getServerViewRelay(): EngineServerViewRelay | null {
+    return this.closed ? null : this.serverViewRelay;
   }
 
   // --- Capricious network --------------------------------------------------
@@ -649,6 +783,28 @@ export class ConversationEngine {
   }
 
   // --- Start-up ------------------------------------------------------------
+
+  /**
+   * Refuses to start as an intruder whose target the relay could only
+   * refuse: checked first, so that no key is created for a registration that
+   * cannot succeed. Whether the target is registered in the room is for the
+   * relay to say.
+   *
+   * @throws {ConversationError} `INVALID_PEER` when the target is not a
+   *   well-formed pseudo or is the pseudo of this tab.
+   */
+  private assertIntruderTarget(): void {
+    const target = this.options.intruder?.target;
+    if (target === undefined) {
+      return;
+    }
+    if (!pseudoSchema.safeParse(target).success || target === this.identity.pseudo) {
+      throw new ConversationError(
+        'INVALID_PEER',
+        'Cannot start as the intruder: its target must be another participant of the room, named by a valid pseudo. Nothing was created, stored or sent.',
+      );
+    }
+  }
 
   /**
    * Opens the key store, loads or creates the identity keys and restores
@@ -789,6 +945,7 @@ export class ConversationEngine {
         : { createSocket: this.options.createSocket }),
     });
     this.relay = relay;
+    this.serverViewRelay = toServerViewRelay(relay);
     relay.onState((state) => {
       this.handleRelayState(state);
     });
@@ -808,11 +965,14 @@ export class ConversationEngine {
    * Builds the public material the relay client publishes with `register`.
    *
    * @returns Identity key, signed prekey and the one-time prekeys in stock,
-   *   in wire form. Public keys and signatures only.
+   *   in wire form, with the declaration of the intruder when the engine was
+   *   given one. Public keys and signatures only.
    */
   private registration(): RelayRegistration {
     const published = toPublishedKeys(this.requireKeys());
+    const { intruder } = this.options;
     return {
+      ...(intruder === undefined ? {} : { intruder: { target: intruder.target } }),
       identityKey: bytesToBase64Url(published.identityKey),
       signedPrekey: {
         id: published.signedPrekey.id,
@@ -922,8 +1082,9 @@ export class ConversationEngine {
   }
 
   /**
-   * Records who is in the room and restores the conversation of each
-   * participant, so the interface has an entry for everyone.
+   * Records who is in the room, with the role of each participant, and
+   * restores the conversation of each one, so the interface has an entry
+   * for everyone.
    *
    * @param participants - Participants announced by the relay.
    */
@@ -935,6 +1096,7 @@ export class ConversationEngine {
       pseudo: participant.pseudo,
       online: participant.online,
       isSelf: participant.pseudo === this.identity.pseudo,
+      role: participant.role ?? 'member',
     }));
     this.publish();
     this.runInBackground(async () => {
@@ -1841,7 +2003,8 @@ export class ConversationEngine {
  *
  * @param options - Room and pseudo of the tab; optionally an IndexedDB
  *   implementation, a tab storage, a clock, a random source, the relay URL
- *   and a socket factory. Everything optional defaults to the browser's.
+ *   and a socket factory, which all default to the browser's, and the
+ *   declaration that makes the tab the intruder of the interception demo.
  * @returns The engine.
  */
 export function createConversationEngine(options: ConversationEngineOptions): ConversationEngine {

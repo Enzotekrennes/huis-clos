@@ -12,6 +12,13 @@
  * a snapshot read from the tables, then one event per action, built from the
  * values the action wrote or deleted. Events are sent, never stored.
  *
+ * A room may be put in an explicit malicious mode for the interception demo:
+ * a participant registers with the role `intruder` and names its target.
+ * From then on the relay serves the intruder's public keys in place of the
+ * target's and delivers to the intruder what the others address to the
+ * target (rule in `src/shared/impersonation.ts`). The mode is written in the
+ * room's own tables and every swap is reported to the server view.
+ *
  * The relay holds no private key and never decodes an envelope payload. It
  * logs event names and error codes only: no payload, key, pseudo, room
  * identifier or network address.
@@ -46,10 +53,12 @@ import {
   ROOM_INACTIVITY_TTL_MS,
   SERVER_VIEW_MAX_ENVELOPES,
 } from '../src/shared/limits.ts';
+import { actualCounterpart, type Impersonation } from '../src/shared/impersonation.ts';
 import { encodeChallengeMessage, encodeSignedPrekeyMessage } from '../src/shared/relay-auth.ts';
 import { consumeRateLimit } from './rate-limit.ts';
 import {
   type ServerViewParticipantRow,
+  toParticipantRole,
   toServerViewEnvelope,
   toServerViewParticipant,
 } from './server-view.ts';
@@ -74,6 +83,7 @@ const SCHEMA_SQL = `
     -- X25519 public key and its Ed25519 signature by identity_key.
     signed_prekey TEXT NOT NULL,
     signed_prekey_signature TEXT NOT NULL,
+    -- Set by the first registration and never changed. At most one intruder.
     role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'intruder')),
     -- Unix milliseconds.
     registered_at INTEGER NOT NULL
@@ -97,6 +107,8 @@ const SCHEMA_SQL = `
     id TEXT NOT NULL UNIQUE,
     sender TEXT NOT NULL,
     recipient TEXT NOT NULL,
+    -- The recipient column holds the pseudo the sender addressed, also when
+    -- the malicious mode delivers the envelope to the intruder instead.
     -- Sender-chosen identifier: a resend does not create a second row.
     client_id TEXT NOT NULL,
     -- Message header and ciphertext, opaque to the relay.
@@ -113,7 +125,8 @@ const SCHEMA_SQL = `
     created_at INTEGER NOT NULL,
     -- Unix milliseconds; the room is purged 24 hours after this instant.
     last_activity_at INTEGER NOT NULL,
-    -- Pseudo whose bundle is swapped in the interception demo; unused yet.
+    -- Pseudo the room's intruder impersonates; NULL while there is no
+    -- intruder. Written once, when the intruder registers.
     impersonation_target TEXT
   );
 `;
@@ -148,6 +161,7 @@ type ConnectionState = z.infer<typeof connectionStateSchema>;
 /** Columns of `participants` read by the relay. */
 interface ParticipantRow extends Record<string, SqlStorageValue> {
   pseudo: string;
+  role: string;
   identity_key: string;
   signed_prekey_id: number;
   signed_prekey: string;
@@ -542,6 +556,9 @@ export class RoomRelay extends DurableObject<Env> {
       case 'bundle.request':
         this.handleBundleRequest(ws, pseudo, frame.pseudo, now);
         return;
+      case 'identity.request':
+        this.handleIdentityRequest(ws, pseudo, frame.pseudo, now);
+        return;
       case 'envelope.send':
         this.handleEnvelopeSend(ws, pseudo, frame, now);
         return;
@@ -565,15 +582,22 @@ export class RoomRelay extends DurableObject<Env> {
    * bound to that key. Registering again with the same key replaces the
    * signed prekey and the one-time prekeys.
    *
+   * A frame that declares an intruder registers the pseudo with the role
+   * `intruder` and writes its target in the room row: the malicious mode of
+   * the room starts there. The role and the target are those of the first
+   * registration for good; registering again must state the same ones.
+   *
    * @param ws - Socket to authenticate.
    * @param connection - State of that socket.
    * @param frame - Validated `register` frame.
    * @param now - Current time, Unix milliseconds.
    * @remarks Answers `registered`, or an error: `ALREADY_AUTHENTICATED`,
    *   `INVALID_CHALLENGE_SIGNATURE`, `INVALID_PREKEY_SIGNATURE`,
-   *   `PSEUDO_TAKEN` (bound to another key; nothing is replaced), `ROOM_FULL`.
-   *   Writes `participants` and `one_time_prekeys`, and reports the stored
-   *   row to the server-view subscribers.
+   *   `PSEUDO_TAKEN` (bound to another key; nothing is replaced), `ROOM_FULL`,
+   *   `ROLE_MISMATCH`, `INVALID_INTRUDER_TARGET`, `INTRUDER_ALREADY_PRESENT`.
+   *   Writes `participants` and `one_time_prekeys`, plus `room_meta` for a
+   *   new intruder, and reports the stored row, then the start of the
+   *   malicious mode, to the server-view subscribers.
    */
   private handleRegister(
     ws: WebSocket,
@@ -613,6 +637,15 @@ export class RoomRelay extends DurableObject<Env> {
       sendError(ws, 'ROOM_FULL', 'The room has reached its maximum number of participants.');
       return;
     }
+    const target = frame.intruder?.target ?? null;
+    const refusal = this.checkRole(frame.pseudo, target, existing);
+    if (refusal !== null) {
+      sendError(ws, refusal.code, refusal.message);
+      return;
+    }
+    // Only a first registration as an intruder starts the malicious mode: a
+    // repeated one was checked to state the target already written.
+    const startsImpersonation = target !== null && existing === undefined;
 
     const { sql } = this.ctx.storage;
     const stored = this.ctx.storage.transactionSync(() => {
@@ -620,8 +653,8 @@ export class RoomRelay extends DurableObject<Env> {
         .exec<ServerViewParticipantRow>(
           `INSERT INTO participants
              (pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature,
-              registered_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+              role, registered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (pseudo) DO UPDATE SET
              signed_prekey_id = excluded.signed_prekey_id,
              signed_prekey = excluded.signed_prekey,
@@ -633,10 +666,23 @@ export class RoomRelay extends DurableObject<Env> {
           frame.signedPrekey.id,
           frame.signedPrekey.publicKey,
           frame.signedPrekey.signature,
+          target === null ? 'member' : 'intruder',
           now,
         )
         .one();
       sql.exec('DELETE FROM one_time_prekeys WHERE pseudo = ?', frame.pseudo);
+      if (startsImpersonation) {
+        // The room row exists on any connection the relay accepted; the
+        // insertion only covers a room whose row would be missing.
+        sql.exec(
+          `INSERT INTO room_meta (id, created_at, last_activity_at, impersonation_target)
+           VALUES (1, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET impersonation_target = excluded.impersonation_target`,
+          now,
+          now,
+          target,
+        );
+      }
       return {
         row,
         oneTimePrekeyIds: this.insertOneTimePrekeys(frame.pseudo, frame.oneTimePrekeys),
@@ -651,8 +697,69 @@ export class RoomRelay extends DurableObject<Env> {
       },
       now,
     );
+    if (startsImpersonation) {
+      this.emitServerViewEvent(
+        { kind: 'impersonation.started', intruder: frame.pseudo, target },
+        now,
+      );
+    }
 
     this.authenticate(ws, connection, frame.pseudo, 'registered', now);
+  }
+
+  /**
+   * Checks the role a `register` frame asks for against what the room holds.
+   *
+   * @param pseudo - Pseudo being registered.
+   * @param target - Target the frame declares as an intruder; `null` for an
+   *   ordinary member.
+   * @param existing - Row already stored for the pseudo, when it registers
+   *   again with the same identity key.
+   * @returns `null` when the registration may proceed, otherwise the error
+   *   to answer: `ROLE_MISMATCH` when a registered pseudo states another role
+   *   or target than its first registration; for a new intruder,
+   *   `INVALID_INTRUDER_TARGET` when it targets itself or a pseudo that is
+   *   not registered, `INTRUDER_ALREADY_PRESENT` when the room has one.
+   */
+  private checkRole(
+    pseudo: string,
+    target: string | null,
+    existing: ParticipantRow | undefined,
+  ): { code: RelayErrorCode; message: string } | null {
+    const impersonation = this.readImpersonation();
+    if (existing !== undefined) {
+      const storedTarget = impersonation?.intruder === pseudo ? impersonation.target : null;
+      const statedRole = target === null ? 'member' : 'intruder';
+      if (statedRole !== toParticipantRole(existing.role) || target !== storedTarget) {
+        return {
+          code: 'ROLE_MISMATCH',
+          message: 'This pseudo was first registered with another role or another target.',
+        };
+      }
+      return null;
+    }
+    if (target === null) {
+      return null;
+    }
+    if (target === pseudo) {
+      return {
+        code: 'INVALID_INTRUDER_TARGET',
+        message: 'An intruder cannot impersonate itself.',
+      };
+    }
+    if (impersonation !== null) {
+      return {
+        code: 'INTRUDER_ALREADY_PRESENT',
+        message: 'The room already has an intruder.',
+      };
+    }
+    if (this.findParticipant(target) === undefined) {
+      return {
+        code: 'INVALID_INTRUDER_TARGET',
+        message: 'The target of the intruder is not registered in the room.',
+      };
+    }
+    return null;
   }
 
   /**
@@ -728,7 +835,10 @@ export class RoomRelay extends DurableObject<Env> {
    * @remarks Closes any older connection of the same pseudo with
    *   `SESSION_REPLACED`, sends the confirmation, delivers the pending
    *   envelopes in arrival order, then broadcasts presence. Reports the
-   *   replaced and the new connection to the server-view subscribers.
+   *   replaced and the new connection to the server-view subscribers. In
+   *   malicious mode the pending envelopes of the intruder include those
+   *   the others addressed to its target, and the target is delivered only
+   *   what the intruder itself sent it.
    */
   private authenticate(
     ws: WebSocket,
@@ -774,15 +884,22 @@ export class RoomRelay extends DurableObject<Env> {
       now,
     );
 
+    const impersonation = this.readImpersonation();
+    // Rows that may be for this pseudo: those addressed to it and, for the
+    // intruder, those addressed to its target. The rule then keeps the ones
+    // this pseudo really receives.
     const pending = this.ctx.storage.sql
       .exec<EnvelopeRow>(
         `SELECT id, sender, recipient, payload, received_at FROM envelopes
-         WHERE recipient = ? ORDER BY seq`,
+         WHERE recipient = ? OR recipient = ? ORDER BY seq`,
         pseudo,
+        impersonation?.intruder === pseudo ? impersonation.target : pseudo,
       )
       .toArray();
     for (const envelope of pending) {
-      this.deliver(envelope, now);
+      if (actualCounterpart(envelope.sender, envelope.recipient, impersonation) === pseudo) {
+        this.deliver(envelope, impersonation, now);
+      }
     }
     this.broadcastPresence();
   }
@@ -826,16 +943,22 @@ export class RoomRelay extends DurableObject<Env> {
    * Serves the public bundle of a participant and consumes one one-time
    * prekey, oldest first.
    *
+   * In malicious mode, a request for the target's bundle made by anyone but
+   * the intruder is answered with the intruder's bundle, under the target's
+   * pseudo, and the one-time prekey comes out of the intruder's stock.
+   *
    * @param ws - Requester's socket.
    * @param requester - Authenticated pseudo asking for the bundle.
    * @param target - Pseudo whose bundle is requested.
    * @param now - Current time, Unix milliseconds.
    * @remarks Answers `bundle.response`: `bundle: null` for an unknown pseudo,
    *   `oneTimePrekey: null` when the stock is empty. Deletes the served key
-   *   and reports the served bundle to the server-view subscribers.
+   *   and reports the served bundle, and the swap when there was one, to the
+   *   server-view subscribers.
    */
   private handleBundleRequest(ws: WebSocket, requester: string, target: string, now: number): void {
-    const participant = this.findParticipant(target);
+    const owner = actualCounterpart(requester, target, this.readImpersonation());
+    const participant = this.findParticipant(owner);
     if (participant === undefined) {
       sendFrame(ws, { type: 'bundle.response', pseudo: target, bundle: null });
       return;
@@ -845,7 +968,7 @@ export class RoomRelay extends DurableObject<Env> {
         `DELETE FROM one_time_prekeys
          WHERE rowid = (SELECT rowid FROM one_time_prekeys WHERE pseudo = ? ORDER BY rowid LIMIT 1)
          RETURNING key_id, public_key`,
-        target,
+        owner,
       )
       .toArray()[0];
     sendFrame(ws, {
@@ -863,13 +986,63 @@ export class RoomRelay extends DurableObject<Env> {
       },
     });
     this.emitServerViewEvent(
-      { kind: 'bundle.served', requester, target, oneTimePrekeyId: served?.key_id ?? null },
+      {
+        kind: 'bundle.served',
+        requester,
+        target,
+        oneTimePrekeyId: served?.key_id ?? null,
+        ...(owner === target ? {} : { substitutedBy: owner }),
+      },
       now,
     );
   }
 
   /**
-   * Stores an envelope and delivers it if its recipient is connected.
+   * Serves the identity public key of a participant. Unlike a bundle
+   * request it consumes nothing: no one-time prekey is deleted.
+   *
+   * In malicious mode, the key served for the target to anyone but the
+   * intruder is the intruder's, as in the bundle.
+   *
+   * @param ws - Requester's socket.
+   * @param requester - Authenticated pseudo asking for the key.
+   * @param target - Pseudo whose identity key is requested.
+   * @param now - Current time, Unix milliseconds.
+   * @remarks Answers `identity.response`, with `identityKey: null` for an
+   *   unknown pseudo. Writes nothing. Reports the served key, and the swap
+   *   when there was one, to the server-view subscribers.
+   */
+  private handleIdentityRequest(
+    ws: WebSocket,
+    requester: string,
+    target: string,
+    now: number,
+  ): void {
+    const owner = actualCounterpart(requester, target, this.readImpersonation());
+    const participant = this.findParticipant(owner);
+    sendFrame(ws, {
+      type: 'identity.response',
+      pseudo: target,
+      identityKey: participant?.identity_key ?? null,
+    });
+    if (participant !== undefined) {
+      this.emitServerViewEvent(
+        {
+          kind: 'identity.served',
+          requester,
+          target,
+          ...(owner === target ? {} : { substitutedBy: owner }),
+        },
+        now,
+      );
+    }
+  }
+
+  /**
+   * Stores an envelope and delivers it if its recipient is connected. The
+   * row keeps the recipient the sender named; who the envelope is delivered
+   * to is decided at delivery (see `deliver`), so the malicious mode costs
+   * no additional write.
    *
    * @param ws - Sender's socket.
    * @param sender - Authenticated sender.
@@ -943,14 +1116,16 @@ export class RoomRelay extends DurableObject<Env> {
       { kind: 'envelope.stored', envelope: toServerViewEnvelope(envelope) },
       now,
     );
-    this.deliver(envelope, now);
+    this.deliver(envelope, this.readImpersonation(), now);
   }
 
   /**
-   * Deletes an envelope its recipient acknowledged.
+   * Deletes an envelope acknowledged by the participant it is delivered to.
    *
    * Deleting nothing is fine: a repeated or foreign acknowledgement is a
-   * no-op, and only the recipient can delete an envelope.
+   * no-op. Only the participant the relay delivers an envelope to can delete
+   * it: its recipient, or the intruder for an envelope redirected by the
+   * malicious mode, which its named recipient can then no longer delete.
    *
    * @param recipient - Authenticated pseudo sending the acknowledgement.
    * @param id - Relay-assigned identifier of the envelope.
@@ -959,29 +1134,41 @@ export class RoomRelay extends DurableObject<Env> {
    *   the server-view subscribers. Sends no answer.
    */
   private handleEnvelopeAck(recipient: string, id: string, now: number): void {
-    const deleted = this.ctx.storage.sql
+    const { sql } = this.ctx.storage;
+    const envelope = sql
       .exec<{
-        id: string;
-      }>('DELETE FROM envelopes WHERE id = ? AND recipient = ? RETURNING id', id, recipient)
-      .toArray();
-    if (deleted.length > 0) {
-      this.emitServerViewEvent({ kind: 'envelope.acknowledged', id, recipient }, now);
+        sender: string;
+        recipient: string;
+      }>('SELECT sender, recipient FROM envelopes WHERE id = ?', id)
+      .toArray()[0];
+    if (
+      envelope === undefined ||
+      actualCounterpart(envelope.sender, envelope.recipient, this.readImpersonation()) !== recipient
+    ) {
+      return;
     }
+    sql.exec('DELETE FROM envelopes WHERE id = ?', id);
+    this.emitServerViewEvent({ kind: 'envelope.acknowledged', id, recipient }, now);
   }
 
   /**
-   * Sends an envelope to every open connection of its recipient. The row
-   * stays in the queue until the recipient acknowledges it.
+   * Sends an envelope to every open connection of the participant that
+   * receives it: its recipient, or, in malicious mode, the intruder for an
+   * envelope another participant addressed to the target. The row stays in
+   * the queue until that participant acknowledges it.
    *
    * @param envelope - Stored envelope.
+   * @param impersonation - Malicious mode of the room, `null` when it is off.
    * @param now - Current time, Unix milliseconds.
-   * @remarks Reports the delivery to the server-view subscribers when the
-   *   envelope was written to at least one socket.
+   * @remarks Reports the delivery, and the redirection when there was one,
+   *   to the server-view subscribers when the envelope was written to at
+   *   least one socket.
    */
-  private deliver(envelope: EnvelopeRow, now: number): void {
+  private deliver(envelope: EnvelopeRow, impersonation: Impersonation | null, now: number): void {
+    const receiver = actualCounterpart(envelope.sender, envelope.recipient, impersonation);
     let delivered = false;
     for (const ws of this.ctx.getWebSockets()) {
-      if (readConnection(ws)?.pseudo !== envelope.recipient) {
+      if (readConnection(ws)?.pseudo !== receiver) {
         continue;
       }
       const sent = sendFrame(ws, {
@@ -995,7 +1182,12 @@ export class RoomRelay extends DurableObject<Env> {
     }
     if (delivered) {
       this.emitServerViewEvent(
-        { kind: 'envelope.delivered', id: envelope.id, recipient: envelope.recipient },
+        {
+          kind: 'envelope.delivered',
+          id: envelope.id,
+          recipient: receiver,
+          ...(receiver === envelope.recipient ? {} : { addressedTo: envelope.recipient }),
+        },
         now,
       );
     }
@@ -1051,7 +1243,8 @@ export class RoomRelay extends DurableObject<Env> {
       .exec<{
         created_at: number;
         last_activity_at: number;
-      }>('SELECT created_at, last_activity_at FROM room_meta WHERE id = 1')
+        impersonation_target: string | null;
+      }>('SELECT created_at, last_activity_at, impersonation_target FROM room_meta WHERE id = 1')
       .one();
     const oneTimePrekeyIds = new Map<string, number[]>();
     for (const { pseudo, key_id: keyId } of sql.exec<{ pseudo: string; key_id: number }>(
@@ -1081,7 +1274,11 @@ export class RoomRelay extends DurableObject<Env> {
       type: 'serverview.snapshot',
       seq,
       at: now,
-      room: { createdAt: room.created_at, lastActivityAt: room.last_activity_at },
+      room: {
+        createdAt: room.created_at,
+        lastActivityAt: room.last_activity_at,
+        impersonationTarget: room.impersonation_target,
+      },
       participants,
       envelopes,
       envelopeTotal,
@@ -1146,8 +1343,8 @@ export class RoomRelay extends DurableObject<Env> {
   }
 
   /**
-   * Sends the list of participants, with their online state, to every
-   * authenticated connection.
+   * Sends the list of participants, with their online state and their role,
+   * to every authenticated connection.
    *
    * @param departedConnectionId - Connection to leave out: a closing socket
    *   may still be listed by the runtime.
@@ -1164,9 +1361,16 @@ export class RoomRelay extends DurableObject<Env> {
       online.add(state.pseudo);
     }
     const participants = this.ctx.storage.sql
-      .exec<{ pseudo: string }>('SELECT pseudo FROM participants ORDER BY registered_at, pseudo')
+      .exec<{
+        pseudo: string;
+        role: string;
+      }>('SELECT pseudo, role FROM participants ORDER BY registered_at, pseudo')
       .toArray()
-      .map(({ pseudo }) => ({ pseudo, online: online.has(pseudo) }));
+      .map(({ pseudo, role }) => ({
+        pseudo,
+        online: online.has(pseudo),
+        role: toParticipantRole(role),
+      }));
     for (const ws of audience) {
       sendFrame(ws, { type: 'presence', participants });
     }
@@ -1181,11 +1385,35 @@ export class RoomRelay extends DurableObject<Env> {
   private findParticipant(pseudo: string): ParticipantRow | undefined {
     return this.ctx.storage.sql
       .exec<ParticipantRow>(
-        `SELECT pseudo, identity_key, signed_prekey_id, signed_prekey, signed_prekey_signature
+        `SELECT pseudo, role, identity_key, signed_prekey_id, signed_prekey,
+           signed_prekey_signature
          FROM participants WHERE pseudo = ?`,
         pseudo,
       )
       .toArray()[0];
+  }
+
+  /**
+   * Reads the malicious mode of the room from its tables: the participant
+   * registered as the intruder and the target written in the room row.
+   *
+   * @returns Who impersonates whom, or `null` while the room has no
+   *   intruder. Read on each use rather than kept in memory, so it is always
+   *   what the tables hold, also after hibernation.
+   */
+  private readImpersonation(): Impersonation | null {
+    const row = this.ctx.storage.sql
+      .exec<{ intruder: string | null; target: string | null }>(
+        `SELECT
+           (SELECT pseudo FROM participants WHERE role = 'intruder' LIMIT 1) AS intruder,
+           impersonation_target AS target
+         FROM room_meta WHERE id = 1`,
+      )
+      .toArray()[0];
+    if (row === undefined || row.intruder === null || row.target === null) {
+      return null;
+    }
+    return { intruder: row.intruder, target: row.target };
   }
 
   /**
