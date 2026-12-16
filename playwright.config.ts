@@ -32,6 +32,8 @@ export default defineConfig({
   webServer: {
     command: `npm run build && npm run preview -- --port ${String(PREVIEW_PORT)} --strictPort`,
     url: BASE_URL,
+    // The rooms of a run stay in memory (see `vite.config.ts`).
+    env: { HUIS_CLOS_EPHEMERAL_RELAY: '1' },
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
   },

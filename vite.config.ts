@@ -31,6 +31,14 @@ import {
 } from './src/shared/security-headers.ts';
 
 /**
+ * Environment variable that keeps the local relay in memory when it is `1`,
+ * instead of in `.wrangler/state`. Set by `playwright.config.ts`: the
+ * end-to-end tests create thousands of rooms, and the local runtime would
+ * purge them all, 24 hours later, before answering its first request.
+ */
+const EPHEMERAL_RELAY_SETTING = 'HUIS_CLOS_EPHEMERAL_RELAY';
+
+/**
  * Directives of the policy that accept the development nonce: the two kinds
  * of inline content the development server adds to the page.
  */
@@ -124,5 +132,10 @@ function contactUrlSetting(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [contactUrlSetting(), react(), cloudflare(), devSecurityHeaders()],
+  plugins: [
+    contactUrlSetting(),
+    react(),
+    cloudflare({ persistState: process.env[EPHEMERAL_RELAY_SETTING] !== '1' }),
+    devSecurityHeaders(),
+  ],
 });
