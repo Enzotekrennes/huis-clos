@@ -1,8 +1,8 @@
 /*
  * Conversation screen: full-height column (strip, header, the intruder band
  * in the intruder's tab, banners, work area), thread of bubbles, composer
- * docked at the bottom. The work area places the server view as
- * docs/design.md says: tabs below 640 px, a dock under the thread from 640
+ * docked at the bottom. The work area places the server view by
+ * width: tabs below 640 px, a dock under the thread from 640
  * to 1023 px, a column on the right from 1024 px.
  */
 

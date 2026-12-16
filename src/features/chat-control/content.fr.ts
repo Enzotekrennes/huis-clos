@@ -5,7 +5,7 @@
  * (checked on 2026-11-11) and carries its sources by their number in that
  * sheet; positions are attributed and dated; what the sheet lists as
  * uncertain is said as such. To be read by the project owner before going
- * online (D14).
+ * online.
  */
 import type { ChatControlContent } from './content.ts';
 

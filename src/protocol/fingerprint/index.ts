@@ -10,6 +10,8 @@
  *
  * Built on the public API of the primitives only; no DOM, no network, no
  * storage. The rest of the code base imports from this file only.
+ *
+ * @packageDocumentation
  */
 export {
   SAFETY_NUMBER_DIGITS,

@@ -6,7 +6,7 @@
  * Exposes `MessageTraceDisclosure` and its props. Everything shown comes from
  * the engine's trace of the message (`viewMessageTrace`). A rejected envelope
  * shows its reason and the public values its trace kept, never any text. A
- * message restored after a reload says its secrets were erased (D15). The
+ * message restored after a reload says its secrets were erased. The
  * header and ciphertext of a sent message still in the tab (held, or waiting
  * for the relay) are tagged as not sent yet.
  */

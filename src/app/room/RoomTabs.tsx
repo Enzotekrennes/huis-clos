@@ -1,6 +1,6 @@
 /**
- * The "Conversation / Server view" tabs of the room screen below 640 px
- * (docs/design.md, `SegmentedTabs`), following the WAI-ARIA tabs pattern with
+ * The "Conversation / Server view" tabs of the room screen below 640 px,
+ * following the WAI-ARIA tabs pattern with
  * automatic activation.
  *
  * Exposes `RoomTabs`, its props, `RoomTab` and `ROOM_TABS`. Only the chosen

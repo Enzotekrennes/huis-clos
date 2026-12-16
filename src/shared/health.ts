@@ -7,6 +7,8 @@
  * the Cloudflare error code of an exhausted daily request limit, and
  * `nextQuotaResetAt`. The body carries one stable status and nothing else:
  * no room, no count, no error detail.
+ *
+ * @packageDocumentation
  */
 import { z } from 'zod';
 

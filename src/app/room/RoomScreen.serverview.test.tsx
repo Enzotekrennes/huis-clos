@@ -1,7 +1,7 @@
 /**
  * Component tests of the server view in the room screen: one store per
  * relay access of the engine, started only while the panel is visible, the
- * relay's tables and journal shown as they are (D9), the error, stale and
+ * relay's tables and journal shown as they are, the error, stale and
  * truncated states, the relay's malicious mode, the layouts (column, dock,
  * tabs), and an intruder kept out of the choice of a correspondent.
  */

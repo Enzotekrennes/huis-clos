@@ -27,10 +27,16 @@
 export {
   SafetyNumberPanel,
   type PanelNotice,
+  type SafetyNumberPanelProps,
   type VerificationStrings,
 } from './SafetyNumberPanel.tsx';
 export { VerificationStore } from './store.ts';
-export { VerificationBadge, displayOf, type VerificationDisplay } from './VerificationBadge.tsx';
+export {
+  VerificationBadge,
+  displayOf,
+  type VerificationBadgeProps,
+  type VerificationDisplay,
+} from './VerificationBadge.tsx';
 export type {
   CorrespondentVerification,
   IdentityKeyLookup,

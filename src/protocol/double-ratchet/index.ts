@@ -12,6 +12,8 @@
  * holding a session (the stolen-state attacker of the key-theft simulation):
  * the two symmetric derivations `kdfChainKey` and `deriveCipherKeys`, exactly
  * as `encrypt` and `decrypt` use them.
+ *
+ * @packageDocumentation
  */
 export { MAX_MESSAGE_NUMBER, MAX_SKIP, MAX_SKIPPED_MESSAGE_KEYS } from './constants.ts';
 export {

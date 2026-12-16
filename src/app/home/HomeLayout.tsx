@@ -6,7 +6,7 @@
  *
  * Exposes `HomeLayout` and its props. The only layout without the one-line
  * warning strip: the warning is given here in its long form, as a card under
- * the title (docs/design.md, screen 1).
+ * the title.
  */
 import type { ReactNode } from 'react';
 

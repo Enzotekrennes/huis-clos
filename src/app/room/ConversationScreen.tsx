@@ -12,19 +12,19 @@
  * sends a text to someone else, never sends a waiting message twice, and
  * never hides a failure. Holds the teaching-mode switch (remembered for the
  * tab) and, while it is on, the capricious network above the field. The
- * work area also holds the server view (docs/design.md, "Vue serveur"): a
+ * work area also holds the server view: a
  * column on the right from 1024 px, a dock under the thread from 640 to
  * 1023 px (collapsible by its title), and "Conversation / Server view" tabs
  * below 640 px. The panel's store runs only while the panel is visible.
  *
- * Identity verification (docs/design.md, "Vérification et intrus"): the
+ * Identity verification: the
  * header status opens the safety number panel, a side panel above the server
  * view from 1024 px and a full-screen dialog below. A verified key that
  * changed raises an alert in the banners. The intruder of the room is
  * announced to the members; in the intruder's own tab a permanent band says
  * the role and every received message is tagged as intercepted.
  *
- * Key-theft simulation (docs/design.md, "Simulation de vol de clé"): an item
+ * Key-theft simulation: an item
  * of the "More" menu, disabled with its reason while there is no session to
  * copy, a confirmation, then a banner with the counters and every message
  * marked with the attacker's verdict. The store's state is read at each

@@ -27,7 +27,11 @@
  */
 export { SERVER_VIEW_JOURNAL_LIMIT, SERVER_VIEW_SNAPSHOT_TIMEOUT_MS } from './constants.ts';
 export { applyServerViewEvent, toServerViewSnapshot, type ServerViewReduction } from './reducer.ts';
-export { ServerViewPanel, type ServerViewStrings } from './ServerViewPanel.tsx';
+export {
+  ServerViewPanel,
+  type ServerViewPanelProps,
+  type ServerViewStrings,
+} from './ServerViewPanel.tsx';
 export { ServerViewStore, type ServerViewStoreOptions } from './store.ts';
 export type {
   ServerViewErrorReason,

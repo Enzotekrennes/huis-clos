@@ -8,7 +8,7 @@
 
 /**
  * Number of relay events the store keeps in its journal, newest last. The
- * panel shows the last 20 relayed frames (`docs/design.md`); older entries
+ * panel shows the last 20 relayed frames; older entries
  * are dropped so a long session does not grow the tab's memory.
  */
 export const SERVER_VIEW_JOURNAL_LIMIT = 20;

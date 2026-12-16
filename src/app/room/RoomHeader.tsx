@@ -4,8 +4,8 @@
  * selector and the "More" menu (Chat Control link, "Data and privacy" link,
  * leave the room).
  *
- * Exposes `RoomHeader` and its props. Follows the breakpoints of
- * docs/design.md: the Chat Control link sits in the strip from 1024 px and in
+ * Exposes `RoomHeader` and its props. By width of
+ * the window: the Chat Control link sits in the strip from 1024 px and in
  * the menu below; under 640 px the strip and the identity shorten and the
  * language selector and the teaching-mode switch move into the menu. While
  * the tab is not connected to the relay, presence is shown as unknown, in

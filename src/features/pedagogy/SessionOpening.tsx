@@ -8,7 +8,7 @@
  * only. Every value comes from the engine's X3DH trace (`viewSessionOpening`).
  * The detail is also where the teaching mode says, once per session, that
  * the secrets it shows are a copy kept in the tab's memory until a reload,
- * not something the session state still holds (D15).
+ * not something the session state still holds.
  */
 import { Icon } from '../../components/ui/index.ts';
 import type { ConversationMessage } from '../conversation/index.ts';

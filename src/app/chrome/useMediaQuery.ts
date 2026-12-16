@@ -4,7 +4,7 @@
  * only once, like the language radios).
  *
  * Exposes `useMediaQuery` and the breakpoint queries of the design
- * (`docs/design.md`: 640, 768, 1024, 1280 px).
+ * (640, 768, 1024, 1280 px).
  */
 import { useCallback, useSyncExternalStore } from 'react';
 

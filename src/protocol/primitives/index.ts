@@ -5,6 +5,8 @@
  * HKDF/HMAC-SHA-256, XChaCha20-Poly1305, byte helpers and encodings. Nothing
  * here implements a cryptographic primitive, touches the DOM or the network.
  * The rest of the code base imports from this file only.
+ *
+ * @packageDocumentation
  */
 export { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, aeadDecrypt, aeadEncrypt } from './aead.ts';
 export { concatBytes, constantTimeEqual } from './bytes.ts';

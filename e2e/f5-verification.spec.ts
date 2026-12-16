@@ -917,7 +917,7 @@ test.describe('F5 edge cases: odd pseudos, English, narrow screens, keyboard, re
   }) => {
     // The banner "New message from Intrus" offers "Show the conversation", and that button must
     // show the intruder's conversation, not an empty screen. The intruder writes under its own name, Intrus, never as Bob: the relay
-    // does not rewrite senders (D10). Its reply in the session Alice opened believing it was
+    // does not rewrite senders. Its reply in the session Alice opened believing it was
     // Bob's cannot be read by Alice (no session with Intrus), and her tab says so; a message it
     // writes in a session of its own, to Bob, is read in clear.
     const { alice, bob, mallory } = await roomWithIntruder(newContext);

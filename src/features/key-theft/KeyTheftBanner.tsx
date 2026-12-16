@@ -6,7 +6,7 @@
  * Exposes `KeyTheftBanner`, its props and the `KeyTheftStrings` the
  * dictionaries implement (every text of the key-theft interface). Reads the
  * counters of the store's state, which result from real decryption attempts
- * (D11): nothing here is computed by a rule. Styles in key-theft.css.
+ *: nothing here is computed by a rule. Styles in key-theft.css.
  */
 import { Button, Icon } from '../../components/ui/index.ts';
 import type {

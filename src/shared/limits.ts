@@ -14,6 +14,8 @@
  * frame or one connection from costing hundreds of rows again and again.
  * None of them puts a quota out of reach: a request the relay refuses is
  * still a request, and rooms are free to create.
+ *
+ * @packageDocumentation
  */
 
 /**

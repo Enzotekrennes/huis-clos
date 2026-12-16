@@ -17,19 +17,34 @@ export {
   type CapriciousPanelProps,
   type HeldMessage,
 } from './CapriciousPanel.tsx';
-export { CipherValue, LocationTag, formatHex, type CipherValueProps } from './CipherValue.tsx';
+export {
+  CipherValue,
+  LocationTag,
+  formatHex,
+  type CipherValueProps,
+  type LocationTagProps,
+  type UnsentReason,
+} from './CipherValue.tsx';
 export {
   MessageTraceDisclosure,
   type MessageTraceDisclosureProps,
 } from './MessageTraceDisclosure.tsx';
 export { RatchetTurn, type RatchetTurnProps } from './RatchetTurn.tsx';
 export { SessionOpening, type SessionOpeningProps } from './SessionOpening.tsx';
-export { PEDAGOGY_STORAGE_KEY, readPedagogy, storePedagogy } from './storage.ts';
+export {
+  PEDAGOGY_STORAGE_KEY,
+  readPedagogy,
+  storePedagogy,
+  type PedagogyStorage,
+} from './storage.ts';
 export type { PedagogyStrings } from './strings.ts';
 export {
   ratchetTurnOf,
   viewMessageTrace,
   viewSessionOpening,
+  type ExchangeView,
+  type HeaderView,
+  type MessageKeyView,
   type MessageTraceView,
   type SessionOpeningView,
   type TracedValue,

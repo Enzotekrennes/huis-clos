@@ -5,6 +5,8 @@
  * holds the identity key of a pseudo, and `encodeSignedPrekeyMessage`, the
  * message the signed prekey signature covers. The client signs them and the
  * relay verifies them; neither side signs anything else with that key here.
+ *
+ * @packageDocumentation
  */
 
 /**

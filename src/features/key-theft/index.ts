@@ -26,10 +26,25 @@
  *
  * @packageDocumentation
  */
-export { AttackerTraceDisclosure } from './AttackerTraceDisclosure.tsx';
-export { KeyTheftBanner, type KeyTheftStrings } from './KeyTheftBanner.tsx';
+export {
+  AttackerTraceDisclosure,
+  type AttackerTraceDisclosureProps,
+} from './AttackerTraceDisclosure.tsx';
+export {
+  KeyTheftBanner,
+  type KeyTheftBannerProps,
+  type KeyTheftStrings,
+} from './KeyTheftBanner.tsx';
 export { KeyTheftStore } from './store.ts';
-export { RecoveryMark, TheftNote, TheftSeparator, TheftTag } from './TheftMarks.tsx';
+export {
+  RecoveryMark,
+  TheftNote,
+  TheftSeparator,
+  TheftTag,
+  type RecoveryMarkProps,
+  type TheftSeparatorProps,
+  type TheftVerdictProps,
+} from './TheftMarks.tsx';
 export type {
   KeyTheftCounts,
   KeyTheftMessage,

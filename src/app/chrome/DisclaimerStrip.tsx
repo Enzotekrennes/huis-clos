@@ -3,7 +3,7 @@
  * every screen except the home page, which gives the long version.
  *
  * Exposes `DisclaimerStrip` and its props. Full sentence from 640 px, short
- * version below (docs/design.md); from 1024 px the strip also carries the
+ * version below; from 1024 px the strip also carries the
  * link to the Chat Control page.
  */
 import { Notice } from '../../components/ui/index.ts';

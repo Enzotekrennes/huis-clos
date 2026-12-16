@@ -11,6 +11,8 @@
  * Built on the public APIs of the primitives and of the Double Ratchet only;
  * no DOM, no network, no storage. The rest of the code base imports from this
  * file only.
+ *
+ * @packageDocumentation
  */
 export { stealState, tryToRead } from './attacker.ts';
 export type {

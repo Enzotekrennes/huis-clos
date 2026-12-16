@@ -10,7 +10,7 @@
  *   - "relay" (cold neutrals): the server view, which only ever shows public
  *     keys and opaque envelopes.
  * The single accent (lamp amber) belongs to the room and to focus rings; it
- * never colors relay content. Contrast ratios are listed in docs/design.md.
+ * never colors relay content.
  *
  * Does not declare @font-face rules (fonts.css next to this file does) and
  * does not style any element (global.css does). Breakpoints cannot be custom properties inside

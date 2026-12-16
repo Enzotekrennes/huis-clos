@@ -273,7 +273,7 @@ async function holdDeliveries(page: Page): Promise<DeliveryGate> {
 
 /**
  * Builds the page that frames the two tabs: a label above each, a rule
- * between them and a caption under them, in the colours of `docs/design.md`.
+ * between them and a caption under them, in the colours of the app.
  *
  * @returns The HTML document, without the pictures and the caption text.
  */

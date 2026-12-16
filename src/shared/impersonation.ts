@@ -6,6 +6,8 @@
  * the rule to key bundles, identity keys and envelopes; the simulated relay
  * of the engine tests applies the same function, so both behave alike.
  * Nothing here reads a table or sends a frame.
+ *
+ * @packageDocumentation
  */
 
 /** Malicious mode of a room: which pseudo stands in for which. */

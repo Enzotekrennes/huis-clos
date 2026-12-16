@@ -12,6 +12,8 @@
  * Client frames are strict (an unknown field is rejected) because the relay
  * validates untrusted input. Relay frames tolerate unknown fields so the
  * relay can grow without breaking an older client.
+ *
+ * @packageDocumentation
  */
 import { z } from 'zod';
 

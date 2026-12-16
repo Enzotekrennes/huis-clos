@@ -7,7 +7,7 @@
  * Exposes `viewMessageTrace`, `viewSessionOpening`, `ratchetTurnOf` and their
  * result types. Pure functions over the engine's trace types: no value is
  * computed or invented here, every byte string comes from a trace step, and
- * a secret erased after a reload stays `null` (D15). The step and value
+ * a secret erased after a reload stays `null`. The step and value
  * identifiers read here are those of `protocol/x3dh/trace.ts` and
  * `protocol/double-ratchet/trace.ts`, as converted by
  * `features/conversation/trace.ts`.

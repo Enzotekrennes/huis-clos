@@ -13,6 +13,8 @@
  *   for hot reloading, in development only.
  *
  * Constants and one pure function: nothing here reads a request.
+ *
+ * @packageDocumentation
  */
 
 /** One directive of a Content Security Policy: its name, then its sources. */

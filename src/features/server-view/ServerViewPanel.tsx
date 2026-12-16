@@ -1,6 +1,6 @@
 /**
  * The "Server view" panel: what the relay stores and relays, read from its
- * own tables and events through a `ServerViewStore` (D9), in abridged form.
+ * own tables and events through a `ServerViewStore`, in abridged form.
  * Nothing here is computed, reconstructed or simulated on the tab's side.
  * Not shown: the relay's internal identifiers (row order, the identifier
  * each sender gives its envelopes, the end of an envelope's own identifier),
@@ -13,8 +13,8 @@
  * Exposes `ServerViewPanel`, its props and `ServerViewStrings`. Shows the
  * participants with their public keys and stock of one-time prekeys, the
  * pending envelopes (opaque previews), and the journal of relayed frames, all
- * in monospace on cold neutrals without the amber accent (docs/design.md,
- * "Vue serveur"). States: loading, empty, error (with "Try again" when it can
+ * in monospace on cold neutrals without the amber accent.
+ * States: loading, empty, error (with "Try again" when it can
  * help), and a stale view kept on screen while a fresh one is awaited. While
  * the relay refuses the tab for its daily quota, the unreachable relay is
  * told with that reason and the time it resumes, as the room's banner says. The

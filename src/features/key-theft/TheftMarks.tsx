@@ -7,7 +7,7 @@
  *
  * Exposes `TheftTag`, `TheftNote`, `TheftSeparator`, `RecoveryMark` and
  * their props. Every mark comes from the store's verdict, which is the
- * result of a real decryption attempt with the copied state (D11). Each
+ * result of a real decryption attempt with the copied state. Each
  * status combines an icon, words and a pattern: a hatched band beside the
  * bubble (readable), a dotted rule (unreadable), a dashed rule (not
  * evaluated); the hatching never runs behind text. Styles in key-theft.css.

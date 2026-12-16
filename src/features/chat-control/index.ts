@@ -18,8 +18,15 @@ import { CONTENT_FR } from './content.fr.ts';
 
 export { ChatControlArticle, type ChatControlArticleProps } from './ChatControlArticle.tsx';
 export { ProtocolDiagram, type ProtocolDiagramProps } from './ProtocolDiagram.tsx';
-export type { ChatControlContent, DiagramStrings, Inline } from './content.ts';
-export { FACTS_CHECKED_ON, SOURCES, type Source, type SourceNumber } from './sources.ts';
+export type { ChatControlContent, DiagramStrings, Inline, Section } from './content.ts';
+export {
+  FACTS_CHECKED_ON,
+  SOURCES,
+  type Source,
+  type SourceKind,
+  type SourceLanguage,
+  type SourceNumber,
+} from './sources.ts';
 
 /** Text of the page in every interface language. */
 export const CHAT_CONTROL_CONTENT: Readonly<Record<Language, ChatControlContent>> = {

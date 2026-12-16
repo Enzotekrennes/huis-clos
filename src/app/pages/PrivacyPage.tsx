@@ -13,14 +13,14 @@
  * - relay: the tables and what deletes their rows (`worker/room-relay.ts`,
  *   `SCHEMA_SQL`, envelope acknowledgement, one-time prekey served, purge
  *   `ROOM_INACTIVITY_TTL_MS` after the last authenticated activity, purge on
- *   entry and hourly retry of a failed alarm, D13, D16, D18, D19); what other
- *   participants see (`worker/server-view.ts`, the intruder mode, D10);
+ *   entry and hourly retry of a failed alarm); what other
+ *   participants see (`worker/server-view.ts`, the intruder mode);
  * - browser: the IndexedDB stores (`features/keystore/database.ts`), the
  *   `sessionStorage` keys (tab identity, teaching mode, intruder target) and
  *   the language in `localStorage` (`features/i18n/storage.ts`); "Leave the
  *   room" erases one identity (`features/keystore/erase.ts`);
  * - host: the relay's log lines (`logEvent` in `worker/room-relay.ts`) and
- *   the logging settings (`wrangler.jsonc`, D20);
+ *   the logging settings (`wrangler.jsonc`);
  * - nothing else: the policy of `src/shared/security-headers.ts` loads
  *   nothing from another origin, and the fonts are bundled (`styles/fonts.css`).
  * Statements about the host's own processing and the legal basis cannot be

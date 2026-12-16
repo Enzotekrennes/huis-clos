@@ -9,6 +9,8 @@
  *
  * Built on the primitives layer only; no storage, no network, no message
  * encryption. The rest of the code base imports from this file only.
+ *
+ * @packageDocumentation
  */
 export {
   initiateX3dh,

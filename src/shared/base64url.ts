@@ -5,6 +5,8 @@
  * Exposes `encodeBase64Url` and `decodeBase64Url`. Decoding is strict: it
  * accepts the canonical encoding only, so one byte string has exactly one
  * textual form on the wire.
+ *
+ * @packageDocumentation
  */
 
 /** Characters of the base64url alphabet, without padding. */
