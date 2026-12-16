@@ -6,4 +6,5 @@ test-results
 package-lock.json
 worker-configuration.d.ts
 docs
+documentation
 brief.md

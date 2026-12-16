@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Icon of the documentation site: an amber keyhole on the dark page colour of the application. -->
+  <rect width="32" height="32" rx="7" fill="#121110" />
+  <circle cx="16" cy="13" r="5" fill="#e8b04a" />
+  <path d="M13.2 15.5h5.6l1.7 9.5h-9z" fill="#e8b04a" />
+</svg>

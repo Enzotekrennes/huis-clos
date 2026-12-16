@@ -1,0 +1,28 @@
+/*
+ * Accent colours of the documentation site: Starlight's default blue is
+ * replaced by the lamp amber of the application (`--color-accent` in
+ * `src/styles/tokens.css` of the app), so both read as one project.
+ *
+ * Only the three accent tokens of each theme are set; every other colour,
+ * the fonts (system stack) and the layout stay Starlight's. Contrast ratios
+ * (WCAG 2.x) were computed on these values against Starlight's page
+ * backgrounds:
+ *   - dark: link #f2c46e on the page 10.9:1, current sidebar entry (dark
+ *     text on #f2c46e) 10.9:1;
+ *   - light: link #8a5a00 on white 5.9:1, on the grey panels 5.5:1, current
+ *     sidebar entry (white text on #8a5a00) 5.9:1.
+ */
+
+/* Dark theme, the default: the application's own accent values. */
+:root {
+  --sl-color-accent-low: #2c2517;
+  --sl-color-accent: #e8b04a;
+  --sl-color-accent-high: #f2c46e;
+}
+
+/* Light theme: the same hue, darkened until text in it passes 4.5:1. */
+:root[data-theme="light"] {
+  --sl-color-accent-low: #f6e4bd;
+  --sl-color-accent: #8a5a00;
+  --sl-color-accent-high: #4a3200;
+}

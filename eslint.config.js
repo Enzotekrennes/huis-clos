@@ -73,6 +73,8 @@ export default tseslint.config(
       'worker-configuration.d.ts',
       // Project documents and static mock-ups, not application code.
       'docs',
+      // Documentation site: its own package, dependencies and build output.
+      'documentation',
     ],
   },
   js.configs.recommended,

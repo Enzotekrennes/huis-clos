@@ -1,0 +1,29 @@
+---
+/**
+ * Page served for an address that matches nothing.
+ *
+ * It replaces Starlight's own (`disable404Route` in `astro.config.mjs`),
+ * which exists in the default language only: a visitor may arrive on a wrong
+ * address from either language, so this page says it in both and leads back
+ * to both.
+ */
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+---
+
+<StarlightPage
+  frontmatter={{
+    title: 'Page not found · Page introuvable',
+    description:
+      'The address does not match any page of this documentation. L’adresse ne correspond à aucune page de cette documentation.',
+    template: 'splash',
+    pagefind: false,
+    hero: {
+      title: '404',
+      tagline: 'Page not found. Page introuvable.',
+      actions: [
+        { text: 'Documentation in English', link: '/en/', variant: 'primary' },
+        { text: 'Documentation en français', link: '/fr/', variant: 'secondary' },
+      ],
+    },
+  }}
+/>
