@@ -29,7 +29,7 @@
 export const SITE = {
   projectName: 'Huis clos',
   author: 'Enzo Monnier',
-  repositoryUrl: null,
+  repositoryUrl: 'https://github.com/Enzotekrennes/huis-clos',
   demoUrl: null,
   documentationUrl: null,
 };
